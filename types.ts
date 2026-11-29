@@ -99,6 +99,9 @@ export interface RenderConfig {
   contentPosition: 'top' | 'center' | 'bottom';
   fontFamily: string;
   fontSizeScale: number;
+  secondaryFontSizeScale?: number;
+  autoSecondaryFontSize?: boolean;
+  secondaryFontSizeRatio?: number;
   fontColor: string;
   textEffect: 'preset' | 'none' | 'glow' | 'shadow' | 'outline' | 'neon' | '3d' | 'vhs' | 'glass' | 'gradient' | 'fire' | 'emboss' | 'mirror' | 'retro' | 'cyberpunk' | 'hologram' | 'chrome' | 'neon-multi' | 'frozen' | 'gold' | 'comic' | 'glitch-text' | 'rainbow';
   textAnimation: 'none' | 'bounce' | 'pulse' | 'wave' | 'glitch' | 'shake' | 'typewriter' | 'wobble' | 'breathe' | 'rotate' | 'sway' | 'flicker' | 'jello' | 'heartbeat' | 'float' | 'swing' | 'rubberband' | 'flash' | 'tada' | 'spin';
@@ -179,6 +182,7 @@ export interface RenderConfig {
   infoFontStyle?: 'normal' | 'italic';
 
   lyricLineHeight?: number;
+  lyricLineSpacing?: number;
   marginTopScale?: number;
   marginBottomScale?: number;
   visualTransitionType?: 'none' | 'crossfade' | 'fade-to-black';

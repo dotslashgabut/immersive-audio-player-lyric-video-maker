@@ -495,3 +495,322 @@ export const parseVTT = (vttContent: string): LyricLine[] => {
 
   return normalizeLyricWordEndTimes(lyrics);
 };
+
+export const LYRIC_FILE_EXTENSIONS = [
+  'lrc',
+  'elrc',
+  'srt',
+  'vtt',
+  'ttml',
+  'xml',
+  'sub',
+  'ass',
+  'ssa',
+  'txt',
+  'json',
+] as const;
+
+export const LYRIC_FILE_ACCEPT = LYRIC_FILE_EXTENSIONS.map(ext => `.${ext}`).join(',');
+
+export const parsePlainTextLyrics = (rawContent: string): LyricLine[] => {
+  const normalized = rawContent.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (!normalized.trim()) return [];
+
+  const lines = normalized.split('\n').map(l => l.trim());
+  const filteredLines: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i] === '') {
+      if (filteredLines.length > 0 && filteredLines[filteredLines.length - 1] !== '') {
+        filteredLines.push('');
+      }
+    } else {
+      filteredLines.push(lines[i]);
+    }
+  }
+  if (filteredLines.length > 0 && filteredLines[filteredLines.length - 1] === '') {
+    filteredLines.pop();
+  }
+  return filteredLines.map(text => ({ time: 0, text }));
+};
+
+export const parseSUB = (subContent: string): LyricLine[] => {
+  const content = subContent.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const lines = content.split('\n');
+  const lyrics: LyricLine[] = [];
+
+  // 1. MicroDVD format: {startFrame}{endFrame}Text
+  const microDvdRegex = /^\{(\d+)\}\{(\d+)\}(.*)$/;
+  const microDvdMatches = lines.map(l => l.trim().match(microDvdRegex)).filter(Boolean) as RegExpMatchArray[];
+  if (microDvdMatches.length > 0) {
+    let fps = 25;
+    let startIndex = 0;
+    const firstText = microDvdMatches[0][3].trim();
+    const possibleFps = parseFloat(firstText);
+    if (
+      !isNaN(possibleFps) &&
+      possibleFps > 10 &&
+      possibleFps < 120 &&
+      /^\d+(\.\d+)?$/.test(firstText)
+    ) {
+      fps = possibleFps;
+      startIndex = 1;
+    }
+
+    for (let i = startIndex; i < microDvdMatches.length; i++) {
+      const m = microDvdMatches[i];
+      const startFrame = parseInt(m[1], 10);
+      const endFrame = parseInt(m[2], 10);
+      const rawText = m[3]
+        .replace(/\{[^}]*\}/g, '')
+        .replace(/\|/g, '\n')
+        .trim();
+      const text = fixCJKSpacing(rawText);
+      if (text) {
+        lyrics.push({
+          time: startFrame / fps,
+          endTime: endFrame > startFrame ? endFrame / fps : undefined,
+          text,
+        });
+      }
+    }
+    if (lyrics.length > 0) return lyrics;
+  }
+
+  // 2. SubViewer format: HH:MM:SS.cc,HH:MM:SS.cc followed by text lines
+  const subViewerTimeRegex = /^(\d{1,2}:\d{2}:\d{2}[.,]\d{1,3})\s*,\s*(\d{1,2}:\d{2}:\d{2}[.,]\d{1,3})$/;
+  let idx = 0;
+  while (idx < lines.length) {
+    const line = lines[idx].trim();
+    const m = line.match(subViewerTimeRegex);
+    if (m) {
+      const startTime = parseTimestamp(m[1]);
+      const endTime = parseTimestamp(m[2]);
+      idx++;
+      const textLines: string[] = [];
+      while (idx < lines.length && lines[idx].trim() !== '' && !subViewerTimeRegex.test(lines[idx].trim())) {
+        textLines.push(lines[idx].trim().replace(/\[br\]/gi, '\n'));
+        idx++;
+      }
+      const text = fixCJKSpacing(textLines.join('\n').trim());
+      if (text) {
+        lyrics.push({
+          time: startTime,
+          endTime: endTime > startTime ? endTime : undefined,
+          text,
+        });
+      }
+      continue;
+    }
+    idx++;
+  }
+
+  return lyrics;
+};
+
+export const parseASS = (assContent: string): LyricLine[] => {
+  const content = assContent.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const lines = content.split('\n');
+  const lyrics: LyricLine[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!/^Dialogue:/i.test(line)) continue;
+    const rest = line.replace(/^Dialogue:\s*/i, '');
+    // Format has 9 commas before Text: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+    const parts = rest.split(',');
+    if (parts.length < 10) continue;
+
+    const startTime = parseTimestamp(parts[1]);
+    const endTime = parseTimestamp(parts[2]);
+    const rawText = parts
+      .slice(9)
+      .join(',')
+      .replace(/\{[^}]*\}/g, '')
+      .replace(/\\[Nn]/g, '\n')
+      .replace(/\\h/g, ' ')
+      .trim();
+    const text = fixCJKSpacing(rawText);
+    if (text) {
+      lyrics.push({
+        time: startTime,
+        endTime: endTime > startTime ? endTime : undefined,
+        text,
+      });
+    }
+  }
+
+  return lyrics.sort((a, b) => a.time - b.time);
+};
+
+export const parseLyricFileContent = (rawContent: string, fileName?: string): LyricLine[] => {
+  const content = rawContent.replace(/^\uFEFF/, '');
+  if (!content.trim()) return [];
+
+  const ext = fileName?.split('.').pop()?.toLowerCase() || '';
+
+  if (ext === 'lrc' || ext === 'elrc') {
+    const parsed = parseLRC(content);
+    if (parsed.length > 0) return parsed;
+    const strippedMeta = content.replace(/^\s*\[[a-zA-Z]+:[^\]]*\]\s*$/gm, '');
+    return parsePlainTextLyrics(strippedMeta);
+  }
+  if (ext === 'srt') {
+    const parsed = parseSRT(content);
+    if (parsed.length > 0) return parsed;
+    if (content.includes('-->')) return parseVTT(content);
+    return parsePlainTextLyrics(content);
+  }
+  if (ext === 'vtt') {
+    const parsed = parseVTT(content);
+    if (parsed.length > 0) return parsed;
+    return parseSRT(content);
+  }
+  if (ext === 'ttml' || ext === 'xml') {
+    return parseTTML(content);
+  }
+  if (ext === 'json') {
+    return parseJSON(content);
+  }
+  if (ext === 'sub') {
+    const subParsed = parseSUB(content);
+    if (subParsed.length > 0) return subParsed;
+    if (content.includes('-->')) {
+      const srtParsed = parseSRT(content);
+      if (srtParsed.length > 0) return srtParsed;
+      const vttParsed = parseVTT(content);
+      if (vttParsed.length > 0) return vttParsed;
+    }
+    const lrcParsed = parseLRC(content);
+    if (lrcParsed.length > 0) return lrcParsed;
+    return parsePlainTextLyrics(content);
+  }
+  if (ext === 'ass' || ext === 'ssa') {
+    const assParsed = parseASS(content);
+    if (assParsed.length > 0) return assParsed;
+    return parsePlainTextLyrics(content);
+  }
+
+  // Default / .txt: auto-detect synced LRC / SRT / VTT / SUB / ASS first, otherwise plain text lyrics
+  const lrcParsed = parseLRC(content);
+  if (lrcParsed.length > 0) return lrcParsed;
+
+  if (content.includes('-->')) {
+    const srtParsed = parseSRT(content);
+    if (srtParsed.length > 0) return srtParsed;
+    const vttParsed = parseVTT(content);
+    if (vttParsed.length > 0) return vttParsed;
+  }
+
+  if (/^Dialogue:/im.test(content)) {
+    const assParsed = parseASS(content);
+    if (assParsed.length > 0) return assParsed;
+  }
+
+  const subParsed = parseSUB(content);
+  if (subParsed.length > 0) return subParsed;
+
+  return parsePlainTextLyrics(content);
+};
+
+/**
+ * Pairs audio/video files with lyric/subtitle/txt files:
+ * 1. Exact basename match (relative path basename first, then filename basename, case-insensitive)
+ * 2. Prefix boundary match (e.g. "song.mp3" + "song.id.srt" or "song (official).mp3" + "song.lrc")
+ * 3. Positional fallback pairing for remaining unpaired media & lyric files (supports different filenames)
+ */
+export function pairMediaAndLyricFiles(
+  mediaFiles: File[],
+  lyricFiles: File[],
+): { pairs: { media: File; lyric?: File }[]; unmatchedLyrics: File[] } {
+  const pairs: { media: File; lyric?: File }[] = mediaFiles.map(media => ({ media }));
+  const pairedMedia = new Set<number>();
+  const usedLyrics = new Set<number>();
+
+  const stripExt = (s: string) => s.replace(/\.[^/.]+$/, '').trim().toLowerCase();
+  const getRelBase = (f: File) => {
+    const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath;
+    return stripExt(rel || f.name);
+  };
+  const getNameBase = (f: File) => stripExt(f.name);
+
+  // Pass 1a: Exact relative-path basename match (important when uploading nested folders)
+  for (let m = 0; m < mediaFiles.length; m++) {
+    const mRel = getRelBase(mediaFiles[m]);
+    for (let l = 0; l < lyricFiles.length; l++) {
+      if (usedLyrics.has(l)) continue;
+      if (getRelBase(lyricFiles[l]) === mRel) {
+        pairs[m].lyric = lyricFiles[l];
+        pairedMedia.add(m);
+        usedLyrics.add(l);
+        break;
+      }
+    }
+  }
+
+  // Pass 1b: Exact filename basename match (case-insensitive)
+  for (let m = 0; m < mediaFiles.length; m++) {
+    if (pairedMedia.has(m)) continue;
+    const mName = getNameBase(mediaFiles[m]);
+    for (let l = 0; l < lyricFiles.length; l++) {
+      if (usedLyrics.has(l)) continue;
+      if (getNameBase(lyricFiles[l]) === mName) {
+        pairs[m].lyric = lyricFiles[l];
+        pairedMedia.add(m);
+        usedLyrics.add(l);
+        break;
+      }
+    }
+  }
+
+  // Pass 2: Prefix boundary match (e.g. "track.mp3" + "track.en.srt" or "track (audio).mp3" + "track.lrc")
+  const prefixCandidates: { m: number; l: number; matchLen: number }[] = [];
+  const boundaryRegex = /^[.\s_\-(\[]/;
+
+  for (let m = 0; m < mediaFiles.length; m++) {
+    if (pairedMedia.has(m)) continue;
+    const mName = getNameBase(mediaFiles[m]);
+    if (!mName) continue;
+
+    for (let l = 0; l < lyricFiles.length; l++) {
+      if (usedLyrics.has(l)) continue;
+      const lName = getNameBase(lyricFiles[l]);
+      if (!lName) continue;
+
+      if (lName.length > mName.length && lName.startsWith(mName) && boundaryRegex.test(lName.slice(mName.length))) {
+        prefixCandidates.push({ m, l, matchLen: mName.length });
+      } else if (mName.length > lName.length && mName.startsWith(lName) && boundaryRegex.test(mName.slice(lName.length))) {
+        prefixCandidates.push({ m, l, matchLen: lName.length });
+      }
+    }
+  }
+
+  prefixCandidates.sort((a, b) => b.matchLen - a.matchLen);
+  for (const cand of prefixCandidates) {
+    if (pairedMedia.has(cand.m) || usedLyrics.has(cand.l)) continue;
+    pairs[cand.m].lyric = lyricFiles[cand.l];
+    pairedMedia.add(cand.m);
+    usedLyrics.add(cand.l);
+  }
+
+  // Pass 3: Fallback positional pairing for remaining unpaired media & lyric files (different names)
+  const remainingMediaIndices: number[] = [];
+  for (let m = 0; m < mediaFiles.length; m++) {
+    if (!pairedMedia.has(m)) remainingMediaIndices.push(m);
+  }
+  const remainingLyricIndices: number[] = [];
+  for (let l = 0; l < lyricFiles.length; l++) {
+    if (!usedLyrics.has(l)) remainingLyricIndices.push(l);
+  }
+
+  const pairCount = Math.min(remainingMediaIndices.length, remainingLyricIndices.length);
+  for (let k = 0; k < pairCount; k++) {
+    const m = remainingMediaIndices[k];
+    const l = remainingLyricIndices[k];
+    pairs[m].lyric = lyricFiles[l];
+    pairedMedia.add(m);
+    usedLyrics.add(l);
+  }
+
+  const unmatchedLyrics = lyricFiles.filter((_, idx) => !usedLyrics.has(idx));
+  return { pairs, unmatchedLyrics };
+}
