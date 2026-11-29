@@ -1,7 +1,7 @@
 <div align="center">
   <img src="public/icon.svg" width="100" />
   <h1>Immersive Audio Player & Lyric Video Maker</h1>
-  <p><b>Version 2.3.18</b></p>
+  <p><b>Version 2.3.19</b></p>
 </div>
 
 **Immersive Audio Player & Lyric Video Maker** is a powerful all-in-one web tool designed for music lovers and content creators. It combines a distraction-free audio player with a professional-grade timeline editor, allowing you to create stunning, synchronized lyric videos directly in your browser. Whether you want to enjoy your local music library with beautiful visuals or create viral content for TikTok, Instagram, and YouTube, this app delivers high-quality results without watermarks or server uploads.
@@ -15,8 +15,8 @@
 ## Key Features
 
 ### 🎧 Advanced Audio Player & Playlist
-- **Workspace Drag & Drop**: Drag & drop files directly onto the main player workspace to load them instantly. Displays a beautiful visual backdrop overlay for supported formats during drag operations.
-- **Smart Playlist**: Drag & drop multiple files. Automatically groups audio/video files with matching lyric files (`.lrc`, `.srt`, `.vtt`, `.ttml`, `.xml`) based on filename.
+- **Workspace Drag & Drop**: Drag & drop files directly onto the main player workspace to load them instantly. Supports pairing audio/video with lyric/subtitle/text files even when filenames differ, while automatically prioritizing matching filenames when dropping more than 2 files.
+- **Smart Playlist**: Drag & drop multiple files. Intelligently pairs audio/video files with lyric/subtitle files (`.lrc`, `.elrc`, `.srt`, `.vtt`, `.ttml`, `.xml`, `.sub`, `.ass`, `.ssa`, `.txt`, `.json`) — prioritizing exact and prefix filename matches first, then falling back to positional pairing for unmatched files.
 - **Broad Audio Format Support**: Handles **MP3**, **M4A/ALAC**, **FLAC**, **OGG Vorbis**, **OPUS**, **WAV**, and video files. Automatically extracts embedded metadata (title, artist, cover art) and **embedded lyrics** from all supported formats.
 - **Interactive Lyric Timeline**: Each playlist item shows a mini-timeline of lyrics. Click any line to play that specific track starting from that time.
 - **Sorting & Management**: Sort by Filename, Artist, Title, Album (Ascending/Descending), or Shuffle.
@@ -31,11 +31,11 @@
 ![Playlist Management](screenshot-playlist.jpg)
 
 ### 📝 Synchronized Lyrics
-- **Multi-Format Support**: Compatible with `.lrc` (Standard & Enhanced with **newline support**), `.srt` (Subtitle style), **`.vtt` (WebVTT with Word-Level timestamps)**, and **`.ttml` / `.xml`** (Word-level precision).
+- **Multi-Format Support**: Compatible with `.lrc` / `.elrc` (Standard & Enhanced with **newline support**), `.srt` (Subtitle style), **`.vtt` (WebVTT with Word-Level timestamps)**, **`.ttml` / `.xml`** (Word-level precision), **`.sub`** (SubViewer & MicroDVD), **`.ass` / `.ssa`**, **`.json`**, and **`.txt`** (auto-detects synced timestamps or loads plain-text verses).
 - **Auto-Scroll & Centering**: Lyrics scroll automatically and active lines are perfectly centered.
 - **Lyric Offset Control**: Fine-tune sync issues with **+0.1s / -0.1s** buttons directly in the player.
 - **Click-to-Seek & Copy**: Click any lyric line to instantly jump to that exact time. **Click the active line** to copy its text to the clipboard.
-- **Adjustable Font Size**: Use **+** / **-** hotkeys to adjust lyric size on the fly.
+- **Adjustable Font Size & Line Spacing**: Use **+** / **-** hotkeys to adjust current lyric size, **6** / **7** to adjust Prev/Next lyric font size, and **4** / **5** to adjust vertical line spacing on the fly.
 - **Visual Presets**: Choose from a wide variety of display styles:
   - **Standard**: Default, Big Text, Big Text (UP), Big Center (UP).
   - **Thematic**: Metal, Kids, Sad, Romantic, Tech, Gothic, Classic Serif, Monospace.
@@ -139,7 +139,7 @@
     - **Modes**: Toggle 'Auto' (MetaData triggers on every song) or 'Manual' (Custom text triggers only on first playlist song).
 - **Typography & Visual Effects**:
   - **Font Freedom**: Huge library of built-in fonts (Sans, Serif, Display, Handwriting, etc.), **Custom Font Upload**, and **Individual Google Font** loading for separate elements.
-  - **Text Styling**: Controls for alignment, vertical position (**adjustable Top/Bottom margins**), size, and color.
+  - **Text Styling**: Controls for alignment, vertical position (**adjustable Top/Bottom margins**), **Current Font Size**, dedicated **Prev / Next Font Size** (with optional **Auto** proportional sync toggle), **Current Line Height**, **Line Spacing (Prev / Curr / Next)** vertical gap control, and color — synchronized across both live Web View and Video Export.
   - **Text Transformations**: **Uppercase**, **Lowercase**, **Title Case**, **Sentence Case**, and **Invert Case** overrides.
   - **Effects Library**: 
     - **Text Effects**: Shadow, Glow, Neon, 3D Pop, Glitch, Retro, and more.
@@ -194,7 +194,9 @@ Check out our other AI-powered tools for music and visuals:
 | **M** | Toggle Mute |
 | **R** | Toggle Repeat Mode (Off -> All -> One) |
 | **J** | Next Visual Preset |
-| **+ / -**| Increase / Decrease Lyric Font Size |
+| **+ / -**| Increase / Decrease Current Lyric Font Size |
+| **6 / 7** | Decrease / Increase Prev & Next Lyric Font Size |
+| **4 / 5** | Decrease / Increase Lyric Line Spacing |
 | **S** | Stop & Reset |
 | **X** | Split Clip at Playhead (Timeline Editor) |
 | **H** | Toggle UI Auto-Hide Inhibit |
@@ -284,10 +286,10 @@ This application is built with React + Vite and requires **Node.js** to run.
 ## Panduan Pengguna (Bahasa Indonesia)
 
 ### Fitur Utama Baru
-- **Tipografi Super Canggih**: Load **Google Fonts Individu** secara terpisah untuk Lirik, Info Lagu, dan Nama Channel. Termasuk kontrol granular untuk gaya (Bold/Italic) dan warna kustom tiap elemen.
+- **Tipografi Super Canggih**: Load **Google Fonts Individu** secara terpisah untuk Lirik, Info Lagu, dan Nama Channel. Termasuk kontrol terpisah untuk **Current Font Size**, **Prev / Next Font Size** (lengkap dengan checkbox **Auto** untuk penyesuaian proporsional otomatis), **Line Spacing (Prev / Curr / Next)** untuk mengatur jarak vertikal antar baris lirik, serta gaya (Bold/Italic) dan warna kustom tiap elemen.
 - **Rendering Kilat (WebCodecs)**: Engine baru memanfaatkan akselerasi hardware (GPU) untuk ekspor video hingga 5x lebih cepat. Tetap tersedia opsi **FFmpeg** untuk kualitas frame-by-frame.
 - **Manajemen Pengaturan Lengkap**: **Ekspor/Impor JSON** untuk menyimpan/membagikan konfigurasi render. Dilengkapi dengan **Random Settings Generator** (tombol Randomize) untuk acak gaya visual instan, serta tombol **Reset** yang disempurnakan.
-- **Workspace Drag & Drop**: Tarik dan lepas (drag & drop) file audio/video, lirik, atau font langsung ke layar utama player untuk memuatnya secara instan dengan tampilan overlay visual yang informatif.
+- **Workspace Drag & Drop Cerdas**: Tarik dan lepas (drag & drop) file audio/video, lirik/subtitle/teks (`.lrc`, `.srt`, `.vtt`, `.ttml`, `.sub`, `.ass`, `.txt`, dll.), atau font langsung ke layar utama player — mendukung pemasangan otomatis meskipun nama file berbeda, dengan tetap memprioritaskan nama file yang sama saat menjatuhkan lebih dari 2 file.
 - **Ekstraksi Lirik Tersemat**: Fitur canggih untuk membaca lirik yang tertanam langsung di dalam file audio (FLAC Vorbis Lyrics, MP4 Lyrics, ID3v2 USLT, dll) secara otomatis saat import.
 - **Timeline Lirik Interaktif**: Lihat cuplikan lirik di playlist. Klik baris mana saja untuk langsung memutar lagu itu.
 - **Format & Tampilan Luas**: Dukungan lirik `.lrc`, `.srt`, **`.vtt` (termasuk Karaoke/Word-Level)**, dan **`.ttml` / `.xml`**. Mendukung **Mode Tampilan Statis / Unsynced** (Statis Full Text dan format compact baris/paragraf).
@@ -299,7 +301,7 @@ This application is built with React + Vite and requires **Node.js** to run.
 - **Ekspor Lirik**: Simpan hasil transkripsi dalam format `.lrc`, `.srt`, `.vtt`, `.json`, atau `.txt`.
 - **Timeline Canggih**: Dukungan **Multi-Layer** (2 Visual + 2 Audio), **Undo/Redo**, **Cut/Copy/Paste**, **Drag Selection**, dan **Snapping** otomatis.
 - **Kontrol Skala & Zoom UI**: Tombol `-` dan `+` di samping ikon eye pada control footer untuk memperbesar/memperkecil seluruh tampilan antarmuka (UI zoom) secara langsung, klik persentase untuk mereset skala ke 100%, atau gunakan shortcut tombol **8** (kecilkan) dan **9** (besarkan). Pintasan keyboard (hotkey) global juga dilindungi agar tidak memblokir shortcut bawaan browser/OS saat tombol modifier (`Ctrl`/`Cmd`/`Alt`) sedang ditekan.
-- **Shortcut Baru**: Tekan **1** (Muat Audio/Video), **2** (Muat Lirik), **3** (Muat Font), **D** (Render Settings), **O** (Minimal Mode), **Y** (Info Shortcut), **N**/**B** (Next/Prev), **M** (Mute), **R** (Repeat), **L** (Playlist), **8**/**9** (Skala UI - tanpa tombol modifier), **+/-** (Font - tanpa tombol modifier), dan **Ctrl/Cmd+Shift+E** (Export). Ditambah pencegahan bubbling pintasan saat mengetik di form input.
+- **Shortcut Baru**: Tekan **1** (Muat Audio/Video), **2** (Muat Lirik), **3** (Muat Font), **4**/**5** (Jarak Vertikal Baris Lirik / Line Spacing), **6**/**7** (Ukuran Font Prev/Next), **8**/**9**/**0** (Skala UI / Reset - tanpa tombol modifier), **+/-** (Ukuran Font Current - tanpa tombol modifier), **D** (Render Settings), **O** (Minimal Mode), **K** (Info Shortcut), **Y** (Toggle Player), **N**/**B** (Next/Prev), **M** (Mute), **R** (Repeat), **P** (Playlist), **L** (Random Settings), **Q** (Lyric Visibility: Default/Auto), dan **Ctrl/Cmd+Shift+E** (Export). Ditambah pencegahan bubbling pintasan saat mengetik di form input.
 
 ### Cara Install & Jalankan
 Aplikasi ini berbasis web modern (React + Vite).

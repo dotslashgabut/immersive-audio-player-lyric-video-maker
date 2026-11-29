@@ -1,7 +1,19 @@
 import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { PlaylistItem, LyricLine } from '../types';
 import { Plus, Trash2, Play, Pause, Volume2, FileText, ListMusic, Shuffle, User, Disc, Music, X, Sparkles, Loader2, FileJson, FileType, FileDown, Key, Upload, Square, Search, Folder, GripVertical, RotateCcw } from './Icons';
-import { formatTime, parseLRC, parseSRT, parseTTML, parseTimestamp, parseJSON, parseVTT } from '../utils/parsers';
+import {
+    formatTime,
+    LYRIC_FILE_ACCEPT,
+    LYRIC_FILE_EXTENSIONS,
+    pairMediaAndLyricFiles,
+    parseJSON,
+    parseLRC,
+    parseLyricFileContent,
+    parseSRT,
+    parseTimestamp,
+    parseTTML,
+    parseVTT,
+} from '../utils/parsers';
 import { useUI } from '../contexts/UIContext';
 import { transcribeAudio } from '../services/geminiService';
 import { extractEmbeddedLyrics } from '../utils/embeddedLyrics';
@@ -204,27 +216,43 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
     }, [playlist.length, selectedIndex]);
 
     const processFiles = async (files: File[]) => {
-        const fileGroups = new Map<string, { audio?: File; lyric?: File }>();
+        const mediaFiles: File[] = [];
+        const lyricFiles: File[] = [];
+        const audioVideoExts = ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'wma', 'opus', 'mp4', 'webm', 'mkv', 'mov', 'avi', 'm4v', 'ogv'];
+        const lyricsExts: readonly string[] = LYRIC_FILE_EXTENSIONS;
 
         files.forEach(file => {
-            const ext = file.name.split('.').pop()?.toLowerCase();
-            // @ts-ignore
-            const path = file.webkitRelativePath || file.name;
-            const basename = path.replace(/\.[^/.]+$/, "");
+            const ext = file.name.split('.').pop()?.toLowerCase() || '';
+            const mime = file.type || '';
 
-            if (!fileGroups.has(basename)) {
-                fileGroups.set(basename, {});
-            }
-            const group = fileGroups.get(basename)!;
-
-            // Simple extension check
-            if (['mp3', 'wav', 'ogg', 'flac', 'm4a', 'mp4', 'webm', 'ogg', 'mkv', 'mov', 'avi', 'm4v'].includes(ext || '')) {
-                group.audio = file;
-            } else if (['lrc', 'srt', 'ttml', 'xml', 'json', 'vtt'].includes(ext || '')) {
-                group.lyric = file;
+            if (lyricsExts.includes(ext)) {
+                lyricFiles.push(file);
+            } else if (audioVideoExts.includes(ext) || mime.startsWith('audio/') || mime.startsWith('video/')) {
+                mediaFiles.push(file);
             }
         });
 
+        // If only lyric file(s) dropped in playlist view and there is an active/selected track, attach to it
+        if (mediaFiles.length === 0 && lyricFiles.length > 0) {
+            const targetIdx = selectedIndex !== null ? selectedIndex : currentTrackIndex;
+            if (targetIdx >= 0 && targetIdx < playlist.length) {
+                const lyricFile = lyricFiles[lyricFiles.length - 1];
+                try {
+                    const text = await lyricFile.text();
+                    const parsed = parseLyricFileContent(text, lyricFile.name);
+                    if (parsed.length > 0) {
+                        setPlaylist(prev => prev.map((p, idx) =>
+                            idx === targetIdx ? { ...p, lyricFile, parsedLyrics: parsed } : p
+                        ));
+                    }
+                } catch (e) {
+                    console.error("Failed to parse lyrics in playlist drop", e);
+                }
+            }
+            return;
+        }
+
+        const { pairs } = pairMediaAndLyricFiles(mediaFiles, lyricFiles);
         const newItems: PlaylistItem[] = [];
 
 
@@ -340,12 +368,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
         const parseLyrics = async (file: File): Promise<LyricLine[]> => {
             try {
                 const text = await file.text();
-                const ext = file.name.split('.').pop()?.toLowerCase();
-                if (ext === 'lrc') return parseLRC(text);
-                if (ext === 'srt') return parseSRT(text);
-                if (ext === 'ttml' || ext === 'xml') return parseTTML(text);
-                if (ext === 'vtt') return parseVTT(text);
-                if (ext === 'json') return parseJSON(text);
+                return parseLyricFileContent(text, file.name);
             } catch (e) {
                 console.error("Failed to parse lyrics", e);
             }
@@ -353,48 +376,30 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
         };
 
 
-        for (const [basename, group] of fileGroups.entries()) {
-            if (group.audio) {
-                const { metadata, embeddedLyrics } = await extractMetadata(group.audio, basename);
-                const id = Math.random().toString(36).substr(2, 9);
+        for (const pair of pairs) {
+            const basename = pair.media.name.replace(/\.[^/.]+$/, "");
+            const { metadata, embeddedLyrics } = await extractMetadata(pair.media, basename);
+            const id = Math.random().toString(36).substr(2, 9);
 
-                // Parse lyrics if available
-                let itemParsedLyrics: LyricLine[] = [];
-                let itemLyricFile = group.lyric;
+            // Parse lyrics if available
+            let itemParsedLyrics: LyricLine[] = [];
+            let itemLyricFile = pair.lyric;
 
-                if (group.lyric) {
-                    itemParsedLyrics = await parseLyrics(group.lyric);
-                } else if (embeddedLyrics) {
-                    itemParsedLyrics = parseLRC(embeddedLyrics);
-                    if (itemParsedLyrics.length === 0 && embeddedLyrics.trim()) {
-                        const lines = embeddedLyrics.split('\n').map(l => l.trim());
-                        const filteredLines: string[] = [];
-                        for (let i = 0; i < lines.length; i++) {
-                            if (lines[i] === '') {
-                                if (filteredLines.length > 0 && filteredLines[filteredLines.length - 1] !== '') {
-                                    filteredLines.push('');
-                                }
-                            } else {
-                                filteredLines.push(lines[i]);
-                            }
-                        }
-                        if (filteredLines.length > 0 && filteredLines[filteredLines.length - 1] === '') {
-                            filteredLines.pop();
-                        }
-                        itemParsedLyrics = filteredLines.map(l => ({ time: 0, text: l }));
-                    }
-                    itemLyricFile = new File([embeddedLyrics], `embedded.lrc`, { type: 'text/plain' });
-                }
-
-                newItems.push({
-                    id,
-                    audioFile: group.audio,
-                    lyricFile: itemLyricFile,
-                    parsedLyrics: itemParsedLyrics,
-                    metadata,
-                    duration: 0 // Will be known when played
-                });
+            if (pair.lyric) {
+                itemParsedLyrics = await parseLyrics(pair.lyric);
+            } else if (embeddedLyrics) {
+                itemParsedLyrics = parseLyricFileContent(embeddedLyrics, 'embedded.lrc');
+                itemLyricFile = new File([embeddedLyrics], `embedded.lrc`, { type: 'text/plain' });
             }
+
+            newItems.push({
+                id,
+                audioFile: pair.media,
+                lyricFile: itemLyricFile,
+                parsedLyrics: itemParsedLyrics,
+                metadata,
+                duration: 0 // Will be known when played
+            });
         }
 
         if (newItems.length > 0) {
@@ -1257,13 +1262,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
 
         try {
             const text = await file.text();
-            const ext = file.name.split('.').pop()?.toLowerCase();
-            let parsed: LyricLine[] = [];
-
-            if (ext === 'lrc') parsed = parseLRC(text);
-            else if (ext === 'srt') parsed = parseSRT(text);
-            else if (ext === 'ttml' || ext === 'xml') parsed = parseTTML(text);
-            else if (ext === 'vtt') parsed = parseVTT(text);
+            const parsed = parseLyricFileContent(text, file.name);
 
             if (parsed.length > 0) {
                 setPlaylist(prev => prev.map(p =>
@@ -1274,7 +1273,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                     } : p
                 ));
             } else {
-                alert("Could not parse lyrics. Ensure file is .lrc, .srt, or .vtt");
+                alert("Could not parse lyrics from the selected file.");
             }
         } catch (err) {
             console.error("Failed to load lyrics", err);
@@ -1298,7 +1297,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                     <div className="flex flex-col items-center gap-4 text-orange-500 animate-pulse">
                         <Upload size={48} />
                         <h3 className="text-xl font-bold">Drop Audio & Lyrics Here</h3>
-                        <p className="text-sm text-zinc-400">Supported formats: MP3, WAV, FLAC, Video (MP4/WebM), LRC, SRT, VTT</p>
+                        <p className="text-sm text-zinc-400">Supported formats: MP3, WAV, FLAC, Video (MP4/WebM), LRC, SRT, VTT, SUB, TXT</p>
                     </div>
                 </div>
             )}
@@ -1308,7 +1307,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                 id="manual-lyric-upload"
                 ref={lyricFileInputRef}
                 className="hidden"
-                accept=".lrc,.srt,.ttml,.xml,.vtt"
+                accept={LYRIC_FILE_ACCEPT}
                 onChange={handleManualLyricUpload}
             />
             {/* Header */}
@@ -1322,7 +1321,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                     <div className="flex bg-orange-600 rounded overflow-hidden">
                         <label className="flex items-center gap-2 px-3 py-1 hover:bg-orange-500 cursor-pointer transition-colors text-white text-xs font-medium whitespace-nowrap border-r border-orange-700">
                             <Plus size={14} /> Add Files
-                            <input type="file" name="add-files" id="add-files" className="hidden" accept="audio/*,video/*,.lrc,.srt,.ttml,.xml,.vtt" multiple onChange={handleFileUpload} />
+                            <input type="file" name="add-files" id="add-files" className="hidden" accept={`audio/*,video/*,${LYRIC_FILE_ACCEPT}`} multiple onChange={handleFileUpload} />
                         </label>
                         <label className="flex items-center gap-2 px-2 py-1 hover:bg-orange-500 cursor-pointer transition-colors text-white text-xs whitespace-nowrap" title="Add Folder">
                             <Folder size={14} />

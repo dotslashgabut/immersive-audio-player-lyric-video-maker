@@ -1,5 +1,24 @@
 # Release Notes
 
+# 2.3.19
+
+## What's New
+- **Typography & Lyric Layout Controls** *(New Feature)*:
+  - **Prev / Next Font Size**: Added a dedicated **Prev / Next Font Size** slider (`10%` – `300%`) in **Typography & Style** (`RenderSettings.tsx`) to independently control the font size of previous and next (non-active) lyric lines without affecting the active lyric line.
+  - **Auto Sync Toggle (`Auto`, default Off)**: Added an **Auto** checkbox next to **Prev / Next Font Size**. When disabled (default), changing **Current Font Size** leaves **Prev / Next Font Size** untouched. When enabled, **Prev / Next Font Size** automatically scales proportionally whenever **Current Font Size** is adjusted via the Render Settings slider, footer font-size buttons, `+` / `-` hotkeys, preset switching, or the randomizer.
+  - **Vertical Lyric Line Spacing**: Added a **Line Spacing (Prev / Curr / Next)** slider (`0.0x` – `5.0x`) to fine-tune the vertical gap between previous, current, and next lyric lines.
+  - **New Keyboard Shortcuts (`4`/`5` & `6`/`7`)**: Added quick hotkeys **`4` / `5`** to decrease/increase **Line Spacing** (`0.1x` steps) and **`6` / `7`** to decrease/increase **Prev / Next Font Size** (`10%` steps), and updated the in-app **Keyboard Shortcuts** popup modal.
+  - **Web & Video Export Parity**: Applied consistently across both the live **Web View** (`App.tsx` / `index.css` with automatic active-line scroll recentering) and all **Video Export** engines (`canvasRenderer.ts` for MediaRecorder, WebCodecs, and FFmpeg), including Default preset inactive line scaling.
+  - **Settings Export / Import / Reset / Randomizer**: Updated JSON **Export & Import**, **Reset to Default**, and **Randomize** (`RenderSettings.tsx` & `randomConfig.ts`) to persist, validate, and restore `secondaryFontSizeScale`, `autoSecondaryFontSize`, `secondaryFontSizeRatio`, and `lyricLineSpacing`.
+
+- **Smart Drag-and-Drop Pairing & Expanded Lyric/Subtitle Formats** *(Enhancement / Bug Fix)*:
+  - **Multi-Stage File Pairing (`pairMediaAndLyricFiles`)**: Fixed workspace and playlist drag-and-drop so dropping an audio/video file together with a lyric/subtitle/text file now pairs them even when their filenames differ, while strictly prioritizing matching filenames when dropping more than 2 files:
+    1. **Exact Basename Match** (case-insensitive, including relative folder paths).
+    2. **Prefix / Language-Tag Match** (e.g., `song.mp3` + `song.id.srt` or `song (official).mp4` + `song.lrc`, longest match first).
+    3. **Positional Fallback Pairing** for remaining unpaired media and lyric files.
+  - **Expanded Subtitle & Plain-Text Support**: Added universal parsing (`parseLyricFileContent`) for **`.txt`** (auto-detects synced LRC/SRT/VTT/SUB/ASS cues inside `.txt` or falls back to paragraph-preserving plain text), **`.sub`** (*SubViewer* and *MicroDVD*), **`.ass` / `.ssa`**, **`.elrc`**, and **`.json`** across drag-and-drop, manual lyric upload, playback, and video export.
+  - **Async State & Embedded Lyrics Safeguards**: Fixed stale-closure and async `jsmediatags` race conditions in `App.tsx` where dropping mismatched-name lyric files could be overwritten by embedded metadata lyrics or cleared on playlist sync, and ensured multi-track drops cue the first track cleanly while queuing remaining paired tracks in the playlist.
+
 # 2.3.18
 
 ## What's New

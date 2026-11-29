@@ -794,8 +794,20 @@
 .lyrics-root {
   --fs-scale: 1;
   --l-height: 1.2;
+  --lyric-gap-scale: 1;
 }
 
+.lyrics-root > .lyric-line:not(.hidden):not(.fixed) ~ .lyric-line:not(.hidden):not(.fixed) {
+  margin-top: calc(1rem * var(--lyric-gap-scale));
+}
+
+@media (min-width: 768px) {
+  .lyrics-root > .lyric-line:not(.hidden):not(.fixed) ~ .lyric-line:not(.hidden):not(.fixed) {
+    margin-top: calc(1.5rem * var(--lyric-gap-scale));
+  }
+}
+
+.lyrics-root .text-base { font-size: calc(1rem * var(--fs-scale)); line-height: calc(1.5rem * var(--fs-scale) * var(--l-height)); }
 .lyrics-root .text-lg { font-size: calc(1.125rem * var(--fs-scale)); line-height: calc(1.75rem * var(--fs-scale) * var(--l-height)); }
 .lyrics-root .text-xl { font-size: calc(1.25rem * var(--fs-scale)); line-height: calc(1.75rem * var(--fs-scale) * var(--l-height)); }
 .lyrics-root .text-2xl { font-size: calc(1.5rem * var(--fs-scale)); line-height: calc(2rem * var(--fs-scale) * var(--l-height)); }

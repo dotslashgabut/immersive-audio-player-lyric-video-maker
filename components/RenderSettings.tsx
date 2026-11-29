@@ -60,7 +60,11 @@ const DEFAULT_CONFIG: RenderConfig = {
     contentPosition: 'center',
     fontFamily: 'ui-sans-serif, system-ui, sans-serif',
     fontSizeScale: 1.0,
+    secondaryFontSizeScale: 1.0,
+    autoSecondaryFontSize: false,
+    secondaryFontSizeRatio: 1.0,
     lyricLineHeight: 1.3,
+    lyricLineSpacing: 1.0,
     fontColor: '#ffffff',
     textEffect: 'preset',
     textAnimation: 'none',
@@ -559,6 +563,25 @@ export const deriveHighlightColors = (effect: string): { color: string, bg: stri
     return null;
 };
 
+export const applyFontSizeScaleChange = (config: RenderConfig, nextFontSizeScale: number): RenderConfig => {
+    const clampedCurrent = Math.min(3.0, Math.max(0.1, Math.round(nextFontSizeScale * 10) / 10));
+    if (!config.autoSecondaryFontSize) {
+        return {
+            ...config,
+            fontSizeScale: clampedCurrent,
+        };
+    }
+    const baseCurrent = config.fontSizeScale || 1.0;
+    const ratio = config.secondaryFontSizeRatio ?? ((config.secondaryFontSizeScale ?? 1.0) / baseCurrent);
+    const nextSecondary = Math.min(3.0, Math.max(0.1, Math.round(clampedCurrent * ratio * 10) / 10));
+    return {
+        ...config,
+        fontSizeScale: clampedCurrent,
+        secondaryFontSizeScale: nextSecondary,
+        secondaryFontSizeRatio: ratio,
+    };
+};
+
 const backgroundSourceGroups = [
     {
         label: "Source",
@@ -1015,6 +1038,20 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
 
         let newConfig = { ...config, [key]: value };
 
+        if (key === 'fontSizeScale') {
+            newConfig = applyFontSizeScaleChange(config, value as number);
+        } else if (key === 'secondaryFontSizeScale') {
+            const clampedSecondary = Math.min(3.0, Math.max(0.1, Math.round((value as number) * 10) / 10));
+            newConfig.secondaryFontSizeScale = clampedSecondary;
+            newConfig.secondaryFontSizeRatio = clampedSecondary / (config.fontSizeScale || 1.0);
+        } else if (key === 'autoSecondaryFontSize') {
+            const enabled = Boolean(value);
+            newConfig.autoSecondaryFontSize = enabled;
+            if (enabled) {
+                newConfig.secondaryFontSizeRatio = (config.secondaryFontSizeScale ?? 1.0) / (config.fontSizeScale || 1.0);
+            }
+        }
+
         // Logic to sync dependencies
         if (key === 'highlightEffect') {
             const effect = value as string;
@@ -1081,10 +1118,18 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
         setPreset(newPreset);
         const presetConfig = PRESET_DEFINITIONS[newPreset];
         if (presetConfig) {
+            const nextCurrentScale = presetConfig.fontSizeScale ?? 1.0;
+            const ratio = config.secondaryFontSizeRatio ?? ((config.secondaryFontSizeScale ?? 1.0) / (config.fontSizeScale || 1.0));
+            const nextSecondaryScale = config.autoSecondaryFontSize
+                ? Math.min(3.0, Math.max(0.1, Math.round(nextCurrentScale * ratio * 10) / 10))
+                : 1.0;
+
             // Define visual reset defaults (consistent with App.tsx shortcut 'j')
             const visualReset: Partial<RenderConfig> = {
                 fontFamily: 'sans-serif',
                 fontSizeScale: 1.0,
+                secondaryFontSizeScale: nextSecondaryScale,
+                secondaryFontSizeRatio: config.autoSecondaryFontSize ? ratio : 1.0,
                 fontColor: '#ffffff',
                 fontWeight: 'bold',
                 fontStyle: 'normal',
@@ -1252,12 +1297,20 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
         if (config.randomizeTypographyStyle !== false) {
             randomConfig.fontFamily = pick(fontValues);
             randomConfig.fontSizeScale = randFloat(0.6, 2.0);
+            if (config.autoSecondaryFontSize) {
+                const ratio = config.secondaryFontSizeRatio ?? ((config.secondaryFontSizeScale ?? 1.0) / (config.fontSizeScale || 1.0));
+                randomConfig.secondaryFontSizeScale = Math.min(3.0, Math.max(0.1, Math.round(randomConfig.fontSizeScale * ratio * 10) / 10));
+                randomConfig.secondaryFontSizeRatio = ratio;
+            } else {
+                randomConfig.secondaryFontSizeScale = randFloat(0.6, 1.8);
+            }
             randomConfig.fontColor = randColor();
             randomConfig.fontWeight = pick(['normal', 'bold']) as 'normal' | 'bold';
             randomConfig.fontStyle = pick(['normal', 'italic']) as 'normal' | 'italic';
             randomConfig.textDecoration = pick(['none', 'none', 'none', 'underline', 'line-through']) as 'none' | 'underline' | 'line-through';
             randomConfig.textCase = pick(textCases) as RenderConfig['textCase'];
             randomConfig.lyricLineHeight = randFloat(1.0, 2.0);
+            randomConfig.lyricLineSpacing = randFloat(0.5, 2.0);
             randomConfig.lyricStyleTarget = pick(['active-only', 'all']) as 'active-only' | 'all';
             randomConfig.textAlign = pick(textAligns);
             randomConfig.contentPosition = pick(contentPositions);
@@ -1484,6 +1537,13 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
             ...config,
             // Fix floating-point noise in scale fields
             fontSizeScale: fix(config.fontSizeScale),
+            secondaryFontSizeScale: fix(config.secondaryFontSizeScale ?? 1.0),
+            autoSecondaryFontSize: Boolean(config.autoSecondaryFontSize),
+            secondaryFontSizeRatio: fix(
+                config.secondaryFontSizeRatio ?? ((config.secondaryFontSizeScale ?? 1.0) / (config.fontSizeScale || 1.0))
+            ),
+            lyricLineHeight: fix(config.lyricLineHeight ?? 1.3),
+            lyricLineSpacing: fix(config.lyricLineSpacing ?? 1.0),
             infoSizeScale: fix(config.infoSizeScale),
             infoMarginScale: fix(config.infoMarginScale),
             channelInfoSizeScale: fix(config.channelInfoSizeScale),
@@ -1617,12 +1677,15 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                     const numericFields: (keyof RenderConfig)[] = [
                         'backgroundBlurStrength',
                         'fontSizeScale',
+                        'secondaryFontSizeScale',
+                        'secondaryFontSizeRatio',
                         'infoMarginScale',
                         'infoSizeScale',
                         'channelInfoSizeScale',
                         'channelInfoMarginScale',
                         'visualTransitionDuration',
                         'lyricLineHeight',
+                        'lyricLineSpacing',
                         'marginTopScale',
                         'marginBottomScale',
                         'visualizationOpacity',
@@ -1637,6 +1700,9 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                     });
 
                     // Ensure boolean values
+                    if (newConfig.autoSecondaryFontSize !== undefined) {
+                        newConfig.autoSecondaryFontSize = Boolean(newConfig.autoSecondaryFontSize);
+                    }
                     if (newConfig.useCustomHighlightColors !== undefined) {
                         newConfig.useCustomHighlightColors = Boolean(newConfig.useCustomHighlightColors);
                     }
@@ -1686,6 +1752,22 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                     else newConfig.marginTopScale = Math.max(0, Math.min(5, newConfig.marginTopScale));
                     if (newConfig.marginBottomScale === undefined || isNaN(newConfig.marginBottomScale)) newConfig.marginBottomScale = 1.0;
                     else newConfig.marginBottomScale = Math.max(0, Math.min(5, newConfig.marginBottomScale));
+                    if (newConfig.fontSizeScale === undefined || isNaN(newConfig.fontSizeScale)) newConfig.fontSizeScale = 1.0;
+                    else newConfig.fontSizeScale = Math.max(0.1, Math.min(3.0, newConfig.fontSizeScale));
+                    if (newConfig.secondaryFontSizeScale === undefined || isNaN(newConfig.secondaryFontSizeScale)) newConfig.secondaryFontSizeScale = 1.0;
+                    else newConfig.secondaryFontSizeScale = Math.max(0.1, Math.min(3.0, newConfig.secondaryFontSizeScale));
+                    newConfig.autoSecondaryFontSize = Boolean(newConfig.autoSecondaryFontSize);
+                    if (newConfig.lyricLineHeight === undefined || isNaN(newConfig.lyricLineHeight)) newConfig.lyricLineHeight = 1.3;
+                    else newConfig.lyricLineHeight = Math.max(1.0, Math.min(3.0, newConfig.lyricLineHeight));
+                    if (newConfig.lyricLineSpacing === undefined || isNaN(newConfig.lyricLineSpacing)) newConfig.lyricLineSpacing = 1.0;
+                    else newConfig.lyricLineSpacing = Math.max(0.0, Math.min(5.0, newConfig.lyricLineSpacing));
+                    if (
+                        newConfig.secondaryFontSizeRatio === undefined ||
+                        isNaN(newConfig.secondaryFontSizeRatio) ||
+                        newConfig.secondaryFontSizeRatio <= 0
+                    ) {
+                        newConfig.secondaryFontSizeRatio = (newConfig.secondaryFontSizeScale ?? 1.0) / (newConfig.fontSizeScale || 1.0);
+                    }
                     if (newConfig.lyricDisplayMode && !isValidGroupOption(newConfig.lyricDisplayMode, lyricDisplayGroups)) newConfig.lyricDisplayMode = 'all';
                     if (newConfig.lyricVisibilityMode && !['default', 'auto'].includes(newConfig.lyricVisibilityMode)) {
                         newConfig.lyricVisibilityMode = 'default';
@@ -3124,7 +3206,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
 
                         <div className="space-y-1.5">
                             <div className="flex justify-between items-center">
-                                <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Font Size</span>
+                                <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Current Font Size</span>
                                 <span className="text-[10px] text-zinc-400 font-mono">{(config.fontSizeScale * 100).toFixed(0)}%</span>
                             </div>
                             <div className="flex items-center gap-2 bg-zinc-800 border border-white/10 rounded-lg px-2 py-1.5">
@@ -3132,12 +3214,50 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                                 <input
                                     type="range"
                                     name="font-size"
-                                    aria-label="Font Size"
+                                    aria-label="Current Font Size"
                                     min="0.1"
                                     max="3.0"
                                     step="0.1"
                                     value={config.fontSizeScale}
                                     onChange={(e) => handleChange('fontSizeScale', parseFloat(e.target.value))}
+                                    className="w-full h-1 bg-zinc-600 rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:rounded-full hover:[&::-webkit-slider-thumb]:bg-purple-400 transition-all"
+                                />
+                                <span className="text-zinc-300"><Type size={16} /></span>
+                            </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <div className="flex justify-between items-center">
+                                <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Prev / Next Font Size</span>
+                                <div className="flex items-center gap-3">
+                                    <span className="text-[10px] text-zinc-400 font-mono">{((config.secondaryFontSizeScale ?? 1.0) * 100).toFixed(0)}%</span>
+                                    <label
+                                        className="flex items-center gap-1 text-[10px] text-zinc-400 hover:text-zinc-200 cursor-pointer select-none"
+                                        title="Automatically adjust Prev/Next font size when Current Font Size changes"
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            name="auto-secondary-font-size"
+                                            aria-label="Auto Adjust Prev/Next Font Size"
+                                            checked={config.autoSecondaryFontSize ?? false}
+                                            onChange={(e) => handleChange('autoSecondaryFontSize', e.target.checked)}
+                                            className="w-3 h-3 rounded border-white/10 bg-zinc-800 text-purple-600 focus:ring-0 cursor-pointer"
+                                        />
+                                        <span>Auto</span>
+                                    </label>
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-2 bg-zinc-800 border border-white/10 rounded-lg px-2 py-1.5">
+                                <span className="text-zinc-500"><Type size={12} /></span>
+                                <input
+                                    type="range"
+                                    name="secondary-font-size"
+                                    aria-label="Prev and Next Lyrics Font Size"
+                                    min="0.1"
+                                    max="3.0"
+                                    step="0.1"
+                                    value={config.secondaryFontSizeScale ?? 1.0}
+                                    onChange={(e) => handleChange('secondaryFontSizeScale', parseFloat(e.target.value))}
                                     className="w-full h-1 bg-zinc-600 rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:rounded-full hover:[&::-webkit-slider-thumb]:bg-purple-400 transition-all"
                                 />
                                 <span className="text-zinc-300"><Type size={16} /></span>
@@ -3160,6 +3280,27 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                                     step="0.1"
                                     value={config.lyricLineHeight || 1.3}
                                     onChange={(e) => handleChange('lyricLineHeight', parseFloat(e.target.value))}
+                                    className="w-full h-1 bg-zinc-600 rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:rounded-full hover:[&::-webkit-slider-thumb]:bg-purple-400 transition-all"
+                                />
+                            </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <div className="flex justify-between items-center">
+                                <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Line Spacing (Prev / Curr / Next)</span>
+                                <span className="text-[10px] text-zinc-400 font-mono">{(config.lyricLineSpacing ?? 1.0).toFixed(1)}x</span>
+                            </div>
+                            <div className="flex items-center gap-2 bg-zinc-800 border border-white/10 rounded-lg px-2 py-1.5">
+                                <span className="text-zinc-500"><AlignVerticalJustifyCenter size={12} /></span>
+                                <input
+                                    type="range"
+                                    name="lyric-line-spacing"
+                                    aria-label="Lyric Line Vertical Spacing"
+                                    min="0.0"
+                                    max="5.0"
+                                    step="0.1"
+                                    value={config.lyricLineSpacing ?? 1.0}
+                                    onChange={(e) => handleChange('lyricLineSpacing', parseFloat(e.target.value))}
                                     className="w-full h-1 bg-zinc-600 rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:rounded-full hover:[&::-webkit-slider-thumb]:bg-purple-400 transition-all"
                                 />
                             </div>

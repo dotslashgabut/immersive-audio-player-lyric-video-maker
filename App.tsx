@@ -6,10 +6,16 @@ import {
   ChevronUp, ChevronDown, Keyboard
 } from './components/Icons';
 import { AudioMetadata, LyricLine, TabView, VisualSlide, VideoPreset, PlaylistItem, RenderConfig, RenderEngine, FFmpegCodec } from './types';
-import { formatTime, parseLRC, parseSRT, parseTTML, parseVTT } from './utils/parsers';
+import {
+  formatTime,
+  LYRIC_FILE_ACCEPT,
+  LYRIC_FILE_EXTENSIONS,
+  pairMediaAndLyricFiles,
+  parseLyricFileContent,
+} from './utils/parsers';
 import VisualEditor from './components/VisualEditor';
 import PlaylistEditor from './components/PlaylistEditor';
-import RenderSettings, { highlightEffectGroups, deriveHighlightColors, lyricDisplayGroups, textCaseOptions } from './components/RenderSettings';
+import RenderSettings, { highlightEffectGroups, deriveHighlightColors, applyFontSizeScaleChange, lyricDisplayGroups, textCaseOptions } from './components/RenderSettings';
 import AudioVisualizer, { disconnectVisualizerAudio } from './components/AudioVisualizer';
 import { getSharedAudioContext, getOrCreateMediaElementSource } from './utils/audioContext';
 import ThreeBackground from './components/ThreeBackground';
@@ -105,6 +111,7 @@ function App() {
   // State: Drag and Drop
   const [isDragging, setIsDragging] = useState(false);
   const dragCounter = useRef(0);
+  const activeTrackIdRef = useRef<string | null>(null);
   const [renderConfig, setRenderConfig] = useState<RenderConfig>({
     backgroundSource: 'custom',
     backgroundColor: '#581c87',
@@ -114,6 +121,9 @@ function App() {
     contentPosition: 'center',
     fontFamily: 'ui-sans-serif, system-ui, sans-serif',
     fontSizeScale: 1.0,
+    secondaryFontSizeScale: 1.0,
+    autoSecondaryFontSize: false,
+    secondaryFontSizeRatio: 1.0,
     fontColor: '#ffffff',
     textEffect: 'preset',
     textAnimation: 'none',
@@ -138,6 +148,7 @@ function App() {
     textCase: 'none',
     highlightEffect: 'karaoke',
     lyricLineHeight: 1.3,
+    lyricLineSpacing: 1.0,
     useRealColorMedia: false,
     channelInfoFontWeight: 'bold',
     channelInfoFontStyle: 'normal',
@@ -385,39 +396,51 @@ function App() {
 
   // --- Handlers ---
 
-  const loadAudioFile = async (file: File, lyricFile?: File) => {
-    // Cleanup old source
-    if (audioSrc && audioSrc.startsWith('blob:')) {
-      URL.revokeObjectURL(audioSrc);
+  const loadAudioFile = async (file: File, lyricFile?: File, activateInPlayer: boolean = true) => {
+    let url = '';
+    if (activateInPlayer) {
+      // Cleanup old source
+      if (audioSrc && audioSrc.startsWith('blob:')) {
+        URL.revokeObjectURL(audioSrc);
+      }
+
+      url = URL.createObjectURL(file);
+      setAudioSrc(url);
+      setCurrentAudioFile(file);
     }
 
-    const url = URL.createObjectURL(file);
-    setAudioSrc(url);
-    setCurrentAudioFile(file);
-
     // Initial Fallback Metadata
-    const fallbackMeta = {
+    const fallbackMeta: AudioMetadata = {
       title: file.name.replace(/\.[^/.]+$/, ""),
       artist: 'Unknown Artist',
-      coverUrl: null,
+      coverUrl: file.type.startsWith('video/') && url ? url : null,
+      ...(file.type.startsWith('video/') ? { backgroundType: 'video' as const } : {}),
     };
-    setMetadata(fallbackMeta);
+    if (activateInPlayer) {
+      setMetadata(fallbackMeta);
+    }
 
     let parsedLyrics: LyricLine[] = [];
     if (lyricFile) {
       try {
         const text = await lyricFile.text();
         const ext = lyricFile.name.split('.').pop()?.toLowerCase();
-        if (ext === 'lrc') parsedLyrics = parseLRC(text);
-        else if (ext === 'srt') parsedLyrics = parseSRT(text);
-        else if (ext === 'ttml' || ext === 'xml') parsedLyrics = parseTTML(text);
-        else if (ext === 'vtt') parsedLyrics = parseVTT(text);
+        parsedLyrics = parseLyricFileContent(text, lyricFile.name);
+        if (activateInPlayer && parsedLyrics.some(l => l.words && l.words.length > 0)) {
+          setRenderConfig(prev => ({ ...prev, highlightEffect: 'karaoke' }));
+          toast.success(`${ext?.toUpperCase()} loaded with word-level timing! Karaoke mode enabled.`);
+        }
       } catch (err) {
         console.error("Failed to parse lyrics in loadAudioFile:", err);
       }
     }
 
+    const hasExternalLyrics = Boolean(lyricFile && parsedLyrics.length > 0);
     const newItemId = Math.random().toString(36).substr(2, 9);
+    if (activateInPlayer) {
+      activeTrackIdRef.current = newItemId;
+    }
+
     const newItem: PlaylistItem = {
       id: newItemId,
       audioFile: file,
@@ -427,35 +450,23 @@ function App() {
       duration: 0
     };
 
-    // Helper: apply embedded lyrics text to state
+    // Helper: apply embedded lyrics text to state (only if no external lyric file was supplied)
     const applyEmbeddedLyrics = (lyricsText: string) => {
-      setLyrics((curr) => {
-        if (curr && curr.length > 0) return curr; // If already uploaded manually, do not override
-        let parsed = parseLRC(lyricsText);
-        if (parsed.length === 0 && lyricsText.trim()) {
-          const lines = lyricsText.split('\n').map(l => l.trim());
-          const filteredLines: string[] = [];
-          for (let i = 0; i < lines.length; i++) {
-            if (lines[i] === '') {
-              if (filteredLines.length > 0 && filteredLines[filteredLines.length - 1] !== '') {
-                filteredLines.push('');
-              }
-            } else {
-              filteredLines.push(lines[i]);
-            }
-          }
-          if (filteredLines.length > 0 && filteredLines[filteredLines.length - 1] === '') {
-            filteredLines.pop();
-          }
-          parsed = filteredLines.map(l => ({ time: 0, text: l }));
-        }
-        
-        setPlaylist(prev => prev.map(item =>
-          item.id === newItemId ? { ...item, parsedLyrics: parsed, lyricFile: new File([lyricsText], 'embedded.lrc', { type: 'text/plain' }) } : item
-        ));
-        
-        return parsed;
-      });
+      if (hasExternalLyrics) return;
+      const parsed = parseLyricFileContent(lyricsText, 'embedded.lrc');
+      if (parsed.length === 0) return;
+
+      const embeddedFile = new File([lyricsText], 'embedded.lrc', { type: 'text/plain' });
+
+      setPlaylist(prev => prev.map(item => {
+        if (item.id !== newItemId) return item;
+        if (item.parsedLyrics && item.parsedLyrics.length > 0) return item;
+        return { ...item, parsedLyrics: parsed, lyricFile: embeddedFile };
+      }));
+
+      if (activeTrackIdRef.current === newItemId) {
+        setLyrics(curr => (curr && curr.length > 0 ? curr : parsed));
+      }
     };
 
     // jsmediatags parsing — also handle files with no MIME type (e.g. .flac, .ogg)
@@ -481,30 +492,34 @@ function App() {
               coverUrl: coverUrl || null
             };
 
-            setMetadata(newMetadata);
+            if (activeTrackIdRef.current === newItemId) {
+              setMetadata(newMetadata);
+            }
             setPlaylist(prev => prev.map(item =>
               item.id === newItemId ? { ...item, metadata: newMetadata } : item
             ));
 
-            const lyricsTag = tag.tags.lyrics || tag.tags.LYRICS || tag.tags.USLT || tag.tags.SYLT || tag.tags.unsyncedlyrics || tag.tags.SYNCEDLYRICS || tag.tags['©lyr'];
-            let embeddedLyrics = '';
-            if (lyricsTag) {
-              if (typeof lyricsTag === 'string') {
-                embeddedLyrics = lyricsTag;
-              } else if (Array.isArray(lyricsTag)) {
-                embeddedLyrics = lyricsTag.join('\n');
-              } else {
-                embeddedLyrics = lyricsTag.lyrics || lyricsTag.data || lyricsTag.text || '';
+            if (!hasExternalLyrics) {
+              const lyricsTag = tag.tags.lyrics || tag.tags.LYRICS || tag.tags.USLT || tag.tags.SYLT || tag.tags.unsyncedlyrics || tag.tags.SYNCEDLYRICS || tag.tags['©lyr'];
+              let embeddedLyrics = '';
+              if (lyricsTag) {
+                if (typeof lyricsTag === 'string') {
+                  embeddedLyrics = lyricsTag;
+                } else if (Array.isArray(lyricsTag)) {
+                  embeddedLyrics = lyricsTag.join('\n');
+                } else {
+                  embeddedLyrics = lyricsTag.lyrics || lyricsTag.data || lyricsTag.text || '';
+                }
               }
-            }
-            if (embeddedLyrics) {
-              applyEmbeddedLyrics(embeddedLyrics);
-            } else {
-              // jsmediatags succeeded but found no lyrics — try custom binary extractor
-              // (e.g. FLAC: jsmediatags parses Vorbis Comments but skips the LYRICS field)
-              extractEmbeddedLyrics(file).then(result => {
-                if (result.lyrics) applyEmbeddedLyrics(result.lyrics);
-              }).catch(e => console.warn('[EmbeddedLyrics] Fallback failed:', e));
+              if (embeddedLyrics) {
+                applyEmbeddedLyrics(embeddedLyrics);
+              } else {
+                // jsmediatags succeeded but found no lyrics — try custom binary extractor
+                // (e.g. FLAC: jsmediatags parses Vorbis Comments but skips the LYRICS field)
+                extractEmbeddedLyrics(file).then(result => {
+                  if (result.lyrics) applyEmbeddedLyrics(result.lyrics);
+                }).catch(e => console.warn('[EmbeddedLyrics] Fallback failed:', e));
+              }
             }
           },
           onError: (error: any) => {
@@ -513,24 +528,28 @@ function App() {
             // Use custom binary extractor for metadata + lyrics
             extractEmbeddedLyrics(file).then(result => {
               if (result.title || result.artist) {
-                setMetadata(prev => {
-                  const updated = {
+                const updatedMeta: AudioMetadata = {
+                  ...fallbackMeta,
+                  title: result.title || fallbackMeta.title,
+                  artist: result.artist || fallbackMeta.artist,
+                };
+                setPlaylist(list => list.map(item =>
+                  item.id === newItemId ? { ...item, metadata: updatedMeta } : item
+                ));
+                if (activeTrackIdRef.current === newItemId) {
+                  setMetadata(prev => ({
                     ...prev,
                     title: result.title || prev.title,
                     artist: result.artist || prev.artist,
-                  };
-                  setPlaylist(list => list.map(item =>
-                    item.id === newItemId ? { ...item, metadata: updated } : item
-                  ));
-                  return updated;
-                });
+                  }));
+                }
               }
-              if (result.lyrics) applyEmbeddedLyrics(result.lyrics);
+              if (!hasExternalLyrics && result.lyrics) applyEmbeddedLyrics(result.lyrics);
             }).catch(e => console.warn('[EmbeddedLyrics] Fallback failed:', e));
           }
         });
       });
-    } else if (file.type.startsWith('video/')) {
+    } else if (file.type.startsWith('video/') && activateInPlayer) {
       // If video, use it as background
       setIsBgVideoReady(false);
       const newMetadata: AudioMetadata = {
@@ -544,23 +563,27 @@ function App() {
       ));
     }
 
-    // Reset play state
-    setLyrics(parsedLyrics);
-    setLyricOffset(0);
-    setIsPlaying(false);
-    setCurrentTime(0);
-    
-    setPlaylist(prev => {
-      const appended = [...prev, newItem];
-      setCurrentTrackIndex(appended.length - 1);
-      return appended;
-    });
-    setAudioElementKey(prev => prev + 1); // Fresh start for manually loaded audio too
-    if (lyricsContainerRef.current) {
-      lyricsContainerRef.current.scrollTop = 0;
-    }
-    if (audioRef.current) {
-      audioRef.current.load();
+    if (activateInPlayer) {
+      // Reset play state
+      setLyrics(parsedLyrics);
+      setLyricOffset(0);
+      setIsPlaying(false);
+      setCurrentTime(0);
+
+      setPlaylist(prev => {
+        const appended = [...prev, newItem];
+        setCurrentTrackIndex(appended.length - 1);
+        return appended;
+      });
+      setAudioElementKey(prev => prev + 1); // Fresh start for manually loaded audio too
+      if (lyricsContainerRef.current) {
+        lyricsContainerRef.current.scrollTop = 0;
+      }
+      if (audioRef.current) {
+        audioRef.current.load();
+      }
+    } else {
+      setPlaylist(prev => [...prev, newItem]);
     }
   };
 
@@ -590,17 +613,7 @@ function App() {
     try {
       const text = await file.text();
       const ext = file.name.split('.').pop()?.toLowerCase();
-      let parsedLyrics: LyricLine[] = [];
-
-      if (ext === 'lrc') {
-        parsedLyrics = parseLRC(text);
-      } else if (ext === 'srt') {
-        parsedLyrics = parseSRT(text);
-      } else if (ext === 'ttml' || ext === 'xml') {
-        parsedLyrics = parseTTML(text);
-      } else if (ext === 'vtt') {
-        parsedLyrics = parseVTT(text);
-      }
+      const parsedLyrics = parseLyricFileContent(text, file.name);
 
       // Auto-enable karaoke highlight if word-level data is detected
       if (parsedLyrics.some(l => l.words && l.words.length > 0)) {
@@ -609,8 +622,11 @@ function App() {
       }
       setLyrics(parsedLyrics);
 
-      setPlaylist(prev => prev.map((item, idx) => 
-        idx === currentTrackIndex ? { ...item, parsedLyrics, lyricFile: file } : item
+      const targetId = activeTrackIdRef.current;
+      setPlaylist(prev => prev.map((item, idx) =>
+        (targetId ? item.id === targetId : idx === currentTrackIndex)
+          ? { ...item, parsedLyrics, lyricFile: file }
+          : item
       ));
     } catch (err) {
       console.error("Failed to parse lyrics:", err);
@@ -713,32 +729,25 @@ function App() {
     const files = Array.from(e.dataTransfer.files) as File[];
     if (files.length === 0) return;
 
-    // Group files by base name (ignoring extension) for audio/video + lyrics pairing
-    const fileGroups = new Map<string, { audio?: File; lyric?: File }>();
+    const mediaFiles: File[] = [];
+    const lyricFiles: File[] = [];
     const fontFiles: File[] = [];
     const unsupportedFiles: File[] = [];
 
     const audioVideoExts = ['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma', 'opus', 'mp4', 'mkv', 'webm', 'avi', 'mov', 'm4v', 'ogv'];
-    const lyricsExts = ['lrc', 'srt', 'vtt', 'ttml', 'xml'];
+    const lyricsExts: readonly string[] = LYRIC_FILE_EXTENSIONS;
     const fontExts = ['ttf', 'otf', 'woff', 'woff2'];
 
     files.forEach(file => {
       const ext = file.name.split('.').pop()?.toLowerCase() || '';
-      const mime = file.type;
-      const basename = file.name.replace(/\.[^/.]+$/, "");
+      const mime = file.type || '';
 
-      if (audioVideoExts.includes(ext) || mime.startsWith('audio/') || mime.startsWith('video/')) {
-        if (!fileGroups.has(basename)) {
-          fileGroups.set(basename, {});
-        }
-        fileGroups.get(basename)!.audio = file;
-      } else if (lyricsExts.includes(ext)) {
-        if (!fileGroups.has(basename)) {
-          fileGroups.set(basename, {});
-        }
-        fileGroups.get(basename)!.lyric = file;
+      if (lyricsExts.includes(ext)) {
+        lyricFiles.push(file);
       } else if (fontExts.includes(ext)) {
         fontFiles.push(file);
+      } else if (audioVideoExts.includes(ext) || mime.startsWith('audio/') || mime.startsWith('video/')) {
+        mediaFiles.push(file);
       } else {
         unsupportedFiles.push(file);
       }
@@ -751,13 +760,14 @@ function App() {
       }
     }
 
-    // Process the grouped files
-    for (const [basename, group] of fileGroups.entries()) {
-      if (group.audio) {
-        await loadAudioFile(group.audio, group.lyric);
-      } else if (group.lyric) {
-        await loadLyricsFile(group.lyric);
+    // Pair audio/video files with lyric/sub/txt files (same-name prioritized, different-name supported)
+    if (mediaFiles.length > 0) {
+      const { pairs } = pairMediaAndLyricFiles(mediaFiles, lyricFiles);
+      for (let i = 0; i < pairs.length; i++) {
+        await loadAudioFile(pairs[i].media, pairs[i].lyric, i === 0);
       }
+    } else if (lyricFiles.length > 0) {
+      await loadLyricsFile(lyricFiles[lyricFiles.length - 1]);
     }
 
     if (unsupportedFiles.length > 0) {
@@ -831,6 +841,7 @@ function App() {
     const currentList = playlistOverride || playlist;
     if (index < 0 || index >= currentList.length) return;
     const track = currentList[index];
+    activeTrackIdRef.current = track.id;
 
     // Cleanup old source if it's a blob URL
     if (audioSrc && audioSrc.startsWith('blob:')) {
@@ -871,13 +882,7 @@ function App() {
     } else if (track.lyricFile) {
       try {
         const text = await track.lyricFile.text();
-        const ext = track.lyricFile.name.split('.').pop()?.toLowerCase();
-        let parsed: LyricLine[] = [];
-        if (ext === 'lrc') parsed = parseLRC(text);
-        else if (ext === 'srt') parsed = parseSRT(text);
-        else if (ext === 'ttml' || ext === 'xml') parsed = parseTTML(text);
-        else if (ext === 'vtt') parsed = parseVTT(text);
-
+        const parsed = parseLyricFileContent(text, track.lyricFile.name);
         setLyrics(parsed);
 
         // Removed auto-set highlightEffect to prevent resetting user preference
@@ -1074,11 +1079,7 @@ function App() {
         } else if (item.lyricFile) {
           try {
             const text = await item.lyricFile.text();
-            const ext = item.lyricFile.name.split('.').pop()?.toLowerCase();
-            if (ext === 'lrc') trackLyrics = parseLRC(text);
-            else if (ext === 'srt') trackLyrics = parseSRT(text);
-            else if (ext === 'ttml' || ext === 'xml') trackLyrics = parseTTML(text);
-            else if (ext === 'vtt') trackLyrics = parseVTT(text);
+            trackLyrics = parseLyricFileContent(text, item.lyricFile.name);
           } catch (e) {
             console.error("Failed to parse lyrics for playlist item", e);
           }
@@ -1828,11 +1829,7 @@ function App() {
           } else if (item.lyricFile) {
             try {
               const text = await item.lyricFile.text();
-              const ext = item.lyricFile.name.split('.').pop()?.toLowerCase();
-              if (ext === 'lrc') trackLyrics = parseLRC(text);
-              else if (ext === 'srt') trackLyrics = parseSRT(text);
-              else if (ext === 'ttml' || ext === 'xml') trackLyrics = parseTTML(text);
-              else if (ext === 'vtt') trackLyrics = parseVTT(text);
+              trackLyrics = parseLyricFileContent(text, item.lyricFile.name);
             } catch (e) {
               console.error("FFmpeg: Failed to parse lyrics for playlist item", e);
             }
@@ -2091,11 +2088,7 @@ function App() {
           } else if (item.lyricFile) {
             try {
               const text = await item.lyricFile.text();
-              const ext = item.lyricFile.name.split('.').pop()?.toLowerCase();
-              if (ext === 'lrc') trackLyrics = parseLRC(text);
-              else if (ext === 'srt') trackLyrics = parseSRT(text);
-              else if (ext === 'ttml' || ext === 'xml') trackLyrics = parseTTML(text);
-              else if (ext === 'vtt') trackLyrics = parseVTT(text);
+              trackLyrics = parseLyricFileContent(text, item.lyricFile.name);
             } catch (e) {
               console.error("WebCodecs: Failed to parse lyrics for playlist item", e);
             }
@@ -2262,7 +2255,7 @@ function App() {
         }
       }
     }
-  }, [currentLyricIndex, preset, renderConfig.contentPosition, renderConfig.marginTopScale, renderConfig.marginBottomScale, renderConfig.lyricDisplayMode]);
+  }, [currentLyricIndex, preset, renderConfig.contentPosition, renderConfig.marginTopScale, renderConfig.marginBottomScale, renderConfig.lyricDisplayMode, renderConfig.fontSizeScale, renderConfig.secondaryFontSizeScale, renderConfig.lyricLineHeight, renderConfig.lyricLineSpacing]);
 
   // Trigger scroll on lyric change
   useEffect(() => {
@@ -2329,7 +2322,7 @@ function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Check if the key shoud trigger UI wake-up
       const key = e.key.toLowerCase();
-      const ignoredKeysForIdle = [' ', 's', 'v', 'n', 'b', 't', 'p', 'l', 'r', 'f', 'h', 'g', 'm', 'j', 'd', 'e', 'c', 'x', 'z', 'q', 'escape', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'meta', 'control', 'shift', 'alt', 'printscreen', 'fn', '+', '-', '=', '8', '9', '0'];
+      const ignoredKeysForIdle = [' ', 's', 'v', 'n', 'b', 't', 'p', 'l', 'r', 'f', 'h', 'g', 'm', 'j', 'd', 'e', 'c', 'x', 'z', 'q', 'escape', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'meta', 'control', 'shift', 'alt', 'printscreen', 'fn', '+', '-', '=', '4', '5', '6', '7', '8', '9', '0'];
 
       if (!ignoredKeysForIdle.includes(key)) {
         resetIdleTimer();
@@ -2565,11 +2558,20 @@ function App() {
               // Keep info display toggles? Yes.
             };
 
-            setRenderConfig(curr => ({
-              ...curr,
-              ...visualReset,
-              ...pConfig
-            }));
+            setRenderConfig(curr => {
+              const nextCurrentScale = pConfig.fontSizeScale ?? 1.0;
+              const ratio = curr.secondaryFontSizeRatio ?? ((curr.secondaryFontSizeScale ?? 1.0) / (curr.fontSizeScale || 1.0));
+              const nextSecondaryScale = curr.autoSecondaryFontSize
+                ? Math.min(3.0, Math.max(0.1, Math.round(nextCurrentScale * ratio * 10) / 10))
+                : 1.0;
+              return {
+                ...curr,
+                ...visualReset,
+                secondaryFontSizeScale: nextSecondaryScale,
+                secondaryFontSizeRatio: curr.autoSecondaryFontSize ? ratio : 1.0,
+                ...pConfig
+              };
+            });
           }
 
           // Notification
@@ -2616,8 +2618,8 @@ function App() {
           if (e.ctrlKey || e.metaKey || e.altKey) break;
           e.preventDefault();
           const currentScaleUp = renderConfigRef.current.fontSizeScale;
-          const newValUp = Math.min(currentScaleUp + 0.1, 3.0);
-          setRenderConfig(prev => ({ ...prev, fontSizeScale: newValUp }));
+          const newValUp = Math.min(Math.round((currentScaleUp + 0.1) * 10) / 10, 3.0);
+          setRenderConfig(prev => applyFontSizeScaleChange(prev, newValUp));
           toast.success(`Font Size: ${(newValUp * 100).toFixed(0)}%`, { id: 'font-size' });
           // setPresetCustom(); // Disabled to allow customized base presets
           break;
@@ -2625,8 +2627,8 @@ function App() {
           if (e.ctrlKey || e.metaKey || e.altKey) break;
           e.preventDefault();
           const currentScaleDown = renderConfigRef.current.fontSizeScale;
-          const newValDown = Math.max(currentScaleDown - 0.1, 0.1);
-          setRenderConfig(prev => ({ ...prev, fontSizeScale: newValDown }));
+          const newValDown = Math.max(Math.round((currentScaleDown - 0.1) * 10) / 10, 0.1);
+          setRenderConfig(prev => applyFontSizeScaleChange(prev, newValDown));
           toast.success(`Font Size: ${(newValDown * 100).toFixed(0)}%`, { id: 'font-size' });
           // setPresetCustom(); // Disabled to allow customized base presets
           break;
@@ -2650,6 +2652,54 @@ function App() {
           if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) break;
           e.preventDefault();
           document.getElementById('font-file')?.click();
+          break;
+        case '4': // Decrease Lyric Line Spacing
+          if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) break;
+          e.preventDefault();
+          {
+            const currSpacing = renderConfigRef.current.lyricLineSpacing ?? 1.0;
+            const nextSpacing = Math.max(0.0, Math.round((currSpacing - 0.1) * 10) / 10);
+            setRenderConfig(prev => ({ ...prev, lyricLineSpacing: nextSpacing }));
+            toast.success(`Line Spacing: ${nextSpacing.toFixed(1)}x`, { id: 'lyric-line-spacing' });
+          }
+          break;
+        case '5': // Increase Lyric Line Spacing
+          if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) break;
+          e.preventDefault();
+          {
+            const currSpacing = renderConfigRef.current.lyricLineSpacing ?? 1.0;
+            const nextSpacing = Math.min(5.0, Math.round((currSpacing + 0.1) * 10) / 10);
+            setRenderConfig(prev => ({ ...prev, lyricLineSpacing: nextSpacing }));
+            toast.success(`Line Spacing: ${nextSpacing.toFixed(1)}x`, { id: 'lyric-line-spacing' });
+          }
+          break;
+        case '6': // Decrease Prev/Next Font Size
+          if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) break;
+          e.preventDefault();
+          {
+            const currSecondary = renderConfigRef.current.secondaryFontSizeScale ?? 1.0;
+            const nextSecondary = Math.max(0.1, Math.round((currSecondary - 0.1) * 10) / 10);
+            setRenderConfig(prev => ({
+              ...prev,
+              secondaryFontSizeScale: nextSecondary,
+              secondaryFontSizeRatio: nextSecondary / (prev.fontSizeScale || 1.0),
+            }));
+            toast.success(`Prev/Next Font Size: ${(nextSecondary * 100).toFixed(0)}%`, { id: 'secondary-font-size' });
+          }
+          break;
+        case '7': // Increase Prev/Next Font Size
+          if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) break;
+          e.preventDefault();
+          {
+            const currSecondary = renderConfigRef.current.secondaryFontSizeScale ?? 1.0;
+            const nextSecondary = Math.min(3.0, Math.round((currSecondary + 0.1) * 10) / 10);
+            setRenderConfig(prev => ({
+              ...prev,
+              secondaryFontSizeScale: nextSecondary,
+              secondaryFontSizeRatio: nextSecondary / (prev.fontSizeScale || 1.0),
+            }));
+            toast.success(`Prev/Next Font Size: ${(nextSecondary * 100).toFixed(0)}%`, { id: 'secondary-font-size' });
+          }
           break;
         case '8': // Decrease UI Scale
           if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) break;
@@ -2887,7 +2937,7 @@ function App() {
                   <FileText size={24} />
                 </div>
                 <span className="text-xs font-bold text-zinc-200">Lyrics / Subtitles</span>
-                <span className="text-[10px] text-zinc-500">LRC, SRT, VTT, TTML...</span>
+                <span className="text-[10px] text-zinc-500">LRC, SRT, VTT, TTML, SUB, TXT...</span>
               </div>
 
               <div className="flex flex-col items-center space-y-2 p-4 bg-white/5 rounded-2xl border border-white/5">
@@ -3497,13 +3547,13 @@ function App() {
                 LyricsEditor
               </a>
               <a
-                href="https://dotslashgabut.github.io/lyricaleditorplus/"
+                href="https://dotslashgabut.github.io/clipmaker/"
                 target="_blank"
                 rel="noopener noreferrer"
-                title="LyricalEditorPlus - Universal Lyrics/Subtitle Editor & Lyrics Generator"
+                title="ClipMaker - Turn a song into a shareable video clip."
                 className="px-3 py-2 rounded-full transition-colors bg-black/30 text-zinc-300 hover:bg-white/10 text-xs font-bold flex items-center"
               >
-                LyricalEditorPlus
+                ClipMaker
               </a>
               <button
                 onClick={() => setBypassAutoHide(!bypassAutoHide)}
@@ -3549,7 +3599,7 @@ function App() {
                   if (newMode) setActiveTab(TabView.PLAYER);
                 }}
                 className={`p-2 rounded-full transition-colors ${isPlaylistMode ? 'bg-orange-600 text-white' : 'bg-black/30 text-zinc-300 hover:bg-white/10'}`}
-                title="Toggle Playlist (L)"
+                title="Toggle Playlist (P)"
               >
                 <ListMusic size={20} />
               </button>
@@ -3579,7 +3629,7 @@ function App() {
                   setShowShortcutInfo(!showShortcutInfo);
                 }}
                 className={`p-2 rounded-full transition-colors ${showShortcutInfo ? 'bg-purple-600 text-white' : 'bg-black/30 text-zinc-300 hover:bg-white/10'}`}
-                title="Keyboard Shortcuts (Y)"
+                title="Keyboard Shortcuts (K)"
               >
                 <Keyboard size={20} />
               </button>
@@ -3605,7 +3655,7 @@ function App() {
           {lyrics.length > 0 ? (
             <div
               ref={lyricsContainerRef}
-              className={`w-full max-w-5xl max-h-full overflow-y-auto no-scrollbar px-4 md:px-6 space-y-4 md:space-y-6 transition-all duration-500 lyrics-root ${renderConfig.textAlign === 'left' ? 'text-left' : renderConfig.textAlign === 'right' ? 'text-right' : 'text-center'
+              className={`w-full max-w-5xl max-h-full overflow-y-auto no-scrollbar px-4 md:px-6 transition-all duration-500 lyrics-root ${renderConfig.textAlign === 'left' ? 'text-left' : renderConfig.textAlign === 'right' ? 'text-right' : 'text-center'
                 } ${!renderConfig.showLyrics || autoHideLyricsPreview ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
               style={{
                 maskImage: (isHeaderVisible || isFooterVisible) && preset !== 'subtitle'
@@ -3613,7 +3663,8 @@ function App() {
                   : 'none',
                 // @ts-ignore
                 '--fs-scale': renderConfig.fontSizeScale || 1,
-                '--l-height': renderConfig.lyricLineHeight || 1.2
+                '--l-height': renderConfig.lyricLineHeight || 1.2,
+                '--lyric-gap-scale': renderConfig.lyricLineSpacing ?? 1
               }}
             >
               <div className={`transition-all duration-500 ${renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0'}`}></div>
@@ -3934,6 +3985,7 @@ function App() {
                     ? (isEditor ? 'text-lg' : 'text-xl')
                     : (isEditor ? 'text-xl' : 'text-2xl');
                   activeClass = `${activeSize} font-bold text-white scale-105 drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]`;
+                  inactiveClass = `${inactiveSize} drop-shadow-sm`;
                 }
 
                 if (renderConfig.lyricDisplayMode === 'static-all') {
@@ -4418,11 +4470,19 @@ function App() {
                   }
                 }
 
+                const lineFontScale = (renderConfig.lyricDisplayMode === 'static-all' || isActive)
+                  ? (renderConfig.fontSizeScale || 1)
+                  : (renderConfig.secondaryFontSizeScale ?? 1);
+
                 return (
                   <p
                     key={idx}
                     data-lyric-active={isActive ? "true" : "false"}
-                    className={`${containerClass} ${isActive ? activeClass : inactiveClass}`}
+                    className={`lyric-line ${containerClass} ${isActive ? activeClass : inactiveClass}`}
+                    style={{
+                      // @ts-ignore
+                      '--fs-scale': lineFontScale,
+                    }}
                     onClick={() => {
                       if (isActive) {
                         navigator.clipboard.writeText(line.text);
@@ -4543,9 +4603,9 @@ function App() {
                     <input type="file" name="audio-file" id="audio-file" accept="audio/*,video/*" className="hidden" onChange={handleAudioUpload} disabled={isRendering} />
                   </label>
                   <div className="flex items-center gap-1">
-                    <label className={`p-2 rounded-lg hover:bg-white/10 cursor-pointer transition-colors ${lyrics.length > 0 ? 'text-purple-400' : 'text-zinc-400 hover:text-white'}`} title="Load Lyrics (.lrc, .srt, .vtt, .ttml) (2)">
+                    <label className={`p-2 rounded-lg hover:bg-white/10 cursor-pointer transition-colors ${lyrics.length > 0 ? 'text-purple-400' : 'text-zinc-400 hover:text-white'}`} title="Load Lyrics (.lrc, .srt, .vtt, .ttml, .sub, .txt) (2)">
                       <FileText size={18} />
-                      <input type="file" name="lyrics-file" id="lyrics-file" accept=".lrc,.srt,.ttml,.xml,.vtt" className="hidden" onChange={handleLyricsUpload} disabled={isRendering} />
+                      <input type="file" name="lyrics-file" id="lyrics-file" accept={LYRIC_FILE_ACCEPT} className="hidden" onChange={handleLyricsUpload} disabled={isRendering} />
                     </label>
                     {lyrics.length > 0 && (
                       <button
@@ -4608,7 +4668,7 @@ function App() {
                     </span>
                     <div className="flex flex-col -my-1 h-full justify-center">
                       <button
-                        onClick={() => setRenderConfig(prev => ({ ...prev, fontSizeScale: Math.min(prev.fontSizeScale + 0.1, 3.0) }))}
+                        onClick={() => setRenderConfig(prev => applyFontSizeScaleChange(prev, prev.fontSizeScale + 0.1))}
                         className="text-zinc-400 hover:text-white flex items-center justify-center h-3.5 w-4 hover:bg-white/10 rounded-sm transition-colors"
                         title="Increase Font Size"
                         disabled={isRendering}
@@ -4616,7 +4676,7 @@ function App() {
                         <ChevronUp size={12} />
                       </button>
                       <button
-                        onClick={() => setRenderConfig(prev => ({ ...prev, fontSizeScale: Math.max(prev.fontSizeScale - 0.1, 0.1) }))}
+                        onClick={() => setRenderConfig(prev => applyFontSizeScaleChange(prev, prev.fontSizeScale - 0.1))}
                         className="text-zinc-400 hover:text-white flex items-center justify-center h-3.5 w-4 hover:bg-white/10 rounded-sm transition-colors"
                         title="Decrease Font Size"
                         disabled={isRendering}
@@ -4657,11 +4717,20 @@ function App() {
                             transitionEffect: 'none',
                           };
 
-                          setRenderConfig(curr => ({
-                            ...curr,
-                            ...visualReset,
-                            ...pConfig
-                          }));
+                          setRenderConfig(curr => {
+                            const nextCurrentScale = pConfig.fontSizeScale ?? 1.0;
+                            const ratio = curr.secondaryFontSizeRatio ?? ((curr.secondaryFontSizeScale ?? 1.0) / (curr.fontSizeScale || 1.0));
+                            const nextSecondaryScale = curr.autoSecondaryFontSize
+                              ? Math.min(3.0, Math.max(0.1, Math.round(nextCurrentScale * ratio * 10) / 10))
+                              : 1.0;
+                            return {
+                              ...curr,
+                              ...visualReset,
+                              secondaryFontSizeScale: nextSecondaryScale,
+                              secondaryFontSizeRatio: curr.autoSecondaryFontSize ? ratio : 1.0,
+                              ...pConfig
+                            };
+                          });
                         }
                       }}
                       className="appearance-none bg-zinc-800/50 border border-white/5 text-zinc-300 text-xs rounded-lg px-3 pr-8 h-9 w-24 focus:outline-none focus:border-purple-500 cursor-pointer"
@@ -4886,6 +4955,7 @@ function App() {
               onClearPlaylist={() => {
                 // Stop playback and clear audio state
                 stopPlayback();
+                activeTrackIdRef.current = null;
                 setAudioSrc(null);
                 setLyrics([]);
                 setCurrentTrackIndex(-1);
@@ -4894,6 +4964,7 @@ function App() {
               onRemoveTrack={(index) => {
                 if (index === currentTrackIndex) {
                   stopPlayback();
+                  activeTrackIdRef.current = null;
                   setAudioSrc(null);
                   setLyrics([]);
                   setCurrentTrackIndex(-1);
@@ -5094,7 +5165,9 @@ function App() {
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Render Settings</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">D</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Random Settings</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">L</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Export Video</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Ctrl+Shift+E</span></div>
-                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Font Size</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">+ / -</span></div>
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Current Font Size</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">+ / -</span></div>
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Prev / Next Font Size</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">6 / 7</span></div>
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Line Spacing</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">4 / 5</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Cycle Visual Preset</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">J</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Cycle Highight Effect</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Z</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Toggle Highlight</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">X</span></div>
