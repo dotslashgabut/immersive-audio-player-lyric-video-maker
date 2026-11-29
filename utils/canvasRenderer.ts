@@ -1192,16 +1192,22 @@ export const drawCanvasFrame = (
         (lyrics.length === 0 || time < lyrics[0].time)
     );
 
-    let baseFontSize = (isPortrait ? 50 : 60) * scale;
-    let secondaryFontSize = (isPortrait ? 25 : 30) * scale;
-    let lineSpacing = (isPortrait ? 80 : 100) * scale;
+    let baseFontSizeUnscaled = (isPortrait ? 50 : 60) * scale;
+    const secondaryFontSizeUnscaled = (isPortrait ? 25 : 30) * scale;
+    let lineSpacingUnscaled = (isPortrait ? 80 : 100) * scale;
 
-    if (activePreset === 'large') { baseFontSize = (isPortrait ? 90 : 120) * scale; lineSpacing = (isPortrait ? 110 : 140) * scale; }
-    else if (['large_upper', 'big_center', 'metal', 'kids', 'tech', 'testing', 'testing_up', 'one_line', 'one_line_up', 'custom'].includes(activePreset)) { baseFontSize = (isPortrait ? 80 : 110) * scale; lineSpacing = (isPortrait ? 110 : 140) * scale; }
-    else if (['sad', 'romantic', 'gothic'].includes(activePreset)) { baseFontSize = (isPortrait ? 60 : 75) * scale; lineSpacing = (isPortrait ? 90 : 120) * scale; }
-    else if (['slideshow', 'subtitle'].includes(activePreset)) { baseFontSize = (isPortrait ? 30 : 40) * scale; }
+    if (activePreset === 'large') { baseFontSizeUnscaled = (isPortrait ? 90 : 120) * scale; lineSpacingUnscaled = (isPortrait ? 110 : 140) * scale; }
+    else if (['large_upper', 'big_center', 'metal', 'kids', 'tech', 'testing', 'testing_up', 'one_line', 'one_line_up', 'custom'].includes(activePreset)) { baseFontSizeUnscaled = (isPortrait ? 80 : 110) * scale; lineSpacingUnscaled = (isPortrait ? 110 : 140) * scale; }
+    else if (['sad', 'romantic', 'gothic'].includes(activePreset)) { baseFontSizeUnscaled = (isPortrait ? 60 : 75) * scale; lineSpacingUnscaled = (isPortrait ? 90 : 120) * scale; }
+    else if (['slideshow', 'subtitle'].includes(activePreset)) { baseFontSizeUnscaled = (isPortrait ? 30 : 40) * scale; }
 
-    baseFontSize *= fontSizeScale; secondaryFontSize *= fontSizeScale; lineSpacing *= fontSizeScale;
+    const secondaryScale = renderConfig?.secondaryFontSizeScale ?? 1.0;
+    const lyricSpacingScale = renderConfig?.lyricLineSpacing ?? 1.0;
+
+    let baseFontSize = baseFontSizeUnscaled * fontSizeScale;
+    let secondaryFontSize = secondaryFontSizeUnscaled * secondaryScale;
+    let introArtistFontSize = secondaryFontSizeUnscaled * fontSizeScale;
+    let lineSpacing = lineSpacingUnscaled * fontSizeScale;
 
     if ((renderConfig?.showLyrics ?? true) && !autoHideLyrics && (activeIdx !== -1 || showIntroTitle || (renderConfig?.lyricDisplayMode === 'all' && lyrics.length > 0) || (isStaticMode && lyrics.length > 0))) {
         // Vertical Position Logic
@@ -1331,9 +1337,9 @@ export const drawCanvasFrame = (
                 const displayLyrics = lyrics.filter(l => l.text.trim() !== '');
 
                 // Auto-fit font size
-                let fontSize = secondaryFontSize;
+                let fontSize = introArtistFontSize;
                 const minFontSize = 12 * scale;
-                const gap = 8 * scale;
+                const gap = 8 * scale * lyricSpacingScale;
 
                 for (; fontSize >= minFontSize; fontSize -= 1 * scale) {
                     ctx.font = `${style} ${weight} ${fontSize}px ${fontFamily}`;
@@ -1420,7 +1426,8 @@ export const drawCanvasFrame = (
         const shouldUseDynamicLayout = true; // Use simple stacking for guaranteed no-overlap
 
         if (shouldUseDynamicLayout) {
-            const gap = Math.max((isPortrait ? 30 : 40) * scale, lineSpacing - baseFontSize);
+            const baseGap = Math.max((isPortrait ? 30 : 40) * scale, lineSpacingUnscaled - baseFontSizeUnscaled);
+            const gap = baseGap * lyricSpacingScale;
 
             // 1. Measure all lines in range
             for (let i = startI; i <= endI; i++) {
@@ -1429,7 +1436,7 @@ export const drawCanvasFrame = (
 
                 if (showIntroTitle && i === 0) {
                     const titleLH = baseFontSize * 1.2;
-                    const artistLH = secondaryFontSize * 1.2;
+                    const artistLH = introArtistFontSize * 1.2;
                     const parts = introContent.split('\n');
                     const hasArtist = parts.length > 1;
                     h = titleLH + (hasArtist ? artistLH : 0);
@@ -1445,7 +1452,7 @@ export const drawCanvasFrame = (
                         let weight = isCurr ? (['large', 'large_upper', 'big_center', 'metal', 'tech'].includes(activePreset) ? '900' : 'bold') : '400';
                         let style = (['classic', 'romantic'].includes(activePreset)) ? 'italic' : 'normal';
 
-                        if (activePreset === 'custom') {
+                        if (activePreset === 'custom' || activePreset === 'default') {
                             const targetMode = renderConfig?.lyricStyleTarget || 'active-only';
                             const shouldApply = targetMode === 'all' || isCurr;
                             if (shouldApply) {
@@ -1472,7 +1479,8 @@ export const drawCanvasFrame = (
                         else if (casing === 'invert') text = text.replace(/\w\S*/g, (txt) => txt.charAt(0).toLowerCase() + txt.slice(1).toUpperCase());
 
                         const lines = getWrappedLines(ctx, text, width * 0.9);
-                        h = lines.length * (fs * 1.2);
+                        const lineLH = renderConfig?.lyricLineHeight || 1.2;
+                        h = lines.length * (fs * lineLH);
                     }
                 }
                 hMap.set(i, h);
@@ -1482,19 +1490,23 @@ export const drawCanvasFrame = (
             yMap.set(0, centerY);
 
             // Downwards
+            let bottomEdge = centerY + ((hMap.get(0) ?? 0) / 2);
             for (let i = 1; i <= endI; i++) {
-                const prevY = yMap.get(i - 1) ?? centerY;
-                const prevH = hMap.get(i - 1) ?? 0;
                 const curH = hMap.get(i) ?? 0;
-                yMap.set(i, prevY + (prevH / 2) + gap + (curH / 2));
+                if (curH <= 0) continue;
+                const curY = bottomEdge + gap + (curH / 2);
+                yMap.set(i, curY);
+                bottomEdge = curY + (curH / 2);
             }
 
             // Upwards
+            let topEdge = centerY - ((hMap.get(0) ?? 0) / 2);
             for (let i = -1; i >= startI; i--) {
-                const nextY = yMap.get(i + 1) ?? centerY;
-                const nextH = hMap.get(i + 1) ?? 0;
                 const curH = hMap.get(i) ?? 0;
-                yMap.set(i, nextY - (nextH / 2) - gap - (curH / 2));
+                if (curH <= 0) continue;
+                const curY = topEdge - gap - (curH / 2);
+                yMap.set(i, curY);
+                topEdge = curY - (curH / 2);
             }
         }
 
@@ -1717,7 +1729,7 @@ export const drawCanvasFrame = (
                     const artistStr = parts.slice(1).join('\n');
 
                     const titleLH = baseFontSize * 1.2;
-                    const artistLH = secondaryFontSize * 1.2;
+                    const artistLH = introArtistFontSize * 1.2;
 
                     // Center the block around yPos
                     // If artist exists, shift title up and artist down
@@ -1736,7 +1748,7 @@ export const drawCanvasFrame = (
                     if (artistStr) {
                         // Use '400' weight for artist to match "next line" look, unless explicitly custom
                         const artistWeight = (activePreset === 'custom' && renderConfig?.fontWeight) ? renderConfig.fontWeight : '400';
-                        ctx.font = `${style} ${artistWeight} ${secondaryFontSize}px ${fontFamily}`;
+                        ctx.font = `${style} ${artistWeight} ${introArtistFontSize}px ${fontFamily}`;
                         drawWrappedText(ctx, artistStr, xPos, artistY, width * 0.9, artistLH, textEffect, decoration);
                     }
 
