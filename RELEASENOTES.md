@@ -1,5 +1,8 @@
 # Release Notes
 
+# 2.4.1
+- Bug fixes.
+
 # 2.4.0
 
 ## What's New
