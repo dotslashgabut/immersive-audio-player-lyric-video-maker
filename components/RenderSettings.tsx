@@ -2,7 +2,7 @@ import React, { useRef, useEffect, useState } from 'react';
 import { X, Video, Settings, ImageIcon, Type, Layout, Palette, Music, FileText, Check, ListMusic, Bold, Italic, Underline, Strikethrough, AlignVerticalJustifyCenter, AlignVerticalJustifyStart, AlignVerticalJustifyEnd, Upload, Trash2, ChevronDown, Maximize, RotateCcw, Download, Sparkles, Activity, Shuffle, Sliders, Scissors } from './Icons';
 import { RenderConfig, VideoPreset, RenderEngine, FFmpegCodec } from '../types';
 import { fontGroups, loadSingleGoogleFont } from '../utils/fonts';
-import { PRESET_DEFINITIONS, videoPresetGroups } from '../utils/presets';
+import { PRESET_DEFINITIONS, videoPresetGroups, getPresetLeaveReset } from '../utils/presets';
 import { useUI } from '../contexts/UIContext';
 import {
     formatFlexibleTimecode,
@@ -1273,20 +1273,20 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
 
         // Logic to sync dependencies
         if (key === 'highlightEffect') {
-            const effect = value as string;
-            const derived = deriveHighlightColors(effect);
+            // Keep user's custom colors (and the toggle) when switching effects.
+            // Only sync to the effect's default colors when custom colors are off.
+            if (!config.useCustomHighlightColors) {
+                const effect = value as string;
+                const derived = deriveHighlightColors(effect);
 
-            // Automatically disable custom colors when switching effects
-            // so the new effect's default colors (or derived ones) are visible
-            newConfig.useCustomHighlightColors = false;
-
-            if (derived) {
-                newConfig.highlightColor = derived.color;
-                newConfig.highlightBackground = derived.bg;
-            } else {
-                // Return to default orange if the effect doesn't enforce a color
-                newConfig.highlightColor = '#fb923c';
-                newConfig.highlightBackground = '#fb923c';
+                if (derived) {
+                    newConfig.highlightColor = derived.color;
+                    newConfig.highlightBackground = derived.bg;
+                } else {
+                    // Return to default orange if the effect doesn't enforce a color
+                    newConfig.highlightColor = '#fb923c';
+                    newConfig.highlightBackground = '#fb923c';
+                }
             }
         } else if (key === 'useCustomHighlightColors' && value === false) {
             // When turning off custom colors, revert to the effect's default colors
@@ -1366,7 +1366,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                 transitionEffect: 'none',
             };
 
-            setConfig({ ...config, ...visualReset, ...presetConfig });
+            setConfig({ ...config, ...visualReset, ...getPresetLeaveReset(preset, newPreset), ...presetConfig });
             // Note: No toast here to avoid notification spam during "Live Preview" (hover)
         }
     };

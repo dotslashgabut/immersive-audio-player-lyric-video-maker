@@ -41,7 +41,7 @@ import {
   packBgSubLineSlots,
 } from './utils/lyricVisibility';
 import { loadGoogleFonts } from './utils/fonts';
-import { PRESET_CYCLE_LIST, PRESET_DEFINITIONS, videoPresetGroups } from './utils/presets';
+import { PRESET_CYCLE_LIST, PRESET_DEFINITIONS, videoPresetGroups, getPresetLeaveReset } from './utils/presets';
 import { useUI } from './contexts/UIContext';
 import { renderWithFFmpeg, renderPlaylistWithFFmpeg, isFFmpegAvailable, getFFmpegCodecs } from './utils/ffmpegRenderer';
 import { renderWithWebCodecs, renderPlaylistWithWebCodecs, isWebCodecsSupported } from './utils/webCodecsRenderer';
@@ -115,6 +115,12 @@ function PlayerDropdown<T extends string>({
     return found ? found.label : value;
   }, [flatOptions, value]);
 
+  // Keep latest onOpenChange in a ref so the effect below only re-runs when isOpen changes.
+  // (The parent passes an inline arrow, which changes every render — during playback that is
+  // ~30x/sec, and re-running the effect would call scrollIntoView and reset the menu's scroll.)
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+
   useEffect(() => {
     if (!isOpen) {
       setHoveredValue(null);
@@ -125,12 +131,12 @@ function PlayerDropdown<T extends string>({
 
     const handlePointerDownOutside = (e: PointerEvent) => {
       if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
-        onOpenChange(false);
+        onOpenChangeRef.current(false);
       }
     };
     document.addEventListener('pointerdown', handlePointerDownOutside);
     return () => document.removeEventListener('pointerdown', handlePointerDownOutside);
-  }, [isOpen, onOpenChange]);
+  }, [isOpen]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (disabled) return;
@@ -1231,12 +1237,17 @@ function App() {
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
       containerRef.current?.requestFullscreen();
-      setIsFullscreen(true);
     } else {
       document.exitFullscreen();
-      setIsFullscreen(false);
     }
   };
+
+  // Keep state in sync when fullscreen is toggled via Esc / browser UI too
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
 
   const handleDisplayDoubleClick = (e?: React.MouseEvent | React.TouchEvent | Event) => {
     if (isRendering) return;
@@ -2889,10 +2900,8 @@ function App() {
           setRenderConfig(prev => {
             const newConfig = { ...prev, highlightEffect: nextEffectZ as any };
 
-            // Auto-disable custom colors on effect switch
-            newConfig.useCustomHighlightColors = false;
-
-            if (derived) {
+            // Keep custom colors (and the toggle) on effect switch; only sync defaults when custom is off
+            if (derived && !prev.useCustomHighlightColors) {
               newConfig.highlightColor = derived.color;
               newConfig.highlightBackground = derived.bg;
             }
@@ -2959,6 +2968,7 @@ function App() {
               return {
                 ...curr,
                 ...visualReset,
+                ...getPresetLeaveReset(preset, nextP),
                 secondaryFontSizeScale: nextSecondaryScale,
                 secondaryFontSizeRatio: curr.autoSecondaryFontSize ? ratio : 1.0,
                 ...pConfig
@@ -4100,9 +4110,9 @@ function App() {
             <div
               ref={lyricsContainerRef}
               className={`${isSubtitleOverlayMode
-                ? `fixed ${subtitleBottomClass} left-1/2 -translate-x-1/2 w-full px-8 z-[100] pointer-events-none flex flex-col items-center gap-2`
+                ? `fixed ${subtitleBottomClass} left-1/2 -translate-x-1/2 w-full px-8 ${openBottomDropdown ? 'z-30' : 'z-[100]'} pointer-events-none flex flex-col items-center gap-2`
                 : 'w-full max-w-5xl max-h-full overflow-y-auto no-scrollbar px-4 md:px-6'
-              } transition-all duration-500 lyrics-root ${renderConfig.textAlign === 'left' ? 'text-left' : renderConfig.textAlign === 'right' ? 'text-right' : 'text-center'
+              } ${isSubtitleOverlayMode ? 'transition-[bottom,opacity,transform]' : 'transition-all'} duration-500 lyrics-root ${renderConfig.textAlign === 'left' ? 'text-left' : renderConfig.textAlign === 'right' ? 'text-right' : 'text-center'
                 } ${!renderConfig.showLyrics || autoHideLyricsPreview ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
               style={{
                 maskImage: (isHeaderVisible || isFooterVisible) && preset !== 'subtitle'
@@ -4117,7 +4127,7 @@ function App() {
               {!isSubtitleOverlayMode && (
                 <div className={`transition-all duration-500 ${renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0'}`}></div>
               )}
-              {['static-compact', 'static-compact-comma', 'static-compact-clean'].includes(renderConfig.lyricDisplayMode) ? (
+              {preset !== 'none' && preset !== 'just_video' && ['static-compact', 'static-compact-comma', 'static-compact-clean'].includes(renderConfig.lyricDisplayMode) ? (
                 (() => {
                   const mode = renderConfig.lyricDisplayMode;
                   let previewText = '';
@@ -4207,6 +4217,9 @@ function App() {
                   const isBigLayout = ['large', 'large_upper', 'big_center', 'metal', 'kids', 'sad', 'romantic', 'tech', 'gothic', 'testing', 'testing_up', 'one_line', 'one_line_up', 'custom'].includes(preset);
 
                   // --- Render Config Display Mode Filter ---
+                  // 'none' / 'just_video' never show lyrics, regardless of lyricDisplayMode
+                  // (the mode persists across presets, e.g. 'active-only' set by Subtitle).
+                  if (preset === 'none' || preset === 'just_video') return <div key={idx} className="hidden" />;
                   if (renderConfig.lyricDisplayMode !== 'all') {
                     if (effectiveActiveLyricIndices.length === 0 && displayLyricIndex === -1 && ['active-only', 'next-only', 'previous-next'].includes(renderConfig.lyricDisplayMode)) {
                       return <div key={idx} className="hidden" />;
@@ -4214,7 +4227,6 @@ function App() {
                     if (renderConfig.lyricDisplayMode === 'static-all' && line.text.trim() === '') return <div key={idx} className="hidden" />;
                     if (!isLyricLineVisible(idx)) return <div key={idx} className="hidden" />;
                   } else {
-                    if (preset === 'none' || preset === 'just_video') return <div key={idx} className="hidden" />;
                     if (!isLyricLineVisible(idx)) return <div key={idx} className="hidden" />;
                   }
 
@@ -5056,7 +5068,7 @@ function App() {
         )}
 
         {/* Bottom Controls (Player) */}
-        <div className={`relative ${openBottomDropdown ? 'z-40 overflow-visible' : 'z-20 overflow-hidden'} no-minimal-mode-toggle transition-all duration-500 ease-in-out ${isFooterVisible ? 'max-h-60 opacity-100 translate-y-0' : 'max-h-0 opacity-0 translate-y-4 overflow-hidden pointer-events-none'}`}>
+        <div className={`relative ${openBottomDropdown ? 'z-40 overflow-visible' : 'z-20 overflow-hidden'} no-minimal-mode-toggle transition-[max-height,opacity,transform] duration-500 ease-in-out ${isFooterVisible ? 'max-h-60 opacity-100 translate-y-0' : 'max-h-0 opacity-0 translate-y-4 overflow-hidden pointer-events-none'}`}>
           <div className="bg-gradient-to-t from-black/60 via-black/30 to-transparent p-4 pb-6 lg:p-6 lg:pb-8">
             <div className="max-w-7xl mx-auto space-y-4">
               {/* Progress Bar */}
@@ -5275,6 +5287,7 @@ function App() {
                           return {
                             ...curr,
                             ...visualReset,
+                            ...getPresetLeaveReset(preset, nextP),
                             secondaryFontSizeScale: nextSecondaryScale,
                             secondaryFontSizeRatio: curr.autoSecondaryFontSize ? ratio : 1.0,
                             ...pConfig
