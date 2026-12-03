@@ -45,6 +45,27 @@ export const SpecialPresetPreview: React.FC<SpecialPresetPreviewProps> = ({
   isFullscreen,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const [boxSize, setBoxSize] = useState({ w: 0, h: 0 });
+
+  // Track the actual displayed size (CSS px); also reacts to F11 / browser fullscreen / zoom.
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const w = Math.round(el.clientWidth);
+      const h = Math.round(el.clientHeight);
+      setBoxSize(prev => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    window.addEventListener('resize', update);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, []);
   const smoothBarsRef = useRef<Float32Array>(new Float32Array(SPECIAL_VIDEO_BUCKETS));
 
   const [coverImgState, setCoverImgState] = useState<{
@@ -212,14 +233,22 @@ export const SpecialPresetPreview: React.FC<SpecialPresetPreviewProps> = ({
 
   // Preview resolution (keeps exact aspect ratio while staying lightweight for 60fps+)
   const { pw, ph } = useMemo(() => {
-    const maxEdge = isFullscreen ? 1080 : 760;
+    // Match the real on-screen size in device pixels (works for the app's fullscreen button, browser F11,
+    // zoom, and window resizing) so the canvas isn't upscaled/downscaled by CSS (the cause of the soft look).
+    const dpr = Math.max(1, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+    let maxEdge = Math.round((isFullscreen ? 1440 : 960) * Math.min(2, dpr));
+    if (boxSize.w > 0 && boxSize.h > 0) {
+      const fit = Math.min(boxSize.w / Math.max(1, canvasWidth), boxSize.h / Math.max(1, canvasHeight));
+      const targetEdge = Math.round(fit * Math.max(canvasWidth, canvasHeight) * dpr);
+      maxEdge = Math.min(2560, Math.max(480, targetEdge));
+    }
     const scale = Math.min(1, maxEdge / Math.max(1, canvasWidth, canvasHeight));
     let w = Math.max(2, Math.round(canvasWidth * scale));
     let h = Math.max(2, Math.round(canvasHeight * scale));
     if (w % 2 !== 0) w -= 1;
     if (h % 2 !== 0) h -= 1;
     return { pw: w, ph: h };
-  }, [canvasWidth, canvasHeight, isFullscreen]);
+  }, [canvasWidth, canvasHeight, isFullscreen, boxSize.w, boxSize.h]);
 
   // Latest state ref for 60fps animation loop without restarting rAF on every currentTime tick
   const latestRef = useRef({
@@ -264,6 +293,8 @@ export const SpecialPresetPreview: React.FC<SpecialPresetPreviewProps> = ({
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
     const t = tOverride !== undefined ? tOverride : (audioRef.current?.currentTime ?? snap.currentTime);
     const effDuration =
@@ -366,6 +397,7 @@ export const SpecialPresetPreview: React.FC<SpecialPresetPreviewProps> = ({
 
   return (
     <div
+      ref={boxRef}
       className={`w-full h-full flex items-center justify-center overflow-hidden ${
         useAppBg ? 'bg-transparent' : 'bg-black/80'
       }`}
