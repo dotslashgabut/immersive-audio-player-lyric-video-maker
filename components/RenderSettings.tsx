@@ -1,9 +1,22 @@
 import React, { useRef, useEffect, useState } from 'react';
-import { X, Video, Settings, ImageIcon, Type, Layout, Palette, Music, FileText, Check, ListMusic, Bold, Italic, Underline, Strikethrough, AlignVerticalJustifyCenter, AlignVerticalJustifyStart, AlignVerticalJustifyEnd, Upload, Trash2, ChevronDown, Maximize, RotateCcw, Download, Sparkles, Activity, Shuffle, Sliders } from './Icons';
+import { X, Video, Settings, ImageIcon, Type, Layout, Palette, Music, FileText, Check, ListMusic, Bold, Italic, Underline, Strikethrough, AlignVerticalJustifyCenter, AlignVerticalJustifyStart, AlignVerticalJustifyEnd, Upload, Trash2, ChevronDown, Maximize, RotateCcw, Download, Sparkles, Activity, Shuffle, Sliders, Scissors } from './Icons';
 import { RenderConfig, VideoPreset, RenderEngine, FFmpegCodec } from '../types';
 import { fontGroups, loadSingleGoogleFont } from '../utils/fonts';
 import { PRESET_DEFINITIONS, videoPresetGroups } from '../utils/presets';
 import { useUI } from '../contexts/UIContext';
+import {
+    formatFlexibleTimecode,
+    getFlexibleTimecodeFormatLabel,
+    parseFlexibleTimecode,
+    resolveRenderRange,
+    roundToMs,
+} from '../utils/timeRange';
+import {
+    createDefaultSpecialPresetsConfig,
+    getSpecialPreset,
+    preloadSpecialPresetAssets,
+    sanitizeSpecialPresetsConfig,
+} from '../specialPresets';
 
 const GoogleFontLoader: React.FC<{
     onApply: (fontName: string) => void;
@@ -70,6 +83,8 @@ const DEFAULT_CONFIG: RenderConfig = {
     textAnimation: 'none',
     transitionEffect: 'none',
     lyricDisplayMode: 'all',
+    showSongPart: true,
+    bgVocalMode: 'auto',
     lyricVisibilityMode: 'default',
     fontWeight: 'bold',
     fontStyle: 'normal',
@@ -164,6 +179,10 @@ const DEFAULT_CONFIG: RenderConfig = {
     randomizeChannelInfo: true,
     randomizeFloatingNotes: true,
     randomizeSongInfoDesign: true,
+    renderRangeEnabled: false,
+    renderRangeStart: 0,
+    renderRangeEnd: undefined,
+    specialPresets: createDefaultSpecialPresetsConfig(),
 };
 
 type RandomizeToggleKey =
@@ -735,8 +754,9 @@ const fpsGroups = [
 const GroupedSelection: React.FC<{
     value: string;
     onChange: (val: string) => void;
+    onCommit?: (val: string) => void;
     groups: { label: string; options: { label: string; value: string }[] }[];
-}> = ({ value, onChange, groups }) => {
+}> = ({ value, onChange, onCommit, groups }) => {
     const [isExpanded, setIsExpanded] = useState(false);
     const [originalValue, setOriginalValue] = useState(value);
 
@@ -766,6 +786,7 @@ const GroupedSelection: React.FC<{
 
     const handleSelect = (val: string) => {
         onChange(val);
+        onCommit?.(val);
         setOriginalValue(val);
         setIsExpanded(false);
     };
@@ -927,6 +948,10 @@ interface RenderSettingsProps {
     customInfoFontName?: string | null;
     onInfoFontUpload?: (e: React.ChangeEvent<HTMLInputElement>) => void;
     onClearInfoCustomFont?: () => void;
+    hasVideoTrack?: boolean;
+    duration?: number;
+    currentTime?: number;
+    onSeek?: (time: number) => void;
 }
 
 // Generate font options from presets
@@ -981,10 +1006,204 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
     onClearChannelCustomFont,
     customInfoFontName,
     onInfoFontUpload,
-    onClearInfoCustomFont
+    onClearInfoCustomFont,
+    hasVideoTrack,
+    duration = 0,
+    currentTime = 0,
+    onSeek,
 }) => {
     const { toast, confirm } = useUI();
+    const activeSpecialPreset = getSpecialPreset(preset);
+    const specialUsesAppBg = config.specialPresets?.common?.backdropMode === 'app_background';
     const [loadedGoogleFonts, setLoadedGoogleFonts] = useState<string[]>([]);
+
+    // ── Render Time Range (A - B) state & helpers ─────────────────────────────
+    const loadedDuration = Number.isFinite(duration) && duration > 0 ? roundToMs(duration) : 0;
+    const resolvedRange = resolveRenderRange(config, loadedDuration);
+    const effectiveRangeStart = resolvedRange.startTime;
+    const effectiveRangeEnd = loadedDuration > 0
+        ? resolvedRange.endTime
+        : (config.renderRangeEnd !== undefined && Number.isFinite(config.renderRangeEnd) && config.renderRangeEnd > 0
+            ? roundToMs(config.renderRangeEnd)
+            : 0);
+    const refDurationForFormat = Math.max(loadedDuration, effectiveRangeStart, effectiveRangeEnd);
+    const timeFormatLabel = getFlexibleTimecodeFormatLabel(refDurationForFormat);
+    const selectedClipDuration = roundToMs(Math.max(0, effectiveRangeEnd - effectiveRangeStart));
+
+    const [rangeStartDraft, setRangeStartDraft] = useState<string>(() =>
+        formatFlexibleTimecode(effectiveRangeStart, refDurationForFormat)
+    );
+    const [rangeEndDraft, setRangeEndDraft] = useState<string>(() =>
+        formatFlexibleTimecode(effectiveRangeEnd, refDurationForFormat)
+    );
+    const [isEditingRangeStart, setIsEditingRangeStart] = useState(false);
+    const [isEditingRangeEnd, setIsEditingRangeEnd] = useState(false);
+    const [draggingMarker, setDraggingMarker] = useState<'A' | 'B' | null>(null);
+    const rangeTrackRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (!isEditingRangeStart) {
+            setRangeStartDraft(formatFlexibleTimecode(effectiveRangeStart, refDurationForFormat));
+        }
+    }, [effectiveRangeStart, refDurationForFormat, isEditingRangeStart]);
+
+    useEffect(() => {
+        if (!isEditingRangeEnd) {
+            setRangeEndDraft(formatFlexibleTimecode(effectiveRangeEnd, refDurationForFormat));
+        }
+    }, [effectiveRangeEnd, refDurationForFormat, isEditingRangeEnd]);
+
+    const handleToggleRenderRange = (enabled: boolean) => {
+        if (enabled && loadedDuration > 0 && (config.renderRangeEnd === undefined || config.renderRangeEnd <= 0)) {
+            setConfig({
+                ...config,
+                renderRangeEnabled: true,
+                renderRangeStart: roundToMs(Math.min(config.renderRangeStart ?? 0, Math.max(0, loadedDuration - 0.05))),
+                renderRangeEnd: undefined,
+            });
+            return;
+        }
+        setConfig({
+            ...config,
+            renderRangeEnabled: enabled,
+        });
+    };
+
+    const commitRangeStart = (raw: string) => {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            setConfig({ ...config, renderRangeStart: 0 });
+            setRangeStartDraft(formatFlexibleTimecode(0, refDurationForFormat));
+            return;
+        }
+        const parsed = parseFlexibleTimecode(trimmed);
+        if (parsed === null) {
+            setRangeStartDraft(formatFlexibleTimecode(effectiveRangeStart, refDurationForFormat));
+            toast.error(`Invalid time format. Use ${timeFormatLabel}`);
+            return;
+        }
+        if (loadedDuration > 0) {
+            const minGap = Math.min(0.05, loadedDuration);
+            const maxStart = Math.max(0, effectiveRangeEnd - minGap);
+            const nextStart = roundToMs(Math.min(parsed, maxStart));
+            setConfig({ ...config, renderRangeStart: nextStart });
+            setRangeStartDraft(formatFlexibleTimecode(nextStart, refDurationForFormat));
+        } else {
+            const nextStart = roundToMs(parsed);
+            const nextEnd = effectiveRangeEnd > 0 && nextStart >= effectiveRangeEnd
+                ? roundToMs(nextStart + 1)
+                : config.renderRangeEnd;
+            setConfig({ ...config, renderRangeStart: nextStart, renderRangeEnd: nextEnd });
+            setRangeStartDraft(formatFlexibleTimecode(nextStart, Math.max(refDurationForFormat, nextStart, nextEnd ?? 0)));
+        }
+    };
+
+    const commitRangeEnd = (raw: string) => {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            setConfig({ ...config, renderRangeEnd: undefined });
+            setRangeEndDraft(formatFlexibleTimecode(loadedDuration, refDurationForFormat));
+            return;
+        }
+        const parsed = parseFlexibleTimecode(trimmed);
+        if (parsed === null) {
+            setRangeEndDraft(formatFlexibleTimecode(effectiveRangeEnd, refDurationForFormat));
+            toast.error(`Invalid time format. Use ${timeFormatLabel}`);
+            return;
+        }
+        if (loadedDuration > 0) {
+            const minGap = Math.min(0.05, loadedDuration);
+            const nextEnd = roundToMs(Math.min(loadedDuration, Math.max(effectiveRangeStart + minGap, parsed)));
+            setConfig({ ...config, renderRangeEnd: nextEnd });
+            setRangeEndDraft(formatFlexibleTimecode(nextEnd, refDurationForFormat));
+        } else {
+            const nextEnd = roundToMs(Math.max(effectiveRangeStart + 0.05, parsed));
+            setConfig({ ...config, renderRangeEnd: nextEnd });
+            setRangeEndDraft(formatFlexibleTimecode(nextEnd, Math.max(refDurationForFormat, nextEnd)));
+        }
+    };
+
+    const stepRangeValue = (which: 'start' | 'end', deltaSec: number) => {
+        const minGap = loadedDuration > 0 ? Math.min(0.05, loadedDuration) : 0.05;
+        if (which === 'start') {
+            const upper = loadedDuration > 0
+                ? Math.max(0, effectiveRangeEnd - minGap)
+                : (effectiveRangeEnd > 0 ? Math.max(0, effectiveRangeEnd - minGap) : Infinity);
+            const nextStart = roundToMs(Math.min(upper, Math.max(0, effectiveRangeStart + deltaSec)));
+            setConfig({ ...config, renderRangeStart: nextStart });
+            setRangeStartDraft(formatFlexibleTimecode(nextStart, Math.max(refDurationForFormat, nextStart)));
+        } else {
+            const baseEnd = effectiveRangeEnd > 0 ? effectiveRangeEnd : loadedDuration;
+            const upper = loadedDuration > 0 ? loadedDuration : Infinity;
+            const nextEnd = roundToMs(Math.min(upper, Math.max(effectiveRangeStart + minGap, baseEnd + deltaSec)));
+            setConfig({ ...config, renderRangeEnd: nextEnd });
+            setRangeEndDraft(formatFlexibleTimecode(nextEnd, Math.max(refDurationForFormat, nextEnd)));
+        }
+    };
+
+    const handleSetPointAFromPlayhead = () => {
+        if (loadedDuration <= 0) return;
+        const minGap = Math.min(0.05, loadedDuration);
+        const playhead = roundToMs(Math.max(0, Math.min(loadedDuration, currentTime)));
+        let nextStart = playhead;
+        let nextEnd = config.renderRangeEnd;
+        if (nextStart >= loadedDuration - minGap) {
+            nextStart = roundToMs(Math.max(0, loadedDuration - minGap));
+            nextEnd = loadedDuration;
+        } else if (nextStart >= effectiveRangeEnd - minGap) {
+            nextEnd = loadedDuration;
+        }
+        setConfig({
+            ...config,
+            renderRangeEnabled: true,
+            renderRangeStart: nextStart,
+            renderRangeEnd: nextEnd,
+        });
+    };
+
+    const handleSetPointBFromPlayhead = () => {
+        if (loadedDuration <= 0) return;
+        const minGap = Math.min(0.05, loadedDuration);
+        const playhead = roundToMs(Math.max(0, Math.min(loadedDuration, currentTime)));
+        let nextStart = effectiveRangeStart;
+        let nextEnd = playhead;
+        if (nextEnd <= minGap) {
+            nextStart = 0;
+            nextEnd = roundToMs(Math.min(loadedDuration, minGap));
+        } else if (nextEnd <= effectiveRangeStart + minGap) {
+            nextStart = 0;
+        }
+        setConfig({
+            ...config,
+            renderRangeEnabled: true,
+            renderRangeStart: nextStart,
+            renderRangeEnd: nextEnd,
+        });
+    };
+
+    const handleResetRenderRange = () => {
+        setConfig({
+            ...config,
+            renderRangeStart: 0,
+            renderRangeEnd: undefined,
+        });
+    };
+
+    const updateMarkerFromClientX = (marker: 'A' | 'B', clientX: number) => {
+        if (!rangeTrackRef.current || loadedDuration <= 0) return;
+        const rect = rangeTrackRef.current.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const targetSec = roundToMs(ratio * loadedDuration);
+        const minGap = Math.min(0.05, loadedDuration);
+        if (marker === 'A') {
+            const nextStart = roundToMs(Math.min(targetSec, Math.max(0, effectiveRangeEnd - minGap)));
+            setConfig({ ...config, renderRangeStart: nextStart });
+        } else {
+            const nextEnd = roundToMs(Math.max(targetSec, Math.min(loadedDuration, effectiveRangeStart + minGap)));
+            setConfig({ ...config, renderRangeEnd: nextEnd });
+        }
+    };
 
     const handleGoogleFontApply = (fontName: string, targetKey: keyof RenderConfig) => {
         if (!loadedGoogleFonts.includes(fontName)) {
@@ -1413,8 +1632,11 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
             randomConfig.visualizationSensitivity = randFloat(0.5, 3.0);
             randomConfig.visualizationBarCount = Math.floor(16 + Math.random() * 112); // 16-128
         }
-        // Keep render mode unchanged
+        // Keep render mode & A-B time range unchanged
         randomConfig.renderMode = config.renderMode;
+        randomConfig.renderRangeEnabled = config.renderRangeEnabled;
+        randomConfig.renderRangeStart = config.renderRangeStart;
+        randomConfig.renderRangeEnd = config.renderRangeEnd;
         // Intro
         randomConfig.introText = config.introText;
         randomConfig.introMode = config.introMode;
@@ -1430,7 +1652,10 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
             'Reset All Settings to Default'
         );
         if (confirmed) {
-            setConfig(DEFAULT_CONFIG);
+            setConfig({
+                ...DEFAULT_CONFIG,
+                specialPresets: createDefaultSpecialPresetsConfig(),
+            });
             setPreset('default');
             setResolution('1080p');
             setAspectRatio('16:9');
@@ -1535,6 +1760,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
             },
             // ── Visual config ─────────────────────────────────────────────────
             ...config,
+            specialPresets: sanitizeSpecialPresetsConfig(config.specialPresets),
             // Fix floating-point noise in scale fields
             fontSizeScale: fix(config.fontSizeScale),
             secondaryFontSizeScale: fix(config.secondaryFontSizeScale ?? 1.0),
@@ -1655,10 +1881,14 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                     } = json;
 
                     // Start with default config, overwrite with imported json
-                    const newConfig = { ...DEFAULT_CONFIG, ...importedConfig };
+                    const newConfig: RenderConfig = {
+                        ...DEFAULT_CONFIG,
+                        ...importedConfig,
+                        specialPresets: sanitizeSpecialPresetsConfig(importedConfig.specialPresets),
+                    };
 
                     DEPRECATED_RANDOMIZE_KEYS.forEach((key) => {
-                        delete (newConfig as Record<string, unknown>)[key];
+                        delete (newConfig as unknown as Record<string, unknown>)[key];
                     });
 
                     RANDOMIZE_TOGGLE_KEYS.forEach((key) => {
@@ -1769,6 +1999,10 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                         newConfig.secondaryFontSizeRatio = (newConfig.secondaryFontSizeScale ?? 1.0) / (newConfig.fontSizeScale || 1.0);
                     }
                     if (newConfig.lyricDisplayMode && !isValidGroupOption(newConfig.lyricDisplayMode, lyricDisplayGroups)) newConfig.lyricDisplayMode = 'all';
+                    newConfig.showSongPart = newConfig.showSongPart !== undefined ? Boolean(newConfig.showSongPart) : true;
+                    if (!newConfig.bgVocalMode || !['auto', 'always-show', 'always-hide'].includes(newConfig.bgVocalMode)) {
+                        newConfig.bgVocalMode = 'auto';
+                    }
                     if (newConfig.lyricVisibilityMode && !['default', 'auto'].includes(newConfig.lyricVisibilityMode)) {
                         newConfig.lyricVisibilityMode = 'default';
                     }
@@ -1832,6 +2066,24 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                     if (newConfig.visualizationSensitivity !== undefined) newConfig.visualizationSensitivity = Math.max(0.5, Math.min(3, newConfig.visualizationSensitivity));
                     if (newConfig.visualizationBarCount !== undefined) newConfig.visualizationBarCount = Math.max(16, Math.min(128, Math.round(newConfig.visualizationBarCount)));
 
+                    // Validate Render Time Range (A - B)
+                    newConfig.renderRangeEnabled = Boolean(newConfig.renderRangeEnabled);
+                    if (newConfig.renderRangeStart !== undefined && Number.isFinite(Number(newConfig.renderRangeStart))) {
+                        newConfig.renderRangeStart = roundToMs(Math.max(0, Number(newConfig.renderRangeStart)));
+                    } else {
+                        newConfig.renderRangeStart = 0;
+                    }
+                    if (
+                        newConfig.renderRangeEnd !== undefined &&
+                        newConfig.renderRangeEnd !== null &&
+                        Number.isFinite(Number(newConfig.renderRangeEnd)) &&
+                        Number(newConfig.renderRangeEnd) > 0
+                    ) {
+                        newConfig.renderRangeEnd = roundToMs(Math.max(0, Number(newConfig.renderRangeEnd)));
+                    } else {
+                        newConfig.renderRangeEnd = undefined;
+                    }
+
                     setConfig(newConfig);
 
                     // Update Output Settings if present
@@ -1844,11 +2096,14 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                     if (importedFfmpegCodec) setFfmpegCodec(importedFfmpegCodec as any);
 
                     // Set Preset State (without overwriting config again)
-                    if (importedPreset) {
-                        setPreset(importedPreset as VideoPreset);
-                    } else {
-                        setPreset('custom');
-                    }
+                    const legacyPresets = ['custom', 'none', 'one_line', 'one_line_up'];
+                    const resolvedPreset: VideoPreset =
+                        importedPreset &&
+                        (isValidGroupOption(importedPreset, videoPresetGroups) || legacyPresets.includes(importedPreset))
+                            ? (importedPreset as VideoPreset)
+                            : 'custom';
+                    setPreset(resolvedPreset);
+                    void preloadSpecialPresetAssets(resolvedPreset, newConfig);
 
                     if (importedCustomFontName && importedCustomFontName !== customFontName) {
                         toast.success(`Settings loaded. Note: Config used font "${importedCustomFontName}".`, 4000);
@@ -2061,9 +2316,32 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                     <GroupedSelection
                         value={preset}
                         onChange={(val) => handlePresetSelect(val as VideoPreset)}
+                        onCommit={(val) => {
+                            const sp = getSpecialPreset(val);
+                            if (sp?.recommendedFps && renderFps < sp.recommendedFps) {
+                                setRenderFps(sp.recommendedFps);
+                            }
+                        }}
                         groups={videoPresetGroups}
                     />
                 </section>
+
+                {/* Dynamic Special Visual Preset Settings (shown only when a Special Preset is selected) */}
+                {activeSpecialPreset && (
+                    <section className="space-y-3 animate-in fade-in slide-in-from-top-1 duration-200">
+                        <activeSpecialPreset.SettingsPanel
+                            config={config}
+                            setConfig={setConfig}
+                            aspectRatio={aspectRatio}
+                            renderFps={renderFps}
+                            setRenderFps={setRenderFps}
+                            customFontName={customFontName}
+                            onFontUpload={onFontUpload}
+                            onClearCustomFont={onClearCustomFont}
+                            hasVideoTrack={hasVideoTrack}
+                        />
+                    </section>
+                )}
 
                 {/* Render Mode */}
                 <section className="space-y-3">
@@ -2094,6 +2372,8 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                 </section>
 
                 {/* Background Source */}
+                {(!activeSpecialPreset || specialUsesAppBg) && (
+                <>
                 <section className="space-y-3">
                     <div className="flex items-center justify-between">
                         <h3 className="text-xs font-bold text-zinc-500 uppercase tracking-wider flex items-center gap-2">
@@ -2699,7 +2979,11 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                         </div>
                     )}
                 </section>
+                </>
+                )}
 
+                {!activeSpecialPreset && (
+                <>
                 {/* Lyric Display Mode */}
                 <section className="space-y-3">
                     <div className="flex items-center justify-between">
@@ -2721,6 +3005,74 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                         onChange={(val) => handleChange('lyricDisplayMode', val)}
                         groups={lyricDisplayGroups}
                     />
+
+                    {/* Song-Part & Background Vocal (x-bg) Options */}
+                    <div className="space-y-2.5 pt-1">
+                        <div className="space-y-1.5">
+                            <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Song Part Tag</span>
+                            <div className="flex bg-zinc-800 p-1 rounded-lg border border-white/5 gap-1">
+                                <button
+                                    type="button"
+                                    onClick={() => handleChange('showSongPart', true)}
+                                    className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-all ${(config.showSongPart ?? true)
+                                        ? 'bg-purple-600 text-white shadow-sm'
+                                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                                        }`}
+                                >
+                                    Show
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleChange('showSongPart', false)}
+                                    className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-all ${config.showSongPart === false
+                                        ? 'bg-zinc-600 text-white shadow-sm'
+                                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                                        }`}
+                                >
+                                    Hide
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Background Tag (x-bg)</span>
+                            <div className="flex bg-zinc-800 p-1 rounded-lg border border-white/5 gap-1">
+                                <button
+                                    type="button"
+                                    onClick={() => handleChange('bgVocalMode', 'auto')}
+                                    className={`flex-1 py-1.5 px-1.5 text-[11px] font-medium rounded-md transition-all ${(config.bgVocalMode ?? 'auto') === 'auto'
+                                        ? 'bg-purple-600 text-white shadow-sm'
+                                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                                        }`}
+                                    title="Automatically show and fade background vocals around their active timestamps"
+                                >
+                                    Auto Show/Hide
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleChange('bgVocalMode', 'always-show')}
+                                    className={`flex-1 py-1.5 px-1.5 text-[11px] font-medium rounded-md transition-all ${config.bgVocalMode === 'always-show'
+                                        ? 'bg-purple-600 text-white shadow-sm'
+                                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                                        }`}
+                                    title="Always display background vocals alongside lyrics"
+                                >
+                                    Always Show
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleChange('bgVocalMode', 'always-hide')}
+                                    className={`flex-1 py-1.5 px-1.5 text-[11px] font-medium rounded-md transition-all ${config.bgVocalMode === 'always-hide'
+                                        ? 'bg-zinc-600 text-white shadow-sm'
+                                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                                        }`}
+                                    title="Hide all x-bg / background vocal tags"
+                                >
+                                    Always Hide
+                                </button>
+                            </div>
+                        </div>
+                    </div>
                 </section>
 
                 {/* Lyric Visibility */}
@@ -2849,6 +3201,8 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                         </div>
                     )}
                 </section>
+                </>
+                )}
 
                 {/* Elements Visibility */}
                 <section className="space-y-3">
@@ -2872,7 +3226,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                             { label: 'Song Title', key: 'showTitle' },
                             { label: 'Artist Name', key: 'showArtist' },
                             { label: 'Cover Art', key: 'showCover' },
-                            { label: 'Intro Info', key: 'showIntro' },
+                            ...(!activeSpecialPreset ? [{ label: 'Intro Info', key: 'showIntro' }] : []),
                         ].map((item) => (
                             <div key={item.key} className="flex items-center justify-between p-2 rounded-lg bg-zinc-800/30 border border-white/5 hover:bg-zinc-800/50 cursor-pointer transition-colors">
                                 <label htmlFor={item.key} className="text-xs text-zinc-300 cursor-pointer w-full">{item.label}</label>
@@ -2894,6 +3248,8 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                 </section>
 
                 {/* Intro Settings */}
+                {!activeSpecialPreset && (
+                <>
                 <section className="space-y-3">
                     <div className="flex items-center justify-between">
                         <h3 className="text-xs font-bold text-zinc-500 uppercase tracking-wider flex items-center gap-2">
@@ -3667,6 +4023,8 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                         </div>
                     </div>
                 </section>
+                </>
+                )}
 
                 {/* Channel Info / Watermark */}
                 <section className="space-y-3">
@@ -4574,6 +4932,314 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                             </div>
                         </div>
 
+                        {/* Render Time Range (A - B) */}
+                        <div className="bg-zinc-800/30 border border-white/5 rounded-lg p-3 space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                                <label
+                                    htmlFor="render-range-enabled"
+                                    className="flex items-center gap-2 text-xs text-zinc-200 font-medium cursor-pointer select-none min-w-0"
+                                >
+                                    <Scissors size={13} className="text-purple-400 shrink-0" />
+                                    <span className="truncate">Render Time Range</span>
+                                    <span className="px-1.5 py-0.5 rounded bg-purple-500/15 border border-purple-500/30 text-[9px] font-mono font-bold text-purple-300 shrink-0">
+                                        A - B
+                                    </span>
+                                </label>
+                                <div className="relative inline-flex items-center cursor-pointer shrink-0">
+                                    <input
+                                        type="checkbox"
+                                        id="render-range-enabled"
+                                        name="render-range-enabled"
+                                        aria-label="Enable Render Time Range A - B"
+                                        checked={config.renderRangeEnabled ?? false}
+                                        onChange={(e) => handleToggleRenderRange(e.target.checked)}
+                                        className="sr-only peer"
+                                    />
+                                    <label
+                                        htmlFor="render-range-enabled"
+                                        className="w-8 h-4 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-purple-600 block cursor-pointer"
+                                    />
+                                </div>
+                            </div>
+
+                            {config.renderRangeEnabled && (
+                                <div className="space-y-3 animate-in slide-in-from-top-1 fade-in duration-200 pt-2 border-t border-white/5">
+                                    {config.renderMode === 'playlist' && (
+                                        <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-md bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-200">
+                                            <span className="leading-tight">A - B range only applies to Current Song mode.</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleChange('renderMode', 'current')}
+                                                className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 font-semibold whitespace-nowrap transition-colors"
+                                            >
+                                                Use Current
+                                            </button>
+                                        </div>
+                                    )}
+
+                                    {/* Flexible format & total duration header */}
+                                    <div className="flex items-center justify-between text-[10px] px-0.5">
+                                        <span className="text-zinc-500">
+                                            Format:{' '}
+                                            <span className="font-mono text-zinc-300 font-semibold">{timeFormatLabel}</span>
+                                        </span>
+                                        {loadedDuration > 0 ? (
+                                            <span className="text-zinc-500">
+                                                Media:{' '}
+                                                <span className="font-mono text-zinc-300">
+                                                    {formatFlexibleTimecode(loadedDuration, loadedDuration)}
+                                                </span>
+                                            </span>
+                                        ) : (
+                                            <span className="text-zinc-500 italic">Load audio/video for auto duration</span>
+                                        )}
+                                    </div>
+
+                                    {/* Interactive A - B visual timeline bar */}
+                                    {loadedDuration > 0 && (
+                                        <div className="px-1.5 pt-1 pb-0.5 select-none">
+                                            <div
+                                                ref={rangeTrackRef}
+                                                className="relative h-6 flex items-center"
+                                            >
+                                                {/* Base track */}
+                                                <div className="w-full h-2 rounded-full bg-zinc-900 border border-white/10 overflow-hidden relative">
+                                                    {/* Active A - B segment */}
+                                                    <div
+                                                        className="absolute top-0 bottom-0 bg-gradient-to-r from-emerald-500/70 via-purple-500/80 to-amber-400/70"
+                                                        style={{
+                                                            left: `${Math.min(100, Math.max(0, (effectiveRangeStart / loadedDuration) * 100))}%`,
+                                                            width: `${Math.min(100, Math.max(0, ((effectiveRangeEnd - effectiveRangeStart) / loadedDuration) * 100))}%`,
+                                                        }}
+                                                    />
+                                                    {/* Current playhead indicator */}
+                                                    <div
+                                                        className="absolute top-0 bottom-0 w-0.5 bg-white/80 pointer-events-none"
+                                                        style={{
+                                                            left: `${Math.min(100, Math.max(0, (currentTime / loadedDuration) * 100))}%`,
+                                                        }}
+                                                        title={`Playhead: ${formatFlexibleTimecode(currentTime, loadedDuration)}`}
+                                                    />
+                                                </div>
+
+                                                {/* Marker A Handle */}
+                                                <div
+                                                    role="slider"
+                                                    aria-label="Marker A Start Time"
+                                                    aria-valuemin={0}
+                                                    aria-valuemax={effectiveRangeEnd}
+                                                    aria-valuenow={effectiveRangeStart}
+                                                    tabIndex={0}
+                                                    onPointerDown={(e) => {
+                                                        e.preventDefault();
+                                                        e.currentTarget.setPointerCapture(e.pointerId);
+                                                        setDraggingMarker('A');
+                                                    }}
+                                                    onPointerMove={(e) => {
+                                                        if (draggingMarker === 'A') {
+                                                            updateMarkerFromClientX('A', e.clientX);
+                                                        }
+                                                    }}
+                                                    onPointerUp={(e) => {
+                                                        if (draggingMarker === 'A') {
+                                                            e.currentTarget.releasePointerCapture(e.pointerId);
+                                                            setDraggingMarker(null);
+                                                        }
+                                                    }}
+                                                    onKeyDown={(e) => {
+                                                        const step = e.shiftKey ? 1 : e.altKey ? 0.01 : 0.1;
+                                                        if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+                                                            e.preventDefault();
+                                                            stepRangeValue('start', -step);
+                                                        } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+                                                            e.preventDefault();
+                                                            stepRangeValue('start', step);
+                                                        }
+                                                    }}
+                                                    style={{
+                                                        left: `${Math.min(100, Math.max(0, (effectiveRangeStart / loadedDuration) * 100))}%`,
+                                                    }}
+                                                    className="absolute -translate-x-1/2 w-4 h-5 rounded bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-mono font-extrabold text-[9px] flex items-center justify-center shadow-md border border-emerald-200/60 cursor-ew-resize z-10 touch-none"
+                                                    title={`A (Start): ${formatFlexibleTimecode(effectiveRangeStart, loadedDuration)}`}
+                                                >
+                                                    A
+                                                </div>
+
+                                                {/* Marker B Handle */}
+                                                <div
+                                                    role="slider"
+                                                    aria-label="Marker B End Time"
+                                                    aria-valuemin={effectiveRangeStart}
+                                                    aria-valuemax={loadedDuration}
+                                                    aria-valuenow={effectiveRangeEnd}
+                                                    tabIndex={0}
+                                                    onPointerDown={(e) => {
+                                                        e.preventDefault();
+                                                        e.currentTarget.setPointerCapture(e.pointerId);
+                                                        setDraggingMarker('B');
+                                                    }}
+                                                    onPointerMove={(e) => {
+                                                        if (draggingMarker === 'B') {
+                                                            updateMarkerFromClientX('B', e.clientX);
+                                                        }
+                                                    }}
+                                                    onPointerUp={(e) => {
+                                                        if (draggingMarker === 'B') {
+                                                            e.currentTarget.releasePointerCapture(e.pointerId);
+                                                            setDraggingMarker(null);
+                                                        }
+                                                    }}
+                                                    onKeyDown={(e) => {
+                                                        const step = e.shiftKey ? 1 : e.altKey ? 0.01 : 0.1;
+                                                        if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+                                                            e.preventDefault();
+                                                            stepRangeValue('end', -step);
+                                                        } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+                                                            e.preventDefault();
+                                                            stepRangeValue('end', step);
+                                                        }
+                                                    }}
+                                                    style={{
+                                                        left: `${Math.min(100, Math.max(0, (effectiveRangeEnd / loadedDuration) * 100))}%`,
+                                                    }}
+                                                    className="absolute -translate-x-1/2 w-4 h-5 rounded bg-amber-400 hover:bg-amber-300 text-zinc-950 font-mono font-extrabold text-[9px] flex items-center justify-center shadow-md border border-amber-100/60 cursor-ew-resize z-10 touch-none"
+                                                    title={`B (End): ${formatFlexibleTimecode(effectiveRangeEnd, loadedDuration)}`}
+                                                >
+                                                    B
+                                                </div>
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {/* Point A & Point B timecode inputs */}
+                                    <div className="grid grid-cols-2 gap-2.5">
+                                        {/* Point A */}
+                                        <div className="space-y-1.5">
+                                            <div className="flex items-center justify-between gap-1">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onSeek && loadedDuration > 0 && onSeek(effectiveRangeStart)}
+                                                    disabled={!onSeek || loadedDuration <= 0}
+                                                    className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-zinc-400 hover:text-emerald-300 disabled:hover:text-zinc-400 disabled:cursor-default transition-colors"
+                                                    title={loadedDuration > 0 ? 'Seek player to Point A' : 'Point A (Start)'}
+                                                >
+                                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-mono text-[9px]">
+                                                        A
+                                                    </span>
+                                                    <span>Start</span>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={handleSetPointAFromPlayhead}
+                                                    disabled={loadedDuration <= 0}
+                                                    className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-emerald-500/20 border border-white/10 hover:border-emerald-500/40 text-[9px] font-semibold text-zinc-300 hover:text-emerald-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                                                    title="Set Point A to current playback time"
+                                                >
+                                                    Set A
+                                                </button>
+                                            </div>
+                                            <input
+                                                id="render-range-start"
+                                                type="text"
+                                                inputMode="decimal"
+                                                aria-label={`Point A Start Time (${timeFormatLabel})`}
+                                                placeholder={formatFlexibleTimecode(0, refDurationForFormat)}
+                                                value={rangeStartDraft}
+                                                onFocus={() => setIsEditingRangeStart(true)}
+                                                onChange={(e) => setRangeStartDraft(e.target.value)}
+                                                onBlur={(e) => {
+                                                    setIsEditingRangeStart(false);
+                                                    commitRangeStart(e.target.value);
+                                                }}
+                                                onKeyDown={(e) => {
+                                                    e.stopPropagation();
+                                                    if (e.key === 'Enter') {
+                                                        e.currentTarget.blur();
+                                                    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                                                        e.preventDefault();
+                                                        const step = e.shiftKey ? 1 : e.altKey ? 0.01 : 0.1;
+                                                        stepRangeValue('start', e.key === 'ArrowUp' ? step : -step);
+                                                    }
+                                                }}
+                                                className="w-full bg-zinc-900 border border-emerald-500/25 focus:border-emerald-400 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 font-mono tracking-tight focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
+                                            />
+                                        </div>
+
+                                        {/* Point B */}
+                                        <div className="space-y-1.5">
+                                            <div className="flex items-center justify-between gap-1">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onSeek && loadedDuration > 0 && onSeek(effectiveRangeEnd)}
+                                                    disabled={!onSeek || loadedDuration <= 0}
+                                                    className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-zinc-400 hover:text-amber-300 disabled:hover:text-zinc-400 disabled:cursor-default transition-colors"
+                                                    title={loadedDuration > 0 ? 'Seek player to Point B' : 'Point B (End)'}
+                                                >
+                                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 font-mono text-[9px]">
+                                                        B
+                                                    </span>
+                                                    <span>End</span>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={handleSetPointBFromPlayhead}
+                                                    disabled={loadedDuration <= 0}
+                                                    className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-amber-500/20 border border-white/10 hover:border-amber-500/40 text-[9px] font-semibold text-zinc-300 hover:text-amber-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                                                    title="Set Point B to current playback time"
+                                                >
+                                                    Set B
+                                                </button>
+                                            </div>
+                                            <input
+                                                id="render-range-end"
+                                                type="text"
+                                                inputMode="decimal"
+                                                aria-label={`Point B End Time (${timeFormatLabel})`}
+                                                placeholder={formatFlexibleTimecode(loadedDuration || 30, refDurationForFormat)}
+                                                value={rangeEndDraft}
+                                                onFocus={() => setIsEditingRangeEnd(true)}
+                                                onChange={(e) => setRangeEndDraft(e.target.value)}
+                                                onBlur={(e) => {
+                                                    setIsEditingRangeEnd(false);
+                                                    commitRangeEnd(e.target.value);
+                                                }}
+                                                onKeyDown={(e) => {
+                                                    e.stopPropagation();
+                                                    if (e.key === 'Enter') {
+                                                        e.currentTarget.blur();
+                                                    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                                                        e.preventDefault();
+                                                        const step = e.shiftKey ? 1 : e.altKey ? 0.01 : 0.1;
+                                                        stepRangeValue('end', e.key === 'ArrowUp' ? step : -step);
+                                                    }
+                                                }}
+                                                className="w-full bg-zinc-900 border border-amber-500/25 focus:border-amber-400 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 font-mono tracking-tight focus:outline-none focus:ring-1 focus:ring-amber-500/50"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    {/* Selected A - B export duration summary + Reset */}
+                                    <div className="flex items-center justify-between gap-2 pt-1 text-[10px]">
+                                        <div className="text-zinc-400 truncate">
+                                            Export A→B:{' '}
+                                            <span className="font-mono font-semibold text-purple-300">
+                                                {formatFlexibleTimecode(selectedClipDuration, refDurationForFormat)}
+                                            </span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={handleResetRenderRange}
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-400 hover:text-zinc-200 transition-colors shrink-0"
+                                            title="Reset A - B to full media duration"
+                                        >
+                                            <RotateCcw size={10} />
+                                            <span>Full</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
                     </div>
 
                     <div className="pt-2 border-t border-white/5">
@@ -4589,9 +5255,19 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
             <div className="p-4 border-t border-white/10 bg-zinc-900/50 space-y-3">
                 <button
                     onClick={onRender}
-                    className="w-full py-2.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-sm shadow-lg shadow-purple-500/20 active:scale-95 transition-all flex items-center justify-center gap-2"
+                    className="w-full py-2.5 px-3 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-sm shadow-lg shadow-purple-500/20 active:scale-95 transition-all flex items-center justify-center gap-2 overflow-hidden"
+                    title={
+                        config.renderRangeEnabled && config.renderMode !== 'playlist'
+                            ? `Render A - B: ${formatFlexibleTimecode(effectiveRangeStart, refDurationForFormat)} → ${formatFlexibleTimecode(effectiveRangeEnd, refDurationForFormat)}`
+                            : 'Start Render'
+                    }
                 >
-                    <Video size={16} /> Start Render
+                    <Video size={16} className="shrink-0" />
+                    <span className="truncate">
+                        {config.renderRangeEnabled && config.renderMode !== 'playlist'
+                            ? `Start Render (${formatFlexibleTimecode(effectiveRangeStart, refDurationForFormat)} - ${formatFlexibleTimecode(effectiveRangeEnd, refDurationForFormat)})`
+                            : 'Start Render'}
+                    </span>
                 </button>
                 <p className="text-[10px] text-zinc-500 text-center leading-relaxed italic">
                     These settings will be applied to the final video. Ensure all sources are loaded correctly.

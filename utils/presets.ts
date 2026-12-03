@@ -1,4 +1,5 @@
 import { RenderConfig, VideoPreset } from "../types";
+import { SPECIAL_PRESET_DEFINITIONS, SPECIAL_PRESET_OPTIONS } from "../specialPresets";
 
 export const videoPresetGroups: { label: string; options: { label: string; value: VideoPreset }[] }[] = [
     {
@@ -7,6 +8,10 @@ export const videoPresetGroups: { label: string; options: { label: string; value
             { label: "Default", value: "default" },
             { label: "Custom", value: "custom" }
         ]
+    },
+    {
+        label: "Special Visual Presets",
+        options: SPECIAL_PRESET_OPTIONS
     },
     {
         label: "Typography",
@@ -47,6 +52,7 @@ export const videoPresetGroups: { label: string; options: { label: string; value
 ];
 
 export const PRESET_DEFINITIONS: Partial<Record<VideoPreset, Partial<RenderConfig>>> = {
+    ...SPECIAL_PRESET_DEFINITIONS,
     'default': { fontSizeScale: 1.0, fontFamily: 'ui-sans-serif, system-ui, sans-serif', textCase: 'none', textAlign: 'center', fontColor: '#ffffff' },
     'large': { fontSizeScale: 1.8, fontFamily: 'ui-sans-serif, system-ui, sans-serif', fontColor: '#ffffff', fontWeight: 'bold' }, // font-black (approx)
     'classic': { fontSizeScale: 1.0, fontFamily: 'ui-serif, Georgia, Cambria, "Times New Roman", Times, serif', fontColor: '#fef3c7', fontStyle: 'italic', fontWeight: 'bold' },
