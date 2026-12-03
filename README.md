@@ -1,7 +1,7 @@
 <div align="center">
   <img src="public/icon.svg" width="100" />
   <h1>Immersive Audio Player & Lyric Video Maker</h1>
-  <p><b>Version 2.3.19</b></p>
+  <p><b>Version 2.4.0</b></p>
 </div>
 
 **Immersive Audio Player & Lyric Video Maker** is a powerful all-in-one web tool designed for music lovers and content creators. It combines a distraction-free audio player with a professional-grade timeline editor, allowing you to create stunning, synchronized lyric videos directly in your browser. Whether you want to enjoy your local music library with beautiful visuals or create viral content for TikTok, Instagram, and YouTube, this app delivers high-quality results without watermarks or server uploads.
@@ -16,8 +16,8 @@
 
 ### 🎧 Advanced Audio Player & Playlist
 - **Workspace Drag & Drop**: Drag & drop files directly onto the main player workspace to load them instantly. Supports pairing audio/video with lyric/subtitle/text files even when filenames differ, while automatically prioritizing matching filenames when dropping more than 2 files.
-- **Smart Playlist**: Drag & drop multiple files. Intelligently pairs audio/video files with lyric/subtitle files (`.lrc`, `.elrc`, `.srt`, `.vtt`, `.ttml`, `.xml`, `.sub`, `.ass`, `.ssa`, `.txt`, `.json`) — prioritizing exact and prefix filename matches first, then falling back to positional pairing for unmatched files.
-- **Broad Audio Format Support**: Handles **MP3**, **M4A/ALAC**, **FLAC**, **OGG Vorbis**, **OPUS**, **WAV**, and video files. Automatically extracts embedded metadata (title, artist, cover art) and **embedded lyrics** from all supported formats.
+- **Smart Playlist**: Drag & drop multiple files. Intelligently pairs audio/video files with lyric/subtitle files (`.lrc`, `.elrc`, `.lrcx`, `.srt`, `.vtt`, `.ttml`, `.dfxp`, `.xml`, `.applejson`, `.lyricsfile`, `.yaml`/`.yml`, `.srv1`–`.srv3`, `.json`/`.json3`, `.sub`/`.sbv`, `.ass`/`.ssa`, `.smi`/`.sami`, `.audacity`/`.labels`, `.txt`) — prioritizing exact and prefix filename matches first, then falling back to positional pairing for unmatched files.
+- **Broad Audio Format Support**: Handles **25+ audio & video formats** including **MP3**, **M4A/M4B/AAC/ALAC**, **FLAC / Ogg FLAC**, **OGG Vorbis / Opus / Speex**, **WAV / RF64**, **AIFF / AIFC**, **WMA / ASF**, **WavPack (`.wv`) / APE / Musepack (`.mpc`) / TTA**, **DSD (`.dsf` / `.dff`)**, and video files (`MP4`, `WebM`, `MKV`, `MOV`, `AVI`). Uses magic-byte binary container parsing to automatically extract metadata, **embedded cover art**, and **embedded lyrics**.
 - **Interactive Lyric Timeline**: Each playlist item shows a mini-timeline of lyrics. Click any line to play that specific track starting from that time.
 - **Sorting & Management**: Sort by Filename, Artist, Title, Album (Ascending/Descending), or Shuffle.
 - **Repeat Modes**: Cycle between **Off**, **Repeat One**, **Play All** (Play playlist once), and **Repeat All** (Loop playlist).
@@ -31,12 +31,20 @@
 ![Playlist Management](screenshot-playlist.jpg)
 
 ### 📝 Synchronized Lyrics
-- **Multi-Format Support**: Compatible with `.lrc` / `.elrc` (Standard & Enhanced with **newline support**), `.srt` (Subtitle style), **`.vtt` (WebVTT with Word-Level timestamps)**, **`.ttml` / `.xml`** (Word-level precision), **`.sub`** (SubViewer & MicroDVD), **`.ass` / `.ssa`**, **`.json`**, and **`.txt`** (auto-detects synced timestamps or loads plain-text verses).
+- **Multi-Format Support**: Compatible with **27 lyric & subtitle extensions** with content-first auto-detection: `.lrc` / `.elrc` / `.lrcx` (Standard & Enhanced with **newline support**), `.srt`, **`.vtt`** (WebVTT with Word-Level timestamps), **`.ttml` / `.dfxp` / `.xml`** (Word-level precision, `itunes:songPart`, & `ttm:role="x-bg"`), **`.applejson`** (Apple Music syllable/word JSON), **`.lyricsfile` / `.yaml` / `.yml`** (LyricsFile YAML), **`.srv1` / `.srv2` / `.srv3` & `.json3`** (YouTube TimedText & word-level captions), **`.ass` / `.ssa`** (including `\k` / `\kf` / `\ko` karaoke tags), **`.sub` / `.sbv`** (SubViewer & MicroDVD), **`.smi` / `.sami`**, **`.audacity` / `.labels`**, **`.json`**, and **`.txt`** (auto-detects synced cues or loads plain-text verses).
+- **Song Part Tags & Background Vocals (`x-bg`)**:
+  - **Song Part Headers**: Automatically detects section tags (`[Verse 1]`, `[Chorus]`, `[Bridge]`, `Verse 1:`, `[song-part: ...]`, TTML/AppleJSON/LyricsFile structure metadata) and displays toggleable section badges (`Show` / `Hide`) above lyrics.
+  - **Background Vocals (`x-bg`)**: Supports standalone and parent-attached background vocals (`[bg: ...]`, `[x-bg: ...]`, `ttm:role="x-bg"`, Apple `backgroundText`) with word-level karaoke highlighting and three visibility modes: **Auto Show/Hide** (smooth fade-in/out without shifting main lyrics), **Always Show**, or **Always Hide**.
+  - **Overlapping Multi-Line Active Highlighting**: Simultaneously highlights overlapping duet or multi-vocal lines across the live player, playlist mini-timeline, and video exports.
 - **Auto-Scroll & Centering**: Lyrics scroll automatically and active lines are perfectly centered.
 - **Lyric Offset Control**: Fine-tune sync issues with **+0.1s / -0.1s** buttons directly in the player.
 - **Click-to-Seek & Copy**: Click any lyric line to instantly jump to that exact time. **Click the active line** to copy its text to the clipboard.
 - **Adjustable Font Size & Line Spacing**: Use **+** / **-** hotkeys to adjust current lyric size, **6** / **7** to adjust Prev/Next lyric font size, and **4** / **5** to adjust vertical line spacing on the fly.
 - **Visual Presets**: Choose from a wide variety of display styles:
+  - **Special Visual Presets ✨ (New)**: Dedicated modular Canvas layouts with live & offline audio waveform analysis, 6 color themes (**Amber Glow**, **Midnight Blue**, **Mono Noir**, **Sunset Punch**, **Neon Pulse**, and **Custom** hex), **Theme + Blur** or **App Background** compositing, **Use Video as Cover**, and preset-specific controls:
+    - **Classic Card ✨**: Cover art card (**Boxed Card** or **Full Width / Height**) with audio format/sample-rate specs, reactive + static peak waveform bar, timestamp counter, and optional word-swept compact lyrics.
+    - **Full Lyrics ✨**: Full-bleed focal-scrolling lyrics with word-level karaoke sweep, optional edge depth blur, Song Part section labels, **Top Track HUD**, and reactive **Bottom Mini Waveform**.
+    - **Bubble Game ✨**: Rhythm-game gliding lyric bubbles (`Words` or `Lines` mode, 4 movement directions, customizable **Emoji** list or multiple **Custom PNG / SVG** icon uploads, speech pills, sparkles, and **Game Score & Progress HUD**; auto-recommends 60 FPS).
   - **Standard**: Default, Big Text, Big Text (UP), Big Center (UP).
   - **Thematic**: Metal, Kids, Sad, Romantic, Tech, Gothic, Classic Serif, Monospace.
   - **Social**: 
@@ -58,12 +66,13 @@
 - **Export Lyrics**: Save your transcribed or edited lyrics as `.lrc` (Standard or **Enhanced/Karaoke**), `.srt`, `.vtt` (Standard or **Karaoke**), `.json`, or `.txt` files.
 - **Online Lyric Search**: Built-in search engine to find and download synchronized lyrics from **LRCLIB** with a single click. **Netease** and **Musixmatch** (maybe not working).
 - **Manual Management**: Manually load external `.lrc` / `.srt` files or clear existing lyrics for any track.
-- **Embedded Lyrics Extraction**: Automatically reads lyrics embedded inside audio files on import. Supports:
-  - **MP3**: ID3v2 `USLT` (Unsynchronized Lyrics) tag.
-  - **M4A / ALAC**: MP4 `©lyr` atom.
-  - **FLAC**: Vorbis Comment `LYRICS` / `UNSYNCEDLYRICS` fields (via custom binary parser).
-  - **OGG Vorbis / OPUS**: Vorbis Comment lyrics (via custom binary parser).
-  - **WAV**: RIFF `LIST INFO` lyrics chunks.
+- **Embedded Cover Art & Lyrics Extraction**: Zero-dependency magic-byte binary parsers (`utils/embeddedCover.ts` & `utils/embeddedLyrics.ts`) automatically read embedded front cover art, metadata, and lyrics on import across:
+  - **MP3 & ID3v2.2–v2.4**: `APIC` / `PIC` cover art and `USLT` / `SYLT` lyrics (including leading-ID3 FLAC/WAV files).
+  - **M4A / M4B / ALAC**: MP4 `covr` artwork and `©lyr` / `©nam` / `©art` / `©alb` atoms.
+  - **FLAC & Ogg FLAC**: Metadata block type 6 `PICTURE` and `VORBIS_COMMENT` (`LYRICS`, `UNSYNCEDLYRICS`, `SYNCEDLYRICS`).
+  - **OGG Vorbis / Opus / Speex**: Streams OGG pages up to 64 MB for `METADATA_BLOCK_PICTURE`, `COVERART`, and Vorbis Comment lyrics without truncation.
+  - **WAV / RF64 / BW64 & AIFF / AIFC**: Walks RIFF/FORM chunks (skipping multi-GB PCM `data` chunks) for `id3 `, `LIST INFO`, `NAME`, and `AUTH` tags.
+  - **WMA / ASF, DSD (`.dsf` / `.dff`), & APEv2 (`.wv`, `.ape`, `.mpc`, `.tta`)**: `WM/Picture`, `WM/Lyrics`, DSD ID3 chunks, and APEv2 `Cover Art (Front)` + lyrics tags.
   - **Reload Button**: Re-extract embedded lyrics at any time using the ↻ button in the playlist.
 
 ### 🎬 Professional Visual Timeline Editor
@@ -114,7 +123,9 @@
   - **20:9** (Landscape - Modern Mobile, Cinematic)
   - **21:9** (Landscape - Ultra Widescreen)
   - **1:2** (Vertical - Split Screen)
-- **Rendering Scope**: Batch export the entire playlist or just the current song.
+- **Rendering Scope & A–B Time Range**:
+  - **Full Song or Batch Playlist**: Export the current song or batch-render the entire playlist queue.
+  - **Render Time Range (`A - B`) (New)**: Trim and export a specific `[Point A, Point B]` clip segment in Current Song mode using an interactive draggable `A`–`B` timeline bar, **Set A** / **Set B** playhead capture buttons, click-to-seek badges, and millisecond-accurate timecode inputs (`MM:SS.mmm` / `HH:MM:SS.mmm`) — supported across **MediaRecorder**, **WebCodecs**, and **FFmpeg WASM**.
 - **Settings Management**:
   - **Random Settings Generator**: Click "Randomize" in the Render Settings panel to instantly generate random styling combinations across backgrounds, typography, alignments, text effects, visualizations, transition effects, and layouts.
   - **JSON Import/Export**: Backup, share, or restore your exact render configurations (including custom fonts, colors, and layouts) with a single click.
@@ -286,7 +297,12 @@ This application is built with React + Vite and requires **Node.js** to run.
 ## Panduan Pengguna (Bahasa Indonesia)
 
 ### Fitur Utama Baru
-- **Tipografi Super Canggih**: Load **Google Fonts Individu** secara terpisah untuk Lirik, Info Lagu, dan Nama Channel. Termasuk kontrol terpisah untuk **Current Font Size**, **Prev / Next Font Size** (lengkap dengan checkbox **Auto** untuk penyesuaian proporsional otomatis), **Line Spacing (Prev / Curr / Next)** untuk mengatur jarak vertikal antar baris lirik, serta gaya (Bold/Italic) dan warna kustom tiap elemen.
+- **Special Visual Presets ✨**: 3 preset visual modular kelas studio — **Classic Card ✨** (kartu cover art + info spek audio + waveform + lirik kompak), **Full Lyrics ✨** (lirik layar penuh dengan sapuan karaoke per kata, efek blur tepi, label bagian lagu, HUD atas & mini waveform bawah), dan **Bubble Game ✨** (gelembung lirik ala game ritme 60 FPS dengan mode kata/baris, 4 arah gerak, daftar Emoji kustom atau upload banyak ikon **PNG / SVG**, serta skor bintang) — lengkap dengan 6 tema warna + warna kustom serta dukungan komposisi **App Background** (Timeline / Video / Three.js 3D).
+- **Render Time Range (`A - B`)**: Fitur potong & ekspor rentang waktu spesifik (`Point A` ke `Point B`) untuk lagu aktif menggunakan bar timeline `A–B` interaktif, tombol **Set A** / **Set B** dari posisi playhead, serta input timecode presisi milidetik (`MM:SS.mmm` / `HH:MM:SS.mmm`) di semua engine render (**MediaRecorder**, **WebCodecs**, dan **FFmpeg**).
+- **Song Part, Background Vocals (`x-bg`), & Multi-Line Duet**: Deteksi otomatis penanda struktur lagu (`[Verse]`, `[Chorus]`, `[Bridge]`, dll.) dengan opsi **Show/Hide**, dukungan vokal latar **`x-bg`** (**Auto Show/Hide** dengan animasi fade halus tanpa menggeser lirik utama, **Always Show**, atau **Always Hide**), serta highlight simultan untuk baris lirik duet yang tumpang tindih.
+- **Ekosistem 27 Format Lirik & Subtitle**: Kini mendukung **Apple Music JSON** (`.applejson`), **LyricsFile YAML** (`.lyricsfile`, `.yaml`), **YouTube TimedText & JSON3** (`.srv1`, `.srv2`, `.srv3`, `.json3`), **SAMI** (`.smi`/`.sami`), **Audacity Labels** (`.audacity`/`.labels`), **ASS/SSA Karaoke** (`\k`), `.lrcx`, `.dfxp`, `.sbv`, di samping `.lrc`, `.elrc`, `.srt`, `.vtt`, `.ttml`, `.sub`, dan `.txt`.
+- **Ekstraktor Cover Art & Metadata Biner Universal**: Parser biner berbasis *magic-byte* tanpa dependensi untuk mengekstrak cover art tersemat, judul/artis/album, dan lirik tersemat dari **25+ format audio/video** (**MP3/ID3v2**, **FLAC/Ogg FLAC**, **OGG Vorbis/Opus/Speex**, **M4A/M4B/ALAC**, **WAV/RF64**, **AIFF/AIFC**, **WMA/ASF**, **WavPack/APE/MPC/TTA**, dan **DSF/DSDIFF**).
+- **Tipografi Super Canggih**: Load **Google Fonts Individu** (kini termasuk **Space Grotesk**) secara terpisah untuk Lirik, Info Lagu, dan Nama Channel. Termasuk kontrol terpisah untuk **Current Font Size**, **Prev / Next Font Size** (lengkap dengan checkbox **Auto** untuk penyesuaian proporsional otomatis), **Line Spacing (Prev / Curr / Next)** untuk mengatur jarak vertikal antar baris lirik, serta gaya (Bold/Italic) dan warna kustom tiap elemen.
 - **Rendering Kilat (WebCodecs)**: Engine baru memanfaatkan akselerasi hardware (GPU) untuk ekspor video hingga 5x lebih cepat. Tetap tersedia opsi **FFmpeg** untuk kualitas frame-by-frame.
 - **Manajemen Pengaturan Lengkap**: **Ekspor/Impor JSON** untuk menyimpan/membagikan konfigurasi render. Dilengkapi dengan **Random Settings Generator** (tombol Randomize) untuk acak gaya visual instan, serta tombol **Reset** yang disempurnakan.
 - **Workspace Drag & Drop Cerdas**: Tarik dan lepas (drag & drop) file audio/video, lirik/subtitle/teks (`.lrc`, `.srt`, `.vtt`, `.ttml`, `.sub`, `.ass`, `.txt`, dll.), atau font langsung ke layar utama player — mendukung pemasangan otomatis meskipun nama file berbeda, dengan tetap memprioritaskan nama file yang sama saat menjatuhkan lebih dari 2 file.

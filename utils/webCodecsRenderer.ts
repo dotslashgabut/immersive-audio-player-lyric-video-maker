@@ -3,6 +3,17 @@ import { LyricLine, VisualSlide, AudioMetadata, RenderConfig, VideoPreset } from
 import { drawCanvasFrame } from './canvasRenderer';
 import { computeFrequencyDataAtTime } from './visualizationRenderer';
 import { decodeTimelineAudioSlides, mixTimelineAudioIntoBuffer } from './timelineAudioMixer';
+import { resolveRenderRange, sliceAudioBuffer } from './timeRange';
+import {
+    computePeaksFromAudioBuffer,
+    computeWindowBarsFromAudioBuffer,
+    formatAudioBufferSpec,
+    getSpecialPreset,
+    isSpecialPreset,
+    preloadSpecialPresetAssets,
+    SPECIAL_VIDEO_BUCKETS,
+    type SpecialAudioRenderData,
+} from '../specialPresets';
 
 export interface WebCodecsRenderOptions {
     canvas: HTMLCanvasElement;
@@ -279,6 +290,7 @@ export async function renderWithWebCodecs(options: WebCodecsRenderOptions): Prom
     };
 
     onProgress(0, 'Initializing WebCodecs...');
+    await preloadSpecialPresetAssets(preset, renderConfig);
 
     // 1. Prepare Audio
     onLog?.('Decoding audio...');
@@ -305,8 +317,15 @@ export async function renderWithWebCodecs(options: WebCodecsRenderOptions): Prom
         audioConfig = await getAudioConfig(audioBuffer.sampleRate, audioBuffer.numberOfChannels);
     }
 
-    const duration = audioBuffer.duration;
-    const totalFrames = Math.ceil(duration * fps);
+    const fullDuration = audioBuffer.duration;
+    const range = resolveRenderRange(renderConfig, fullDuration);
+    const effectiveStart = range.enabled ? range.startTime : 0;
+    const effectiveEnd = range.enabled ? range.endTime : fullDuration;
+    const encodeAudioBuffer = range.enabled
+        ? sliceAudioBuffer(audioBuffer, effectiveStart, effectiveEnd)
+        : audioBuffer;
+    const clipDuration = encodeAudioBuffer.duration;
+    const totalFrames = Math.max(1, Math.ceil(clipDuration * fps));
 
     // 2. Setup Muxer
     const muxer = new Muxer({
@@ -328,7 +347,8 @@ export async function renderWithWebCodecs(options: WebCodecsRenderOptions): Prom
     // 3. Setup Video Encoder
     const baseBitrate = options.resolution === '1080p' ? 8_000_000 : 4_000_000;
     const qualityMult = quality === 'high' ? 1.5 : quality === 'low' ? 0.5 : 1.0;
-    const bitrate = baseBitrate * qualityMult;
+    const presetBitrateMult = getSpecialPreset(preset)?.bitrateMultiplier ?? 1.0;
+    const bitrate = Math.round(baseBitrate * qualityMult * presetBitrateMult);
 
     const videoEncoder = new VideoEncoder({
         output: (chunk, meta) => {
@@ -371,10 +391,10 @@ export async function renderWithWebCodecs(options: WebCodecsRenderOptions): Prom
 
     // 5. Encode Audio
     onProgress(5, 'Encoding Audio...');
-    const numberOfChannels = audioBuffer.numberOfChannels;
-    const sampleRate = audioBuffer.sampleRate;
+    const numberOfChannels = encodeAudioBuffer.numberOfChannels;
+    const sampleRate = encodeAudioBuffer.sampleRate;
     const samplesPerChunk = sampleRate;
-    const totalSamples = audioBuffer.length;
+    const totalSamples = encodeAudioBuffer.length;
 
     for (let i = 0; i < totalSamples; i += samplesPerChunk) {
         if (checkAborted()) throw new Error('Render aborted');
@@ -384,7 +404,7 @@ export async function renderWithWebCodecs(options: WebCodecsRenderOptions): Prom
 
         const dataBuffer = new Float32Array(length * numberOfChannels);
         for (let ch = 0; ch < numberOfChannels; ch++) {
-            const channelData = audioBuffer.getChannelData(ch);
+            const channelData = encodeAudioBuffer.getChannelData(ch);
             dataBuffer.set(channelData.subarray(i, i + length), ch * length);
         }
 
@@ -417,11 +437,15 @@ export async function renderWithWebCodecs(options: WebCodecsRenderOptions): Prom
     // Extract PCM data for visualization if enabled
     const pcmData = renderConfig.showVisualization ? audioBuffer.getChannelData(0) : null;
     const pcmSampleRate = audioBuffer.sampleRate;
+    const useSpecialAudio = isSpecialPreset(preset);
+    const specialStaticPeaks = useSpecialAudio ? computePeaksFromAudioBuffer(audioBuffer) : null;
+    const specialAudioInfoLine = useSpecialAudio ? formatAudioBufferSpec(audioFile, audioBuffer) : '';
+    const specialSmoothBars = useSpecialAudio ? new Float32Array(SPECIAL_VIDEO_BUCKETS) : undefined;
 
     for (let frame = 0; frame < totalFrames; frame++) {
         if (checkAborted()) throw new Error('Render aborted');
 
-        const time = frame / fps;
+        const time = effectiveStart + (frame / fps);
         const globalTime = time + startTimeOffset;
         await syncVideoElements(videoMap, visualSlides, time, globalTime);
 
@@ -433,6 +457,19 @@ export async function renderWithWebCodecs(options: WebCodecsRenderOptions): Prom
             vizFreqData = result.frequencyData;
             vizWaveData = result.waveformData;
         }
+
+        const specialAudioData: SpecialAudioRenderData | undefined = useSpecialAudio
+            ? {
+                  staticPeaks: specialStaticPeaks,
+                  liveBars: computeWindowBarsFromAudioBuffer(
+                      audioBuffer,
+                      time,
+                      SPECIAL_VIDEO_BUCKETS,
+                      specialSmoothBars
+                  ),
+                  audioInfoLine: specialAudioInfoLine,
+              }
+            : undefined;
 
         drawCanvasFrame(
             ctx,
@@ -448,12 +485,13 @@ export async function renderWithWebCodecs(options: WebCodecsRenderOptions): Prom
             customFontName,
             renderConfig.fontSizeScale,
             renderConfig.backgroundBlurStrength > 0,
-            duration,
+            fullDuration,
             renderConfig,
             isLastSong,
             isFirstSong,
             vizFreqData,
-            vizWaveData
+            vizWaveData,
+            specialAudioData
         );
 
         const timestamp = Math.round(frame * frameDurationMicro);
@@ -486,7 +524,7 @@ export async function renderWithWebCodecs(options: WebCodecsRenderOptions): Prom
 
     return {
         blob: new Blob([buffer], { type: 'video/mp4' }),
-        duration,
+        duration: clipDuration,
         format: audioConfig.codec === 'opus' ? 'mkv' : 'mp4'
     };
 }
@@ -526,6 +564,7 @@ export async function renderPlaylistWithWebCodecs(
     };
 
     onProgress(0, 'Decoding first track...');
+    await preloadSpecialPresetAssets(preset, renderConfig);
 
     const decodedTimelineAudio = await decodeTimelineAudioSlides(visualSlides, 44100, onLog);
 
@@ -565,7 +604,8 @@ export async function renderPlaylistWithWebCodecs(
     // 3. Setup Encoders
     const baseBitrate = options.resolution === '1080p' ? 8_000_000 : 4_000_000;
     const qualityMult = quality === 'high' ? 1.5 : quality === 'low' ? 0.5 : 1.0;
-    const bitrate = baseBitrate * qualityMult;
+    const presetBitrateMult = getSpecialPreset(preset)?.bitrateMultiplier ?? 1.0;
+    const bitrate = Math.round(baseBitrate * qualityMult * presetBitrateMult);
 
     const videoEncoder = new VideoEncoder({
         output: (chunk, meta) => {
@@ -699,6 +739,11 @@ export async function renderPlaylistWithWebCodecs(
         const ctx = canvas.getContext('2d');
         if (!ctx) throw new Error('No canvas context');
 
+        const useSpecialAudio = isSpecialPreset(preset);
+        const trackStaticPeaks = useSpecialAudio ? computePeaksFromAudioBuffer(trackAudioBuffer) : null;
+        const trackAudioInfoLine = useSpecialAudio ? formatAudioBufferSpec(track.audioFile, trackAudioBuffer) : '';
+        const trackSmoothBars = useSpecialAudio ? new Float32Array(SPECIAL_VIDEO_BUCKETS) : undefined;
+
         for (let frame = 0; frame < totalFrames; frame++) {
             if (checkAborted()) throw new Error('Render aborted');
 
@@ -720,6 +765,19 @@ export async function renderPlaylistWithWebCodecs(
                 vizWaveData = result.waveformData;
             }
 
+            const specialAudioData: SpecialAudioRenderData | undefined = useSpecialAudio
+                ? {
+                      staticPeaks: trackStaticPeaks,
+                      liveBars: computeWindowBarsFromAudioBuffer(
+                          trackAudioBuffer,
+                          time,
+                          SPECIAL_VIDEO_BUCKETS,
+                          trackSmoothBars
+                      ),
+                      audioInfoLine: trackAudioInfoLine,
+                  }
+                : undefined;
+
             drawCanvasFrame(
                 ctx,
                 canvas.width,
@@ -739,7 +797,8 @@ export async function renderPlaylistWithWebCodecs(
                 isLast,
                 isFirst,
                 vizFreqData,
-                vizWaveData
+                vizWaveData,
+                specialAudioData
             );
 
             const timestamp = currentTimeMicro + Math.round(frame * frameDurationMicro);

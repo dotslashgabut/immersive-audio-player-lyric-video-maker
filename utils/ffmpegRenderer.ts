@@ -11,6 +11,16 @@ import { LyricLine, VisualSlide, AudioMetadata, RenderConfig, VideoPreset } from
 import { drawCanvasFrame } from './canvasRenderer';
 import { decodeAudioForVisualization, computeFrequencyDataAtTime } from './visualizationRenderer';
 import { decodeTimelineAudioSlides, mixTimelineAudioIntoBuffer, audioBufferToWav } from './timelineAudioMixer';
+import { resolveRenderRange, sliceAudioBuffer } from './timeRange';
+import {
+  computePeaksFromAudioBuffer,
+  computeWindowBarsFromAudioBuffer,
+  formatAudioBufferSpec,
+  isSpecialPreset,
+  preloadSpecialPresetAssets,
+  SPECIAL_VIDEO_BUCKETS,
+  type SpecialAudioRenderData,
+} from '../specialPresets';
 
 export interface FFmpegRenderOptions {
   canvas: HTMLCanvasElement;
@@ -325,6 +335,7 @@ export async function renderWithFFmpeg(options: FFmpegRenderOptions): Promise<FF
   } = options;
 
   onProgress(0, 'Loading FFmpeg...');
+  await preloadSpecialPresetAssets(preset, renderConfig);
 
   // Check for SharedArrayBuffer support - handled inside getFFmpeg with fallback
   // if (!isFFmpegAvailable()) { ... }
@@ -380,10 +391,18 @@ export async function renderWithFFmpeg(options: FFmpegRenderOptions): Promise<FF
     );
   }
 
-  const audioDuration = audioBuffer.duration;
+  const fullAudioDuration = audioBuffer.duration;
   tempCtx.close();
 
-  const totalFrames = Math.ceil(audioDuration * fps);
+  const range = resolveRenderRange(renderConfig, fullAudioDuration);
+  const effectiveStart = range.enabled ? range.startTime : 0;
+  const effectiveEnd = range.enabled ? range.endTime : fullAudioDuration;
+  const encodeAudioBuffer = range.enabled
+    ? sliceAudioBuffer(audioBuffer, effectiveStart, effectiveEnd)
+    : audioBuffer;
+  const clipDuration = encodeAudioBuffer.duration;
+
+  const totalFrames = Math.max(1, Math.ceil(clipDuration * fps));
   const ctx = canvas.getContext('2d');
 
   if (!ctx) {
@@ -392,16 +411,21 @@ export async function renderWithFFmpeg(options: FFmpegRenderOptions): Promise<FF
 
   onProgress(10, 'Rendering frames...');
 
-  // Write mixed audio to FFmpeg filesystem as WAV
-  await ffmpeg.writeFile('audio_src', new Uint8Array(audioBufferToWav(audioBuffer)));
+  // Write mixed (and optionally A-B sliced) audio to FFmpeg filesystem as WAV
+  await ffmpeg.writeFile('audio_src', new Uint8Array(audioBufferToWav(encodeAudioBuffer)));
 
   // Decode audio for visualization (offline frequency analysis)
   let pcmData: Float32Array | null = null;
   let audioSampleRate = audioBuffer.sampleRate;
   if (renderConfig.showVisualization) {
     pcmData = audioBuffer.getChannelData(0);
-    onLog?.(`[FFmpeg] Audio decoded: ${audioDuration.toFixed(1)}s @ ${audioSampleRate}Hz`);
+    onLog?.(`[FFmpeg] Audio decoded: ${fullAudioDuration.toFixed(1)}s @ ${audioSampleRate}Hz`);
   }
+
+  const useSpecialAudio = isSpecialPreset(preset);
+  const specialStaticPeaks = useSpecialAudio ? computePeaksFromAudioBuffer(audioBuffer) : null;
+  const specialAudioInfoLine = useSpecialAudio ? formatAudioBufferSpec(audioFile, audioBuffer) : '';
+  const specialSmoothBars = useSpecialAudio ? new Float32Array(SPECIAL_VIDEO_BUCKETS) : undefined;
 
   // Render frames
   const frameDigits = Math.max(6, totalFrames.toString().length);
@@ -413,7 +437,7 @@ export async function renderWithFFmpeg(options: FFmpegRenderOptions): Promise<FF
       throw new Error('Render aborted');
     }
 
-    const time = frame / fps;
+    const time = effectiveStart + (frame / fps);
     const globalTime = time + startTimeOffset;
 
     // Sync video elements to current time (Async wait for seek)
@@ -427,6 +451,19 @@ export async function renderWithFFmpeg(options: FFmpegRenderOptions): Promise<FF
       vizFreqData = result.frequencyData;
       vizWaveData = result.waveformData;
     }
+
+    const specialAudioData: SpecialAudioRenderData | undefined = useSpecialAudio
+      ? {
+          staticPeaks: specialStaticPeaks,
+          liveBars: computeWindowBarsFromAudioBuffer(
+            audioBuffer,
+            time,
+            SPECIAL_VIDEO_BUCKETS,
+            specialSmoothBars
+          ),
+          audioInfoLine: specialAudioInfoLine,
+        }
+      : undefined;
 
     // Draw frame
     drawCanvasFrame(
@@ -443,12 +480,13 @@ export async function renderWithFFmpeg(options: FFmpegRenderOptions): Promise<FF
       customFontName,
       renderConfig.fontSizeScale,
       renderConfig.backgroundBlurStrength > 0,
-      audioDuration,
+      fullAudioDuration,
       renderConfig,
       isLastSong,
       isFirstSong,
       vizFreqData,
-      vizWaveData
+      vizWaveData,
+      specialAudioData
     );
 
     // Export frame as JPEG
@@ -534,7 +572,7 @@ export async function renderWithFFmpeg(options: FFmpegRenderOptions): Promise<FF
 
   return {
     blob: outputBlob,
-    duration: audioDuration,
+    duration: clipDuration,
     format: codecSettings.ext
   };
 }

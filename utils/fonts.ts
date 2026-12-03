@@ -3,6 +3,7 @@ export const fontGroups = [
         label: "Modern & Clean",
         options: [
             { label: "System Sans Serif", value: "ui-sans-serif, system-ui, sans-serif" },
+            { label: "Space Grotesk", value: "'Space Grotesk', sans-serif" },
             { label: "Inter", value: "'Inter', sans-serif" },
             { label: "Roboto", value: "'Roboto', sans-serif" },
             { label: "Poppins", value: "'Poppins', sans-serif" },
@@ -140,6 +141,15 @@ export const loadGoogleFonts = () => {
 
         const params = Array.from(families).map(f => {
             const cleanName = f.replace(/['"]/g, '');
+            if (cleanName === 'Space Grotesk') {
+                return `family=Space+Grotesk:wght@500;600;700`;
+            }
+            if (cleanName === 'Inter') {
+                return `family=Inter:wght@400;500;600;700`;
+            }
+            if (cleanName === 'JetBrains Mono') {
+                return `family=JetBrains+Mono:wght@400;500;700`;
+            }
             if (singleWeightFonts.includes(cleanName)) {
                 return `family=${f.replace(/ /g, '+')}`;
             }
