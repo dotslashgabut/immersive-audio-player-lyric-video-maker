@@ -67,10 +67,22 @@ export const PRESET_DEFINITIONS: Partial<Record<VideoPreset, Partial<RenderConfi
     'gothic': { fontFamily: '"UnifrakturMaguntia", cursive', fontSizeScale: 1.2, fontColor: '#d4d4d8' }, // zinc-300
     'slideshow': { fontSizeScale: 0.6, fontColor: '#ffffff' },
     'just_video': {},
-    'subtitle': { fontSizeScale: 0.6, contentPosition: 'bottom', fontColor: '#ffffff' },
+    'subtitle': { fontSizeScale: 0.6, contentPosition: 'bottom', fontColor: '#ffffff', lyricDisplayMode: 'active-only' },
     'testing': { fontSizeScale: 1.6 },
     'testing_up': { fontSizeScale: 1.6, textCase: 'upper' },
 };
 
 // Flattened list for cycling logic
 export const PRESET_CYCLE_LIST: VideoPreset[] = videoPresetGroups.flatMap(g => g.options.map(o => o.value));
+
+/**
+ * Settings that a preset forces on entry (e.g. Subtitle -> lyricDisplayMode 'active-only')
+ * must be undone when leaving that preset, otherwise they leak into the next preset.
+ * Returns the config patch to apply (before the new preset's own overrides).
+ */
+export const getPresetLeaveReset = (prev: VideoPreset, next: VideoPreset): Partial<RenderConfig> => {
+    if (prev === 'subtitle' && next !== 'subtitle') {
+        return { lyricDisplayMode: 'all' };
+    }
+    return {};
+};
