@@ -184,8 +184,11 @@ export function generateRandomRenderConfig(config: RenderConfig): RenderConfig {
         randomConfig.visualizationSensitivity = randFloat(0.5, 3.0);
         randomConfig.visualizationBarCount = Math.floor(16 + Math.random() * 112);
     }
-    // Keep render mode unchanged
+    // Keep render mode & A-B time range unchanged
     randomConfig.renderMode = config.renderMode;
+    randomConfig.renderRangeEnabled = config.renderRangeEnabled;
+    randomConfig.renderRangeStart = config.renderRangeStart;
+    randomConfig.renderRangeEnd = config.renderRangeEnd;
     // Intro
     randomConfig.introText = config.introText;
     randomConfig.introMode = config.introMode;

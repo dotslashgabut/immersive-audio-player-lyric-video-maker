@@ -1,6 +1,6 @@
 import { LyricLine, RenderConfig } from '../types';
 import { parseTimestamp } from './parsers';
-import { findActiveLyricIndex, resolveAutoLyricVisibility } from './lyricVisibility';
+import { findActiveLyricIndex, isSingleActiveLineConfig, resolveAutoLyricVisibility } from './lyricVisibility';
 
 export type FloatingNotesVisibilityMode = 'all' | 'follow-lyrics' | 'from-start' | 'from-end' | 'from-start-and-end' | 'specific';
 
@@ -29,13 +29,15 @@ function isLyricsOverlayVisible(
     const isUnsyncedLyrics = lyrics.length > 0 &&
         lyrics.every(l => l.time === 0 && (l.endTime === undefined || l.endTime === 0));
     const isStaticMode = isStaticLyricMode(renderConfig);
-    const rawActiveIdx = isUnsyncedLyrics ? -1 : findActiveLyricIndex(lyrics, time);
+    const bgVocalMode = renderConfig?.bgVocalMode ?? 'auto';
+    const singleActiveLine = isSingleActiveLineConfig(renderConfig?.lyricDisplayMode);
+    const rawActiveIdx = isUnsyncedLyrics ? -1 : findActiveLyricIndex(lyrics, time, bgVocalMode, singleActiveLine);
 
     let autoHideLyrics = false;
     let activeIdx = rawActiveIdx;
 
     if (renderConfig?.lyricVisibilityMode === 'auto' && !isUnsyncedLyrics && !isStaticMode && lyrics.length > 0) {
-        const autoState = resolveAutoLyricVisibility(lyrics, time, duration);
+        const autoState = resolveAutoLyricVisibility(lyrics, time, duration, bgVocalMode, singleActiveLine);
         autoHideLyrics = autoState.autoHideLyrics;
         if (!autoHideLyrics) {
             activeIdx = autoState.displayIdx;

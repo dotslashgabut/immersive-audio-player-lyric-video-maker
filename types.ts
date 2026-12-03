@@ -1,8 +1,11 @@
 
+import type { SpecialPresetId, SpecialPresetsConfig } from './specialPresets/types';
+
 export interface LyricWord {
   text: string;
   startTime: number;
   endTime: number;
+  isBg?: boolean;
 }
 
 export interface LyricLine {
@@ -10,6 +13,10 @@ export interface LyricLine {
   text: string;
   endTime?: number; // Optional end time in seconds
   words?: LyricWord[];
+  part?: string; // Optional song section label (e.g. Verse, Chorus)
+  isBg?: boolean; // Optional standalone background vocal flag
+  bgLines?: LyricLine[]; // Optional attached background vocal sub-lines
+  agent?: string; // Optional vocal agent (e.g. v1, v2, ch)
 }
 
 export interface TranscriptionSegment {
@@ -72,7 +79,8 @@ export type VideoPreset =
   | 'just_video'
   | 'subtitle'
   | 'none'
-  | 'custom';
+  | 'custom'
+  | SpecialPresetId;
 
 export interface PlaylistItem {
   id: string;
@@ -107,6 +115,8 @@ export interface RenderConfig {
   textAnimation: 'none' | 'bounce' | 'pulse' | 'wave' | 'glitch' | 'shake' | 'typewriter' | 'wobble' | 'breathe' | 'rotate' | 'sway' | 'flicker' | 'jello' | 'heartbeat' | 'float' | 'swing' | 'rubberband' | 'flash' | 'tada' | 'spin';
   transitionEffect: 'none' | 'fade' | 'slide' | 'zoom' | 'blur' | 'float' | 'drop' | 'flip' | 'bounce' | 'spiral' | 'shatter' | 'elastic' | 'swing' | 'roll' | 'lightspeed' | 'rotate-in' | 'scale-rotate' | 'typewriter';
   lyricDisplayMode: 'all' | 'previous-next' | 'next-only' | 'active-only' | 'static-all' | 'static-compact' | 'static-compact-comma' | 'static-compact-clean';
+  showSongPart?: boolean;
+  bgVocalMode?: 'auto' | 'always-show' | 'always-hide';
   lyricVisibilityMode?: 'default' | 'auto';
   fontWeight: 'normal' | 'bold';
   fontStyle: 'normal' | 'italic';
@@ -217,6 +227,14 @@ export interface RenderConfig {
   randomizeChannelInfo?: boolean;
   randomizeFloatingNotes?: boolean;
   randomizeSongInfoDesign?: boolean;
+
+  // Render Time Range (A - B)
+  renderRangeEnabled?: boolean;
+  renderRangeStart?: number; // Start time (Point A) in seconds
+  renderRangeEnd?: number;   // End time (Point B) in seconds (undefined = full track duration)
+
+  // Special Visual Presets (modular layout/style presets in specialPresets/)
+  specialPresets?: SpecialPresetsConfig;
 }
 
 // Render Engine: MediaRecorder (realtime) vs FFmpeg (frame-by-frame)

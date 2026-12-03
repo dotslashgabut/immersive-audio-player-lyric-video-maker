@@ -1,7 +1,17 @@
 import { LyricLine, VideoPreset, VisualSlide, AudioMetadata, RenderConfig, LyricWord } from '../types';
 import { drawVisualization, getVizParams } from './visualizationRenderer';
 import { renderThreeFrame } from './threeRenderer';
-import { findActiveLyricIndex, resolveAutoLyricVisibility, getContentIndexAtOffset, isEmptyLyricLine } from './lyricVisibility';
+import {
+    findActiveLyricIndex,
+    findActiveLyricIndices,
+    resolveAutoLyricVisibility,
+    isEmptyLyricLine,
+    isSingleActiveLineConfig,
+    getBgVocalState,
+    getCompositeLineBounds,
+    isStandaloneBgHidden,
+    packBgSubLineSlots,
+} from './lyricVisibility';
 import { isFloatingNotesVisible } from './floatingNotesVisibility';
 import {
     alignFloatingNotesMediaDrawRect,
@@ -10,6 +20,12 @@ import {
     getFloatingNotesMediaSizeScale,
     getFloatingNotesOutlineSize,
 } from './floatingNotesLayout';
+import {
+    computeBarsFromByteData,
+    createDefaultSpecialPresetsConfig,
+    getSpecialPreset,
+    type SpecialAudioRenderData,
+} from '../specialPresets';
 
 export const drawCanvasFrame = (
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
@@ -30,7 +46,8 @@ export const drawCanvasFrame = (
     isLastSongInPlaylist: boolean = true,
     isFirstSongInPlaylist: boolean = true,
     frequencyData?: Uint8Array<ArrayBufferLike> | null,
-    waveformData?: Uint8Array<ArrayBufferLike> | null
+    waveformData?: Uint8Array<ArrayBufferLike> | null,
+    specialAudioData?: SpecialAudioRenderData
 ) => {
     // Helper: HEX to RGB
     const hexToRgb = (hex: string) => {
@@ -934,6 +951,10 @@ export const drawCanvasFrame = (
     // Adaptive scale for all resolutions (based on 1080p standard)
     const scale = Math.min(width, height) / 1080;
 
+    const activeSpecialPreset = getSpecialPreset(activePreset);
+    const specialUsesAppBg = renderConfig?.specialPresets?.common?.backdropMode === 'app_background';
+
+    if (!activeSpecialPreset || specialUsesAppBg) {
     // Set base background - default to black for timeline/custom to avoid color leaks
     if (renderConfig && (renderConfig.backgroundSource === 'color' || renderConfig.backgroundSource === 'smart-gradient')) {
         ctx.fillStyle = renderConfig.backgroundColor || '#000000';
@@ -1142,16 +1163,89 @@ export const drawCanvasFrame = (
         );
         ctx.restore();
     }
+    } else {
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, width, height);
+    }
 
+    if (activeSpecialPreset) {
+        const rawCoverImg = images.get('cover') || null;
+        const rawBgVid = metadata.backgroundType === 'video' ? (videos.get('background') || null) : null;
+        const coverImg: CanvasImageSource | null = rawCoverImg || rawBgVid;
+
+        let coverImgWidth = 0;
+        let coverImgHeight = 0;
+        if (rawCoverImg) {
+            if (rawCoverImg instanceof ImageBitmap) {
+                coverImgWidth = rawCoverImg.width;
+                coverImgHeight = rawCoverImg.height;
+            } else {
+                coverImgWidth = rawCoverImg.naturalWidth || rawCoverImg.width;
+                coverImgHeight = rawCoverImg.naturalHeight || rawCoverImg.height;
+            }
+        } else if (rawBgVid) {
+            if (rawBgVid instanceof HTMLVideoElement) {
+                coverImgWidth = rawBgVid.videoWidth;
+                coverImgHeight = rawBgVid.videoHeight;
+            } else {
+                coverImgWidth = rawBgVid.width;
+                coverImgHeight = rawBgVid.height;
+            }
+        }
+
+        const coverVideo = rawBgVid instanceof HTMLVideoElement ? rawBgVid : null;
+        const liveBars =
+            specialAudioData?.liveBars ?? computeBarsFromByteData(frequencyData, waveformData);
+
+        activeSpecialPreset.renderFrame({
+            ctx,
+            width,
+            height,
+            time,
+            duration,
+            lyrics,
+            metadata,
+            renderConfig:
+                renderConfig ||
+                ({
+                    fontSizeScale: fontSizeScale || 1.0,
+                    textAlign: 'center',
+                    showTitle: true,
+                    showArtist: true,
+                    showCover: true,
+                    showLyrics: true,
+                    specialPresets: createDefaultSpecialPresetsConfig(),
+                } as RenderConfig),
+            customFontName,
+            coverImg,
+            coverImgWidth,
+            coverImgHeight,
+            coverCacheKey: metadata.coverUrl || '',
+            coverVideo,
+            staticPeaks: specialAudioData?.staticPeaks ?? null,
+            liveBars,
+            audioInfoLine: specialAudioData?.audioInfoLine ?? '',
+            hasCustomBackdropDrawn: Boolean(specialUsesAppBg),
+        });
+    } else {
     if (activePreset === 'just_video' || activePreset === 'none') return;
 
-    const rawActiveIdx = findActiveLyricIndex(lyrics, time);
+    const bgVocalMode = renderConfig?.bgVocalMode ?? 'auto';
+    const showSongPart = renderConfig?.showSongPart ?? true;
+    const effectiveRenderConfig: RenderConfig = renderConfig || ({} as RenderConfig);
+    const isSingleActiveLineMode = isSingleActiveLineConfig(renderConfig?.lyricDisplayMode, activePreset);
+
+    const rawActiveIndices = findActiveLyricIndices(lyrics, time, bgVocalMode, isSingleActiveLineMode);
+    const rawActiveIdx = rawActiveIndices.length > 0
+        ? rawActiveIndices[rawActiveIndices.length - 1]
+        : findActiveLyricIndex(lyrics, time, bgVocalMode, isSingleActiveLineMode);
 
     // Detect unsynced lyrics (all timestamps are 0 — e.g. embedded USLT without timing)
     const isUnsyncedLyrics = lyrics.length > 0 && lyrics.every(l => l.time === 0 && (l.endTime === undefined || l.endTime === 0));
     const isAutoVisibility = renderConfig?.lyricVisibilityMode === 'auto';
     let autoHideLyrics = false;
     let activeIdx = isUnsyncedLyrics ? -1 : rawActiveIdx;
+    let activeIndices: number[] = isUnsyncedLyrics ? [] : rawActiveIndices;
 
     // Check if static display mode is selected
     const isStaticMode = renderConfig?.lyricDisplayMode === 'static-all' ||
@@ -1162,20 +1256,24 @@ export const drawCanvasFrame = (
     // Find the next upcoming lyric for smoother scrolling during breaks
     let virtualActiveIdx = activeIdx;
     if (isAutoVisibility && !isUnsyncedLyrics && !isStaticMode && lyrics.length > 0) {
-        const autoState = resolveAutoLyricVisibility(lyrics, time, duration);
+        const autoState = resolveAutoLyricVisibility(lyrics, time, duration, bgVocalMode, isSingleActiveLineMode);
         autoHideLyrics = autoState.autoHideLyrics;
         if (!autoHideLyrics) {
             activeIdx = autoState.displayIdx;
             virtualActiveIdx = autoState.virtualActiveIdx;
+            activeIndices = autoState.activeIndices.length > 0
+                ? autoState.activeIndices
+                : (autoState.displayIdx >= 0 && !isEmptyLyricLine(lyrics[autoState.displayIdx]) ? [autoState.displayIdx] : []);
         } else {
             activeIdx = -1;
             virtualActiveIdx = autoState.virtualActiveIdx;
+            activeIndices = [];
         }
     } else if (!isStaticMode && virtualActiveIdx === -1 && lyrics.length > 0) {
         if (time < lyrics[0].time) {
             virtualActiveIdx = 0;
         } else {
-            const nextIdx = lyrics.findIndex(l => l.time > time);
+            const nextIdx = lyrics.findIndex(l => !isStandaloneBgHidden(l, bgVocalMode) && l.time > time);
             virtualActiveIdx = nextIdx !== -1 ? nextIdx : lyrics.length - 1;
         }
     }
@@ -1186,6 +1284,7 @@ export const drawCanvasFrame = (
 
     let showIntroTitle = (
         activeIdx === -1 &&
+        activeIndices.length === 0 &&
         time < 5 &&
         (renderConfig?.showIntro ?? true) &&
         (renderConfig?.introMode !== 'manual' || isFirstSongInPlaylist) &&
@@ -1207,29 +1306,33 @@ export const drawCanvasFrame = (
     let baseFontSize = baseFontSizeUnscaled * fontSizeScale;
     let secondaryFontSize = secondaryFontSizeUnscaled * secondaryScale;
     let introArtistFontSize = secondaryFontSizeUnscaled * fontSizeScale;
-    let lineSpacing = lineSpacingUnscaled * fontSizeScale;
 
-    if ((renderConfig?.showLyrics ?? true) && !autoHideLyrics && (activeIdx !== -1 || showIntroTitle || (renderConfig?.lyricDisplayMode === 'all' && lyrics.length > 0) || (isStaticMode && lyrics.length > 0))) {
+    if ((renderConfig?.showLyrics ?? true) && !autoHideLyrics && (activeIdx !== -1 || activeIndices.length > 0 || showIntroTitle || (renderConfig?.lyricDisplayMode === 'all' && lyrics.length > 0) || (isStaticMode && lyrics.length > 0))) {
         // Vertical Position Logic
         let centerY = height / 2;
         if (renderConfig?.contentPosition === 'top') {
             centerY = height * (0.15 * (renderConfig.marginTopScale ?? 1.0)); // Adjusted to be closer to top edge
         } else if (renderConfig?.contentPosition === 'bottom') {
             centerY = height * (1 - (0.1 * (renderConfig.marginBottomScale ?? 1.0))); // Adjusted to be closer to bottom edge (Subtitle standard)
+        } else if (activePreset === 'subtitle' && renderConfig?.lyricDisplayMode !== 'all') {
+            centerY = height - 140 * scale;
         }
 
-        let activeLineShift = 0;
         const isBigLayout = ['large', 'large_upper', 'big_center', 'metal', 'kids', 'sad', 'romantic', 'tech', 'gothic', 'testing', 'testing_up', 'one_line', 'one_line_up', 'custom'].includes(activePreset);
 
-        if (isBigLayout || activePreset === 'slideshow' || activePreset === 'subtitle') {
-            const activeLine = showIntroTitle ? { time: 0, text: introContent } : (lyrics[activeIdx] || lyrics[virtualActiveIdx]);
-            if (activeLine) {
-                ctx.font = `900 ${baseFontSize}px ${fontFamily}`;
-                const textToCheck = ['large_upper', 'big_center', 'metal', 'tech', 'testing_up', 'one_line_up'].includes(activePreset) ? activeLine.text.toUpperCase() : activeLine.text;
-                const lines = getWrappedLines(ctx, textToCheck, width * 0.9);
-                if (lines.length > 1) activeLineShift = ((lines.length - 1) * (baseFontSize * 1.2)) / 2;
+        // Casing helper shared across static & dynamic rendering
+        const applyLineCasingWithMode = (txt: string, casingMode: string) => {
+            if (!txt) return txt;
+            if (casingMode === 'upper') return txt.toUpperCase();
+            if (casingMode === 'lower') return txt.toLowerCase();
+            if (casingMode === 'title') return txt.replace(/\w\S*/g, (t) => t.charAt(0).toUpperCase() + t.substr(1).toLowerCase());
+            if (casingMode === 'sentence') {
+                const lower = txt.toLowerCase();
+                return lower.charAt(0).toUpperCase() + lower.slice(1);
             }
-        }
+            if (casingMode === 'invert') return txt.replace(/\w\S*/g, (t) => t.charAt(0).toLowerCase() + t.slice(1).toUpperCase());
+            return txt;
+        };
 
         // --- Static Display Modes (Unsynchronized / Static) ---
         if (isStaticMode && lyrics.length > 0) {
@@ -1251,55 +1354,55 @@ export const drawCanvasFrame = (
             let style = renderConfig?.fontStyle || 'normal';
             const decoration = renderConfig?.textDecoration || 'none';
             const textEffect = renderConfig?.textEffect === 'preset' ? 'none' : (renderConfig?.textEffect || 'none');
+            const casing = renderConfig?.textCase || 'none';
+            const applyCasing = (txt: string) => applyLineCasingWithMode(txt, casing);
 
             const mode = renderConfig?.lyricDisplayMode;
             if (mode === 'static-compact' || mode === 'static-compact-comma' || mode === 'static-compact-clean') {
                 let textToDraw = '';
 
-                // Group lyrics into paragraphs based on empty lines (verse breaks)
-                const paragraphs: string[][] = [];
+                // Group lyrics into paragraphs based on empty lines (verse breaks) or song-part changes
+                const paragraphs: { part?: string; lines: string[] }[] = [];
                 let currentPara: string[] = [];
+                let currentPart: string | undefined = undefined;
                 for (let li = 0; li < lyrics.length; li++) {
-                    const lineText = lyrics[li].text.trim();
+                    const item = lyrics[li];
+                    if (isStandaloneBgHidden(item, bgVocalMode)) continue;
+                    const lineText = item.text.trim();
                     if (lineText === '') {
                         if (currentPara.length > 0) {
-                            paragraphs.push(currentPara);
+                            paragraphs.push({ part: currentPart, lines: currentPara });
                             currentPara = [];
+                            currentPart = undefined;
                         }
                     } else {
-                        currentPara.push(lineText);
+                        if (showSongPart && item.part && !item.isBg && currentPara.length > 0) {
+                            paragraphs.push({ part: currentPart, lines: currentPara });
+                            currentPara = [];
+                            currentPart = item.part;
+                        } else if (showSongPart && item.part && !item.isBg && currentPara.length === 0) {
+                            currentPart = item.part;
+                        }
+                        let combined = lineText;
+                        if (bgVocalMode === 'always-show' && item.bgLines && item.bgLines.length > 0) {
+                            const bgTxt = item.bgLines.map(b => b.text.trim()).filter(Boolean).join(' ');
+                            if (bgTxt) combined += ` ${bgTxt}`;
+                        }
+                        currentPara.push(combined);
                     }
                 }
                 if (currentPara.length > 0) {
-                    paragraphs.push(currentPara);
+                    paragraphs.push({ part: currentPart, lines: currentPara });
                 }
 
-                // Casing helper
-                const casing = renderConfig?.textCase || 'none';
-                const applyCasing = (txt: string) => {
-                    if (!txt) return txt;
-                    if (casing === 'upper') return txt.toUpperCase();
-                    if (casing === 'lower') return txt.toLowerCase();
-                    if (casing === 'title') return txt.replace(/\w\S*/g, (t) => t.charAt(0).toUpperCase() + t.substr(1).toLowerCase());
-                    if (casing === 'sentence') {
-                        const lower = txt.toLowerCase();
-                        return lower.charAt(0).toUpperCase() + lower.slice(1);
-                    }
-                    if (casing === 'invert') return txt.replace(/\w\S*/g, (t) => t.charAt(0).toLowerCase() + t.slice(1).toUpperCase());
-                    return txt;
-                };
-
                 if (mode === 'static-compact') {
-                    // Each paragraph is joined by ' / ', cased, and paragraphs are joined by ' // '
-                    const casedParas = paragraphs.map(p => applyCasing(p.join(' / ')));
+                    const casedParas = paragraphs.map(p => (p.part ? `[${p.part}] ` : '') + applyCasing(p.lines.join(' / ')));
                     textToDraw = casedParas.join(' // ');
                 } else if (mode === 'static-compact-comma') {
-                    // Each paragraph is joined by ', ', cased, ended with '.', and paragraphs are joined by '\n'
-                    const casedParas = paragraphs.map(p => applyCasing(p.join(', ')) + '.');
+                    const casedParas = paragraphs.map(p => (p.part ? `[${p.part}]\n` : '') + applyCasing(p.lines.join(', ')) + '.');
                     textToDraw = casedParas.join('\n');
                 } else {
-                    // Each paragraph is joined by ' ', cased, ended with '.', and paragraphs are joined by '\n'
-                    const casedParas = paragraphs.map(p => applyCasing(p.join(' ')) + '.');
+                    const casedParas = paragraphs.map(p => (p.part ? `[${p.part}]\n` : '') + applyCasing(p.lines.join(' ')) + '.');
                     textToDraw = casedParas.join('\n');
                 }
 
@@ -1333,65 +1436,96 @@ export const drawCanvasFrame = (
 
             } else {
                 // --- STATIC-ALL: Show all lines individually, auto-fit ---
-                // Filter out empty marker lines for display
-                const displayLyrics = lyrics.filter(l => l.text.trim() !== '');
+                const displayLyrics = lyrics.filter(l => l.text.trim() !== '' && !isStandaloneBgHidden(l, bgVocalMode));
 
                 // Auto-fit font size
                 let fontSize = introArtistFontSize;
                 const minFontSize = 12 * scale;
                 const gap = 8 * scale * lyricSpacingScale;
 
-                for (; fontSize >= minFontSize; fontSize -= 1 * scale) {
-                    ctx.font = `${style} ${weight} ${fontSize}px ${fontFamily}`;
-                    let totalH = 0;
+                const measureStaticAllHeight = (fsCandidate: number) => {
+                    let hSum = 0;
                     for (const line of displayLyrics) {
-                        let text = line.text;
-                        const casing = renderConfig?.textCase || 'none';
-                        if (casing === 'upper') text = text.toUpperCase();
-                        else if (casing === 'lower') text = text.toLowerCase();
-
-                        const wrapped = getWrappedLines(ctx, text, maxW);
-                        totalH += wrapped.length * fontSize * 1.3 + gap;
+                        const lineFs = line.isBg ? fsCandidate * 0.78 : fsCandidate;
+                        if (showSongPart && line.part && !line.isBg) {
+                            const partFs = Math.max(10 * scale, Math.round(lineFs * 0.55));
+                            hSum += partFs * 1.35;
+                        }
+                        ctx.font = `${style} ${weight} ${lineFs}px ${fontFamily}`;
+                        const wrapped = getWrappedLines(ctx, applyCasing(line.text), maxW);
+                        hSum += wrapped.length * lineFs * 1.3;
+                        if (bgVocalMode === 'always-show' && line.bgLines && line.bgLines.length > 0) {
+                            const subFs = Math.max(10 * scale, Math.round(lineFs * 0.72));
+                            ctx.font = `italic ${weight} ${subFs}px ${fontFamily}`;
+                            for (const bg of line.bgLines) {
+                                const bgWrapped = getWrappedLines(ctx, applyCasing(bg.text), maxW);
+                                hSum += bgWrapped.length * subFs * 1.25;
+                            }
+                        }
+                        hSum += gap;
                     }
-                    totalH -= gap; // Remove trailing gap
-                    if (totalH <= availableHeight) break;
+                    return Math.max(0, hSum - gap);
+                };
+
+                for (; fontSize >= minFontSize; fontSize -= 1 * scale) {
+                    if (measureStaticAllHeight(fontSize) <= availableHeight) break;
                 }
                 fontSize = Math.max(fontSize, minFontSize);
-                ctx.font = `${style} ${weight} ${fontSize}px ${fontFamily}`;
 
-                // Measure final total height
-                let totalH = 0;
-                const lineBlocks: { text: string; wrappedLines: string[]; blockH: number }[] = [];
-                for (const line of displayLyrics) {
-                    let text = line.text;
-                    const casing = renderConfig?.textCase || 'none';
-                    if (casing === 'upper') text = text.toUpperCase();
-                    else if (casing === 'lower') text = text.toLowerCase();
-                    else if (casing === 'title') text = text.replace(/\w\S*/g, (txt) => txt.charAt(0).toUpperCase() + txt.substr(1).toLowerCase());
-                    else if (casing === 'sentence') text = text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
-                    else if (casing === 'invert') text = text.replace(/\w\S*/g, (txt) => txt.charAt(0).toLowerCase() + txt.slice(1).toUpperCase());
-
-                    const wrapped = getWrappedLines(ctx, text, maxW);
-                    const blockH = wrapped.length * fontSize * 1.3;
-                    lineBlocks.push({ text, wrappedLines: wrapped, blockH });
-                    totalH += blockH + gap;
-                }
-                totalH -= gap;
-
+                const totalH = measureStaticAllHeight(fontSize);
                 let curY = centerY - totalH / 2;
 
                 let xPos = width / 2;
                 if (ctx.textAlign === 'left') xPos = padding;
                 else if (ctx.textAlign === 'right') xPos = width - padding;
 
-                for (const block of lineBlocks) {
-                    const lh = fontSize * 1.3;
-                    const blockStartY = curY + lh / 2; // Center of first line
-                    block.wrappedLines.forEach((wLine, wi) => {
-                        const ly = blockStartY + wi * lh;
-                        drawLineWithEffects(ctx, wLine, xPos, ly, textEffect, decoration);
+                const partColor = renderConfig?.highlightColor || '#fb923c';
+
+                for (const line of displayLyrics) {
+                    const lineFs = line.isBg ? fontSize * 0.78 : fontSize;
+
+                    if (showSongPart && line.part && !line.isBg) {
+                        const partFs = Math.max(10 * scale, Math.round(lineFs * 0.55));
+                        const partLH = partFs * 1.35;
+                        ctx.save();
+                        ctx.font = `bold ${partFs}px ${fontFamily}`;
+                        ctx.fillStyle = partColor;
+                        ctx.globalAlpha = 0.85;
+                        ctx.fillText(line.part.toUpperCase(), xPos, curY + partLH / 2);
+                        ctx.restore();
+                        curY += partLH;
+                    }
+
+                    ctx.save();
+                    if (line.isBg) ctx.globalAlpha = 0.75;
+                    ctx.font = `${line.isBg ? 'italic' : style} ${weight} ${lineFs}px ${fontFamily}`;
+                    ctx.fillStyle = baseColorHex;
+                    const wrapped = getWrappedLines(ctx, applyCasing(line.text), maxW);
+                    const lh = lineFs * 1.3;
+                    wrapped.forEach((wLine, wi) => {
+                        drawLineWithEffects(ctx, wLine, xPos, curY + lh / 2 + wi * lh, textEffect, decoration);
                     });
-                    curY += block.blockH + gap;
+                    ctx.restore();
+                    curY += wrapped.length * lh;
+
+                    if (bgVocalMode === 'always-show' && line.bgLines && line.bgLines.length > 0) {
+                        const subFs = Math.max(10 * scale, Math.round(lineFs * 0.72));
+                        const subLH = subFs * 1.25;
+                        ctx.save();
+                        ctx.globalAlpha = 0.72;
+                        ctx.font = `italic ${weight} ${subFs}px ${fontFamily}`;
+                        ctx.fillStyle = baseColorHex;
+                        for (const bg of line.bgLines) {
+                            const bgWrapped = getWrappedLines(ctx, applyCasing(bg.text), maxW);
+                            bgWrapped.forEach((wLine, wi) => {
+                                drawLineWithEffects(ctx, wLine, xPos, curY + subLH / 2 + wi * subLH, textEffect, decoration);
+                            });
+                            curY += bgWrapped.length * subLH;
+                        }
+                        ctx.restore();
+                    }
+
+                    curY += gap;
                 }
             }
 
@@ -1400,166 +1534,196 @@ export const drawCanvasFrame = (
             // Draw info layer etc. after this block
         } else {
 
-        // Lyric Display Range Logic
-        let startI = isBigLayout ? -1 : -2;
-        let endI = isBigLayout ? 1 : 2;
-
-        const resolveLyricIdx = (offset: number) =>
-            isAutoVisibility
-                ? getContentIndexAtOffset(lyrics, virtualActiveIdx, offset)
-                : virtualActiveIdx + offset;
-
-        if (renderConfig?.lyricDisplayMode === 'active-only') {
-            startI = 0; endI = 0;
-        } else if (renderConfig?.lyricDisplayMode === 'next-only') {
-            startI = 0; endI = 1;
-        } else if (renderConfig?.lyricDisplayMode === 'previous-next') {
-            startI = -1; endI = 1;
-        } else if (renderConfig?.lyricDisplayMode === 'all') {
-            startI = -lyrics.length;
-            endI = lyrics.length;
+        // --- Dynamic Synced Lyric Selection (Supporting Multiple Overlapping Active Lines) ---
+        const activeSet = new Set(activeIndices);
+        const visibleIndices: number[] = [];
+        for (let li = 0; li < lyrics.length; li++) {
+            const l = lyrics[li];
+            if (isEmptyLyricLine(l)) continue;
+            if (l.isBg) {
+                if (bgVocalMode === 'always-hide') continue;
+                if (bgVocalMode === 'auto' && !getBgVocalState(l, time, 'auto').visible) continue;
+            }
+            visibleIndices.push(li);
         }
 
-        // --- DYNAMIC POSITIONING to prevent overlap ---
-        const yMap = new Map<number, number>();
-        const hMap = new Map<number, number>();
-        const shouldUseDynamicLayout = true; // Use simple stacking for guaranteed no-overlap
+        interface MeasuredBgSubBlock {
+            bgLine: LyricLine;
+            state: ReturnType<typeof getBgVocalState>;
+            bgFs: number;
+            bgLH: number;
+            bgGap: number;
+            bgH: number;
+            textToDraw: string;
+        }
 
-        if (shouldUseDynamicLayout) {
-            const baseGap = Math.max((isPortrait ? 30 : 40) * scale, lineSpacingUnscaled - baseFontSizeUnscaled);
-            const gap = baseGap * lyricSpacingScale;
+        interface MeasuredBgSlot {
+            slotGap: number;
+            slotH: number;
+            items: MeasuredBgSubBlock[];
+        }
 
-            // 1. Measure all lines in range
-            for (let i = startI; i <= endI; i++) {
-                let h = 0;
-                let isCurr = false;
+        interface MeasuredLyricEntry {
+            idx: number; // -1 for Intro
+            line: LyricLine;
+            isIntro: boolean;
+            isCurr: boolean;
+            mainFs: number;
+            mainLH: number;
+            weight: string;
+            style: string;
+            decoration: string;
+            casing: string;
+            mainTextToDraw: string;
+            mainH: number;
+            partText?: string;
+            partFs: number;
+            partLH: number;
+            partGap: number;
+            partTotalH: number;
+            bgSlots: MeasuredBgSlot[];
+            totalH: number;
+        }
 
-                if (showIntroTitle && i === 0) {
-                    const titleLH = baseFontSize * 1.2;
-                    const artistLH = introArtistFontSize * 1.2;
-                    const parts = introContent.split('\n');
-                    const hasArtist = parts.length > 1;
-                    h = titleLH + (hasArtist ? artistLH : 0);
-                    isCurr = true; // Intro is "current"
-                } else {
-                    const idx = resolveLyricIdx(i);
-                    if (idx >= 0 && idx < lyrics.length) {
-                        const line = lyrics[idx];
-                        if (isEmptyLyricLine(line)) continue;
-                        isCurr = (idx === activeIdx);
-
-                        const fs = isCurr ? baseFontSize : secondaryFontSize;
-                        let weight = isCurr ? (['large', 'large_upper', 'big_center', 'metal', 'tech'].includes(activePreset) ? '900' : 'bold') : '400';
-                        let style = (['classic', 'romantic'].includes(activePreset)) ? 'italic' : 'normal';
-
-                        if (activePreset === 'custom' || activePreset === 'default') {
-                            const targetMode = renderConfig?.lyricStyleTarget || 'active-only';
-                            const shouldApply = targetMode === 'all' || isCurr;
-                            if (shouldApply) {
-                                if (renderConfig?.fontWeight) weight = renderConfig.fontWeight;
-                                if (renderConfig?.fontStyle) style = renderConfig.fontStyle;
-                            } else {
-                                weight = '400';
-                                style = 'normal';
-                            }
-                        }
-
-                        ctx.font = `${style} ${weight} ${fs}px ${fontFamily}`;
-
-                        let text = line.text;
-                        let casing = renderConfig?.textCase || 'none';
-                        if (casing === 'none' && isCurr && ['large_upper', 'big_center', 'metal', 'tech', 'testing_up', 'one_line_up'].includes(activePreset)) {
-                            casing = 'upper';
-                        }
-
-                        if (casing === 'upper') text = text.toUpperCase();
-                        else if (casing === 'lower') text = text.toLowerCase();
-                        else if (casing === 'title') text = text.replace(/\w\S*/g, (txt) => txt.charAt(0).toUpperCase() + txt.substr(1).toLowerCase());
-                        else if (casing === 'sentence') text = text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
-                        else if (casing === 'invert') text = text.replace(/\w\S*/g, (txt) => txt.charAt(0).toLowerCase() + txt.slice(1).toUpperCase());
-
-                        const lines = getWrappedLines(ctx, text, width * 0.9);
-                        const lineLH = renderConfig?.lyricLineHeight || 1.2;
-                        h = lines.length * (fs * lineLH);
-                    }
+        // Step `steps` non-bg main positions in `visibleIndices` when bgVocalMode === 'auto',
+        // so transient standalone x-bg lines never push neighbouring main lines off-screen/on-screen.
+        const stepVisibleMainPos = (fromPos: number, delta: number): number => {
+            if (visibleIndices.length === 0 || delta === 0) return fromPos;
+            const dir = delta > 0 ? 1 : -1;
+            let remaining = Math.abs(delta);
+            let cur = fromPos;
+            while (remaining > 0) {
+                const next = cur + dir;
+                if (next < 0) return 0;
+                if (next >= visibleIndices.length) return visibleIndices.length - 1;
+                cur = next;
+                const cand = lyrics[visibleIndices[cur]];
+                if (!(cand?.isBg && bgVocalMode === 'auto')) {
+                    remaining--;
                 }
-                hMap.set(i, h);
+            }
+            return cur;
+        };
+
+        const selectedRawEntries: { idx: number; line: LyricLine; isIntro: boolean; isCurr: boolean }[] = [];
+        let anchorSelectedPos = 0;
+
+        if (showIntroTitle) {
+            selectedRawEntries.push({
+                idx: -1,
+                line: { time: 0, text: introContent },
+                isIntro: true,
+                isCurr: true,
+            });
+            anchorSelectedPos = 0;
+        } else if (visibleIndices.length > 0) {
+            const activeVisPositions: number[] = [];
+            for (let p = 0; p < visibleIndices.length; p++) {
+                if (activeSet.has(visibleIndices[p])) {
+                    activeVisPositions.push(p);
+                }
             }
 
-            // 2. Calculate Y Positions
-            yMap.set(0, centerY);
+            const dispMode = renderConfig?.lyricDisplayMode;
+            const hideInactiveForPreset =
+                (activePreset === 'slideshow' && dispMode !== 'all') ||
+                (activePreset === 'subtitle' && dispMode !== 'all');
+            const radius = isBigLayout ? 1 : 2;
+            let pickedVisPositions: number[] = [];
 
-            // Downwards
-            let bottomEdge = centerY + ((hMap.get(0) ?? 0) / 2);
-            for (let i = 1; i <= endI; i++) {
-                const curH = hMap.get(i) ?? 0;
-                if (curH <= 0) continue;
-                const curY = bottomEdge + gap + (curH / 2);
-                yMap.set(i, curY);
-                bottomEdge = curY + (curH / 2);
-            }
+            if (activeVisPositions.length > 0) {
+                const firstPos = activeVisPositions[0];
+                const lastPos = activeVisPositions[activeVisPositions.length - 1];
 
-            // Upwards
-            let topEdge = centerY - ((hMap.get(0) ?? 0) / 2);
-            for (let i = -1; i >= startI; i--) {
-                const curH = hMap.get(i) ?? 0;
-                if (curH <= 0) continue;
-                const curY = topEdge - gap - (curH / 2);
-                yMap.set(i, curY);
-                topEdge = curY - (curH / 2);
-            }
-        }
-
-        for (let i = startI; i <= endI; i++) {
-            let line: LyricLine | null = null;
-            let isCurrent = false;
-
-            if (showIntroTitle) {
-                if (i === 0) {
-                    line = { time: 0, text: introContent };
-                    isCurrent = true;
+                if (dispMode === 'active-only' || hideInactiveForPreset) {
+                    pickedVisPositions = activeVisPositions;
+                } else if (dispMode === 'next-only') {
+                    const endP = stepVisibleMainPos(lastPos, 1);
+                    for (let p = firstPos; p <= endP; p++) pickedVisPositions.push(p);
+                } else if (dispMode === 'previous-next') {
+                    const startP = stepVisibleMainPos(firstPos, -1);
+                    const endP = stepVisibleMainPos(lastPos, 1);
+                    for (let p = startP; p <= endP; p++) pickedVisPositions.push(p);
+                } else if (dispMode === 'all') {
+                    for (let p = 0; p < visibleIndices.length; p++) pickedVisPositions.push(p);
+                } else {
+                    const startP = stepVisibleMainPos(firstPos, -radius);
+                    const endP = stepVisibleMainPos(lastPos, radius);
+                    for (let p = startP; p <= endP; p++) pickedVisPositions.push(p);
                 }
             } else {
-                const idx = resolveLyricIdx(i);
-                if (idx >= 0 && idx < lyrics.length) {
-                    const candidate = lyrics[idx];
-                    if (!isEmptyLyricLine(candidate)) {
-                        line = candidate;
-                        isCurrent = (idx === activeIdx);
+                // No currently active content line (e.g. before first lyric, or on an empty LRC marker line)
+                let anchorPos = visibleIndices.findIndex(vi => vi >= virtualActiveIdx);
+                if (anchorPos === -1) anchorPos = visibleIndices.length - 1;
+                const isExactContentAnchor = visibleIndices[anchorPos] === virtualActiveIdx;
+
+                if (dispMode === 'active-only' || hideInactiveForPreset) {
+                    pickedVisPositions = [];
+                } else if (dispMode === 'next-only') {
+                    if (anchorPos >= 0 && anchorPos < visibleIndices.length) {
+                        pickedVisPositions.push(anchorPos);
+                        if (isExactContentAnchor && activeIdx === -1 && anchorPos + 1 < visibleIndices.length && time > lyrics[visibleIndices[anchorPos]].time) {
+                            pickedVisPositions = [stepVisibleMainPos(anchorPos, 1)];
+                        } else if (isExactContentAnchor && activeIdx === virtualActiveIdx && anchorPos + 1 < visibleIndices.length) {
+                            const endP = stepVisibleMainPos(anchorPos, 1);
+                            pickedVisPositions = [];
+                            for (let p = anchorPos; p <= endP; p++) pickedVisPositions.push(p);
+                        }
                     }
+                } else if (dispMode === 'previous-next') {
+                    if (isExactContentAnchor) {
+                        const startP = stepVisibleMainPos(anchorPos, -1);
+                        const endP = stepVisibleMainPos(anchorPos, 1);
+                        for (let p = startP; p <= endP; p++) pickedVisPositions.push(p);
+                    } else {
+                        const prevP = stepVisibleMainPos(anchorPos, -1);
+                        if (prevP < anchorPos) {
+                            for (let p = prevP; p <= anchorPos; p++) pickedVisPositions.push(p);
+                        } else if (anchorPos < visibleIndices.length) {
+                            pickedVisPositions.push(anchorPos);
+                        }
+                    }
+                } else if (dispMode === 'all') {
+                    for (let p = 0; p < visibleIndices.length; p++) pickedVisPositions.push(p);
+                } else {
+                    const startP = stepVisibleMainPos(anchorPos, -radius);
+                    const endP = stepVisibleMainPos(anchorPos, isExactContentAnchor ? radius : Math.max(0, radius - 1));
+                    for (let p = startP; p <= endP; p++) pickedVisPositions.push(p);
                 }
             }
 
-            if (line) {
-                // Preset specific overrides if lyricDisplayMode is 'all'
-                if (renderConfig?.lyricDisplayMode === 'all') {
-                    // We allow all lines to be shown if 'all' is selected, 
-                    // but we can still keep some logical restrictions if needed.
-                    // Removed restrictions for one_line, slideshow, subtitle as per user request to show "all" lyrics.
-                }
+            for (let k = 0; k < pickedVisPositions.length; k++) {
+                const li = visibleIndices[pickedVisPositions[k]];
+                selectedRawEntries.push({
+                    idx: li,
+                    line: lyrics[li],
+                    isIntro: false,
+                    isCurr: activeSet.has(li),
+                });
+            }
 
-                ctx.textAlign = renderConfig?.textAlign || (['large', 'large_upper'].includes(activePreset) ? 'left' : 'center');
-                ctx.textBaseline = 'middle';
+            // Identify fallback anchor entry when no entry is active
+            const anchorIdx = selectedRawEntries.findIndex(e => e.idx >= virtualActiveIdx);
+            anchorSelectedPos = anchorIdx !== -1 ? anchorIdx : Math.max(0, selectedRawEntries.length - 1);
+        }
 
-                // Color Logic
-                const baseColorHex = renderConfig?.fontColor || '#ffffff';
-                let fillStyle = baseColorHex;
-                if (!isCurrent) {
-                    if (renderConfig?.highlightEffect === 'karaoke-smooth-white') {
-                        fillStyle = '#ffffff';
-                    } else {
-                        const rgb = hexToRgb(baseColorHex);
-                        fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.5)`;
-                    }
-                }
+        if (selectedRawEntries.length > 0) {
+            const baseGap = Math.max((isPortrait ? 30 : 40) * scale, lineSpacingUnscaled - baseFontSizeUnscaled);
+            const gap = baseGap * lyricSpacingScale;
+            const lineLHMult = renderConfig?.lyricLineHeight || 1.2;
+            const maxLineWidth = width * 0.9;
 
-                let weight = isCurrent ? (['large', 'large_upper', 'big_center', 'metal', 'tech'].includes(activePreset) ? '900' : 'bold') : '400';
+            // 1. Measure all selected entries (including Song Part header & attached x-bg sub-lines)
+            const entries: MeasuredLyricEntry[] = selectedRawEntries.map((raw) => {
+                const { idx, line, isIntro, isCurr } = raw;
+
+                let weight = isCurr ? (['large', 'large_upper', 'big_center', 'metal', 'tech'].includes(activePreset) ? '900' : 'bold') : '400';
                 let style = (['classic', 'romantic'].includes(activePreset)) ? 'italic' : 'normal';
                 let decoration = 'none';
 
                 if (activePreset === 'custom' || activePreset === 'default') {
                     const targetMode = renderConfig?.lyricStyleTarget || 'active-only';
-                    const shouldApply = targetMode === 'all' || isCurrent;
+                    const shouldApply = targetMode === 'all' || isCurr;
                     if (shouldApply) {
                         if (renderConfig?.fontWeight) weight = renderConfig.fontWeight;
                         if (renderConfig?.fontStyle) style = renderConfig.fontStyle;
@@ -1571,19 +1735,264 @@ export const drawCanvasFrame = (
                     }
                 }
 
-                ctx.font = `${style} ${weight} ${(isCurrent ? baseFontSize : secondaryFontSize)}px ${fontFamily}`;
-                ctx.fillStyle = fillStyle;
+                if (line.isBg && style === 'normal') {
+                    style = 'italic';
+                }
 
-                // Transition
+                let casing = renderConfig?.textCase || 'none';
+                if (casing === 'none' && isCurr && ['large_upper', 'big_center', 'metal', 'tech', 'testing_up', 'one_line_up'].includes(activePreset)) {
+                    casing = 'upper';
+                }
+
+                const rawFs = isCurr ? baseFontSize : secondaryFontSize;
+                const mainFs = line.isBg ? rawFs * 0.72 : rawFs;
+                const mainLH = mainFs * lineLHMult;
+
+                if (isIntro) {
+                    const isAutoIntro = renderConfig?.introMode !== 'manual';
+                    const mainTextToDraw = applyLineCasingWithMode(line.text, casing);
+                    let mainH = 0;
+                    if (isAutoIntro) {
+                        const titleLH = baseFontSize * 1.2;
+                        const artistLH = introArtistFontSize * 1.2;
+                        const parts = mainTextToDraw.split('\n');
+                        const artistStr = parts.slice(1).join('\n');
+                        const introGap = artistStr ? 20 * scale : 0;
+                        mainH = titleLH + (artistStr ? artistLH + introGap : 0);
+                    } else {
+                        ctx.font = `${style} ${weight} ${mainFs}px ${fontFamily}`;
+                        const wrapped = getWrappedLines(ctx, mainTextToDraw, maxLineWidth);
+                        mainH = wrapped.length * mainLH;
+                    }
+                    return {
+                        idx,
+                        line,
+                        isIntro,
+                        isCurr,
+                        mainFs,
+                        mainLH,
+                        weight,
+                        style,
+                        decoration,
+                        casing,
+                        mainTextToDraw,
+                        mainH,
+                        partFs: 0,
+                        partLH: 0,
+                        partGap: 0,
+                        partTotalH: 0,
+                        bgSlots: [],
+                        totalH: mainH,
+                    };
+                }
+
+                // Optional Song Part label above main line
+                let partText: string | undefined = undefined;
+                let partFs = 0;
+                let partLH = 0;
+                let partGap = 0;
+                let partTotalH = 0;
+                if (showSongPart && line.part && !line.isBg) {
+                    partText = line.part.toUpperCase();
+                    partFs = Math.max(12 * scale, Math.round(mainFs * 0.36));
+                    partLH = partFs * 1.2;
+                    partGap = partFs * 0.38;
+                    partTotalH = partLH + partGap;
+                }
+
+                ctx.font = `${style} ${weight} ${mainFs}px ${fontFamily}`;
+                const mainTextToDraw = applyLineCasingWithMode(line.text, casing);
+                const mainWrapped = getWrappedLines(ctx, mainTextToDraw, maxLineWidth);
+                const mainH = Math.max(mainLH, mainWrapped.length * mainLH);
+
+                // Optional attached background vocal sub-lines (x-bg):
+                // While `isCurr` is true in 'auto' mode, reserve stable non-overlapping slots so `entry.totalH`
+                // and `mainCenterY` stay completely steady while x-bg fades in and fades out.
+                const bgSlots: MeasuredBgSlot[] = [];
+                let bgTotalH = 0;
+                if (bgVocalMode !== 'always-hide' && line.bgLines && line.bgLines.length > 0) {
+                    const bgFs = Math.max(12 * scale, Math.round(mainFs * 0.6));
+                    const bgLH = bgFs * lineLHMult;
+                    const bgGap = bgFs * 0.28;
+                    ctx.font = `italic ${weight} ${bgFs}px ${fontFamily}`;
+
+                    const measureSingleBg = (bg: LyricLine): MeasuredBgSubBlock => {
+                        const bgState = getBgVocalState(bg, time, bgVocalMode);
+                        const bgTextToDraw = applyLineCasingWithMode(bg.text, casing);
+                        const bgWrapped = getWrappedLines(ctx, bgTextToDraw, maxLineWidth);
+                        const bgH = Math.max(bgLH, bgWrapped.length * bgLH);
+                        return {
+                            bgLine: bg,
+                            state: bgState,
+                            bgFs,
+                            bgLH,
+                            bgGap,
+                            bgH,
+                            textToDraw: bgTextToDraw,
+                        };
+                    };
+
+                    if (bgVocalMode === 'always-show') {
+                        for (const bg of line.bgLines) {
+                            const measured = measureSingleBg(bg);
+                            bgSlots.push({
+                                slotGap: bgGap,
+                                slotH: measured.bgH,
+                                items: [measured],
+                            });
+                            bgTotalH += bgGap + measured.bgH;
+                        }
+                    } else if (isCurr) {
+                        const rawSlots = packBgSubLineSlots(line.bgLines);
+                        for (const slot of rawSlots) {
+                            const measuredSlot = slot.map(measureSingleBg);
+                            const slotH = Math.max(...measuredSlot.map(m => m.bgH));
+                            bgSlots.push({
+                                slotGap: bgGap,
+                                slotH,
+                                items: measuredSlot.filter(m => m.state.visible),
+                            });
+                            bgTotalH += bgGap + slotH;
+                        }
+                    } else {
+                        for (const bg of line.bgLines) {
+                            const measured = measureSingleBg(bg);
+                            if (!measured.state.visible) continue;
+                            bgSlots.push({
+                                slotGap: bgGap,
+                                slotH: measured.bgH,
+                                items: [measured],
+                            });
+                            bgTotalH += bgGap + measured.bgH;
+                        }
+                    }
+                }
+
+                const totalH = partTotalH + mainH + bgTotalH;
+                return {
+                    idx,
+                    line,
+                    isIntro,
+                    isCurr,
+                    mainFs,
+                    mainLH,
+                    weight,
+                    style,
+                    decoration,
+                    casing,
+                    mainTextToDraw,
+                    mainH,
+                    partText,
+                    partFs,
+                    partLH,
+                    partGap,
+                    partTotalH,
+                    bgSlots,
+                    totalH,
+                };
+            });
+
+            // 2. Calculate non-overlapping vertical center Y for every entry
+            let focusStart = entries.findIndex(e => e.isCurr);
+            let focusEnd = -1;
+            for (let k = entries.length - 1; k >= 0; k--) {
+                if (entries[k].isCurr) {
+                    focusEnd = k;
+                    break;
+                }
+            }
+            if (focusStart === -1 || focusEnd === -1) {
+                focusStart = Math.min(anchorSelectedPos, entries.length - 1);
+                focusEnd = focusStart;
+            }
+
+            let focusGroupH = 0;
+            for (let k = focusStart; k <= focusEnd; k++) {
+                focusGroupH += entries[k].totalH;
+                if (k > focusStart) focusGroupH += gap;
+            }
+
+            let focusCenterY = centerY;
+            const isBottomAligned = renderConfig?.contentPosition === 'bottom' ||
+                (!renderConfig?.contentPosition && activePreset === 'subtitle' && renderConfig?.lyricDisplayMode !== 'all');
+            const isTopAligned = renderConfig?.contentPosition === 'top';
+
+            if (isBottomAligned) {
+                const maxBottom = height - 36 * scale;
+                if (focusCenterY + focusGroupH / 2 > maxBottom) {
+                    focusCenterY = maxBottom - focusGroupH / 2;
+                }
+            } else if (isTopAligned) {
+                const minTop = 36 * scale;
+                if (focusCenterY - focusGroupH / 2 < minTop) {
+                    focusCenterY = minTop + focusGroupH / 2;
+                }
+            }
+
+            const yCenters = new Array<number>(entries.length).fill(centerY);
+            let curTop = focusCenterY - focusGroupH / 2;
+            for (let k = focusStart; k <= focusEnd; k++) {
+                yCenters[k] = curTop + entries[k].totalH / 2;
+                curTop += entries[k].totalH + gap;
+            }
+
+            // Stack entries below the focus group downwards
+            let bottomEdge = focusCenterY + focusGroupH / 2;
+            for (let k = focusEnd + 1; k < entries.length; k++) {
+                const curH = entries[k].totalH;
+                const cy = bottomEdge + gap + curH / 2;
+                yCenters[k] = cy;
+                bottomEdge = cy + curH / 2;
+            }
+
+            // Stack entries above the focus group upwards
+            let topEdge = focusCenterY - focusGroupH / 2;
+            for (let k = focusStart - 1; k >= 0; k--) {
+                const curH = entries[k].totalH;
+                const cy = topEdge - gap - curH / 2;
+                yCenters[k] = cy;
+                topEdge = cy - curH / 2;
+            }
+
+            // 3. Render each entry (Song Part + Main Line + Attached x-bg Sub-Lines)
+            for (let k = 0; k < entries.length; k++) {
+                const entry = entries[k];
+                const { line, isIntro, isCurr, mainFs, mainLH, weight, style, decoration } = entry;
+
+                ctx.textAlign = renderConfig?.textAlign || (['large', 'large_upper'].includes(activePreset) ? 'left' : 'center');
+                ctx.textBaseline = 'middle';
+
+                const baseColorHex = renderConfig?.fontColor || '#ffffff';
+                let fillStyle = baseColorHex;
+                if (!isCurr) {
+                    if (renderConfig?.highlightEffect === 'karaoke-smooth-white') {
+                        fillStyle = '#ffffff';
+                    } else {
+                        const rgb = hexToRgb(baseColorHex);
+                        fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.5)`;
+                    }
+                }
+
+                // Transition per active line (so overlapping lines enter/exit on their own timing)
                 const transEffect = renderConfig?.transitionEffect || 'none';
                 let alpha = 1, offsetY = 0, offsetX = 0, scaleValX = 1, scaleValY = 1, blurVal = 0, rotateVal = 0;
 
-                if (isCurrent && transEffect !== 'none') {
-                    const elapsed = time - line.time, remaining = (line.endTime ? line.endTime - time : 0.5), transDur = 0.5;
-                    const p = elapsed < transDur ? elapsed / transDur : (line.endTime && remaining < transDur ? remaining / transDur : 1);
-                    // Entrance Logic primarily, simple exit for now
+                if (isCurr && transEffect !== 'none') {
+                    const compositeBounds = !isIntro && entry.idx >= 0
+                        ? getCompositeLineBounds(lyrics, entry.idx, bgVocalMode)
+                        : { start: line.time, end: line.endTime, hasExplicitEnd: Boolean(line.endTime) };
+                    const elapsed = time - compositeBounds.start;
+                    const remaining = compositeBounds.hasExplicitEnd && compositeBounds.end !== undefined
+                        ? compositeBounds.end - time
+                        : 0.5;
+                    const transDur = 0.5;
+                    const p = elapsed < transDur
+                        ? Math.max(0, elapsed / transDur)
+                        : (compositeBounds.hasExplicitEnd && compositeBounds.end !== undefined && remaining < transDur
+                            ? Math.max(0, remaining / transDur)
+                            : 1);
                     if (p < 1) {
-                        alpha = Math.min(1, p * 2); // Fase in faster
+                        alpha = Math.min(1, p * 2);
                         const easeOutBack = (t: number) => { const c1 = 1.70158; const c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
                         const easeOutElastic = (x: number): number => { const c4 = (2 * Math.PI) / 3; return x === 0 ? 0 : x === 1 ? 1 : Math.pow(2, -10 * x) * Math.sin((x * 10 - 0.75) * c4) + 1; };
 
@@ -1596,48 +2005,36 @@ export const drawCanvasFrame = (
                         else if (transEffect === 'rotate-in') { rotateVal = (1 - p) * -Math.PI / 2; alpha = p; }
                         else if (transEffect === 'spiral') { scaleValX = p; scaleValY = p; rotateVal = (1 - p) * Math.PI * 2; alpha = p; }
                         else if (transEffect === 'shatter') { const s = 3 - (2 * p); scaleValX = s; scaleValY = s; blurVal = (1 - p) * 20; alpha = p; }
-                        else if (transEffect === 'lightspeed') { offsetX = (1 - p) * 300; /* skew not implemented */ alpha = p; }
+                        else if (transEffect === 'lightspeed') { offsetX = (1 - p) * 300; alpha = p; }
                         else if (transEffect === 'roll') { offsetX = (1 - p) * -300; rotateVal = (1 - p) * -Math.PI; alpha = p; }
                         else if (transEffect === 'elastic') { const s = easeOutElastic(p); scaleValX = s; scaleValY = s; alpha = p; }
                     }
+                }
+
+                // Apply standalone x-bg fade alpha when applicable
+                if (!isIntro && line.isBg && bgVocalMode === 'auto') {
+                    alpha *= getBgVocalState(line, time, 'auto').alpha;
+                } else if (!isIntro && line.isBg && bgVocalMode === 'always-show' && !isCurr) {
+                    alpha *= 0.85;
                 }
 
                 ctx.save();
                 ctx.globalAlpha = alpha;
                 if (blurVal > 0) ctx.filter = `blur(${blurVal}px)`;
 
-                const textAnim = isCurrent ? (renderConfig?.textAnimation || 'none') : 'none';
-                let textToDraw = line.text;
+                // Keep main lyric highlight steady throughout the active line window (never toggle off/on when x-bg shows/hides)
+                const isMainHighlighted = isCurr && (isIntro || time >= line.time);
 
-                // Determine casing
-                let casing = renderConfig?.textCase || 'none';
+                const textAnim = isMainHighlighted ? (renderConfig?.textAnimation || 'none') : 'none';
+                let textToDraw = entry.mainTextToDraw;
 
-                // Fallback to preset defaults if 'none'
-                if (casing === 'none' && isCurrent && ['large_upper', 'big_center', 'metal', 'tech', 'testing_up', 'one_line_up'].includes(activePreset)) {
-                    casing = 'upper';
-                }
-
-                // Apply casing
-                if (casing === 'upper') textToDraw = textToDraw.toUpperCase();
-                else if (casing === 'lower') textToDraw = textToDraw.toLowerCase();
-                else if (casing === 'title') {
-                    textToDraw = textToDraw.replace(/\w\S*/g, (txt) => txt.charAt(0).toUpperCase() + txt.substr(1).toLowerCase());
-                }
-                else if (casing === 'sentence') {
-                    textToDraw = textToDraw.charAt(0).toUpperCase() + textToDraw.slice(1).toLowerCase();
-                }
-                else if (casing === 'invert') {
-                    textToDraw = textToDraw.replace(/\w\S*/g, (txt) => txt.charAt(0).toLowerCase() + txt.slice(1).toUpperCase());
-                }
-
-                // Text Animation Logic
                 let animOffsetX = 0;
                 let animOffsetY = 0;
                 let animScaleX = 1;
                 let animScaleY = 1;
                 let animRotation = 0;
 
-                if (isCurrent && textAnim !== 'none') {
+                if (isMainHighlighted && textAnim !== 'none') {
                     if (textAnim === 'bounce') {
                         animOffsetY = Math.sin(time * 6) * 15 * scale;
                     } else if (textAnim === 'pulse') {
@@ -1667,7 +2064,8 @@ export const drawCanvasFrame = (
                     } else if (textAnim === 'sway') {
                         animRotation = Math.sin(time * 2) * 0.08;
                     } else if (textAnim === 'flicker') {
-                        ctx.globalAlpha = alpha * (0.8 + Math.random() * 0.2);
+                        alpha *= (0.8 + Math.random() * 0.2);
+                        ctx.globalAlpha = alpha;
                     } else if (textAnim === 'jello') {
                         animScaleX = 1 + Math.sin(time * 6) * 0.1;
                         animScaleY = 1 - Math.sin(time * 6) * 0.1;
@@ -1682,30 +2080,15 @@ export const drawCanvasFrame = (
                         else if (t < 0.2) { animScaleX = 1.1; animScaleY = 1.1; animRotation = 0.05; }
                         else { animScaleX = 1; animScaleY = 1; animRotation = 0; }
                     } else if (textAnim === 'swing') {
-                        animRotation = Math.sin(time * 3) * 0.1; // Simple rotation as anchor pivot is difficult per-word vs per-line without more logic
+                        animRotation = Math.sin(time * 3) * 0.1;
                     }
                 }
 
-                // Y Position Logic
-                let yPos = 0;
-
-                if (yMap.has(i)) {
-                    yPos = yMap.get(i)! + (i === 0 ? offsetY : 0);
-                } else {
-                    // Fallback (Legacy)
-                    yPos = (activePreset === 'subtitle' && i === 0 && renderConfig?.lyricDisplayMode !== 'all')
-                        ? (height - 140 * scale)
-                        : (centerY + (i * lineSpacing) + (i === 0 ? offsetY : 0));
-
-                    if (activePreset !== 'custom') {
-                        if (i < 0) yPos -= activeLineShift; else if (i > 0) yPos += activeLineShift;
-                    }
-                }
-
-                yPos += animOffsetY;
+                const entryCenterY = yCenters[k] + (isCurr ? offsetY : 0) + animOffsetY;
 
                 let xPos = width / 2;
-                if (ctx.textAlign === 'left') xPos = 60 * scale; else if (ctx.textAlign === 'right') xPos = width - 60 * scale;
+                if (ctx.textAlign === 'left') xPos = 60 * scale;
+                else if (ctx.textAlign === 'right') xPos = width - 60 * scale;
                 xPos += offsetX + animOffsetX;
 
                 const finalScaleX = scaleValX * animScaleX;
@@ -1713,16 +2096,35 @@ export const drawCanvasFrame = (
                 const finalRotation = rotateVal + animRotation;
 
                 if (finalScaleX !== 1 || finalScaleY !== 1 || finalRotation !== 0) {
-                    ctx.translate(xPos, yPos);
+                    ctx.translate(xPos, entryCenterY);
                     ctx.rotate(finalRotation);
                     ctx.scale(finalScaleX, finalScaleY);
-                    ctx.translate(-xPos, -yPos);
+                    ctx.translate(-xPos, -entryCenterY);
                 }
 
-                const textEffect = isCurrent ? (renderConfig?.textEffect || 'preset') : 'none';
+                const textEffect = isCurr ? (renderConfig?.textEffect || 'preset') : 'none';
+                let curBlockY = entryCenterY - entry.totalH / 2;
 
-                const isAutoIntro = showIntroTitle && i === 0 && renderConfig?.introMode !== 'manual';
+                // 3a. Draw Song Part Tag Header
+                if (entry.partText) {
+                    const partY = curBlockY + entry.partLH / 2;
+                    ctx.save();
+                    ctx.font = `bold ${entry.partFs}px ${fontFamily}`;
+                    ctx.fillStyle = renderConfig?.highlightColor || '#fb923c';
+                    ctx.globalAlpha = alpha * (isCurr ? 0.9 : 0.65);
+                    ctx.shadowColor = 'rgba(0,0,0,0.6)';
+                    ctx.shadowBlur = 4 * scale;
+                    ctx.fillText(entry.partText, xPos, partY);
+                    ctx.restore();
+                    curBlockY += entry.partTotalH;
+                }
 
+                // 3b. Draw Main Lyric (or Intro Block)
+                const mainCenterY = curBlockY + entry.mainH / 2;
+                ctx.font = `${style} ${weight} ${mainFs}px ${fontFamily}`;
+                ctx.fillStyle = fillStyle;
+
+                const isAutoIntro = isIntro && renderConfig?.introMode !== 'manual';
                 if (isAutoIntro) {
                     const parts = textToDraw.split('\n');
                     const titleStr = parts[0];
@@ -1730,38 +2132,79 @@ export const drawCanvasFrame = (
 
                     const titleLH = baseFontSize * 1.2;
                     const artistLH = introArtistFontSize * 1.2;
+                    const introGap = 20 * scale;
 
-                    // Center the block around yPos
-                    // If artist exists, shift title up and artist down
-                    const gap = 20 * scale;
-                    let titleY = yPos;
+                    let titleY = mainCenterY;
                     if (artistStr) {
-                        titleY = yPos - (artistLH / 2) - (gap / 2);
+                        titleY = mainCenterY - (artistLH / 2) - (introGap / 2);
                     }
-                    const artistY = yPos + (titleLH / 2) + (gap / 2);
+                    const artistY = mainCenterY + (titleLH / 2) + (introGap / 2);
 
-                    // Draw Title (Keep current weight)
                     ctx.font = `${style} ${weight} ${baseFontSize}px ${fontFamily}`;
-                    drawWrappedText(ctx, titleStr, xPos, titleY, width * 0.9, titleLH, textEffect, decoration);
+                    drawWrappedText(ctx, titleStr, xPos, titleY, maxLineWidth, titleLH, textEffect, decoration);
 
-                    // Draw Artist (Smaller/Normal weight)
                     if (artistStr) {
-                        // Use '400' weight for artist to match "next line" look, unless explicitly custom
                         const artistWeight = (activePreset === 'custom' && renderConfig?.fontWeight) ? renderConfig.fontWeight : '400';
                         ctx.font = `${style} ${artistWeight} ${introArtistFontSize}px ${fontFamily}`;
-                        drawWrappedText(ctx, artistStr, xPos, artistY, width * 0.9, artistLH, textEffect, decoration);
+                        drawWrappedText(ctx, artistStr, xPos, artistY, maxLineWidth, artistLH, textEffect, decoration);
                     }
-
                 } else {
-                    const fs = isCurrent ? baseFontSize : secondaryFontSize;
-                    const isKaraokeMode = renderConfig && renderConfig.highlightEffect && renderConfig.highlightEffect !== 'none';
-
-                    if (isCurrent && line) {
-                        drawKaraokeText(ctx, line, xPos, yPos, width * 0.9, fs * (renderConfig?.lyricLineHeight || 1.2), time, renderConfig!, fontFamily, fs, weight, style, scale);
+                    const hasWordTimings = Boolean(line.words && line.words.length > 0);
+                    if (isCurr && (hasWordTimings || isMainHighlighted)) {
+                        drawKaraokeText(ctx, line, xPos, mainCenterY, maxLineWidth, mainLH, time, effectiveRenderConfig, fontFamily, mainFs, weight, style, scale);
                     } else {
-                        drawWrappedText(ctx, textToDraw, xPos, yPos, width * 0.9, fs * (renderConfig?.lyricLineHeight || 1.2), textEffect, decoration);
+                        drawWrappedText(ctx, textToDraw, xPos, mainCenterY, maxLineWidth, mainLH, textEffect, decoration);
                     }
                 }
+
+                curBlockY += entry.mainH;
+
+                // 3c. Draw Attached Background Vocal Sub-Lines (x-bg)
+                if (entry.bgSlots.length > 0) {
+                    for (const slot of entry.bgSlots) {
+                        curBlockY += slot.slotGap;
+                        const bgCenterY = curBlockY + slot.slotH / 2;
+
+                        for (const bgBlock of slot.items) {
+                            const bgWeight = (activePreset === 'custom' && renderConfig?.fontWeight) ? renderConfig.fontWeight : (bgBlock.state.isActive ? '600' : '400');
+
+                            ctx.save();
+                            ctx.globalAlpha = alpha * bgBlock.state.alpha;
+                            ctx.font = `italic ${bgWeight} ${bgBlock.bgFs}px ${fontFamily}`;
+
+                            if (bgBlock.state.isActive) {
+                                ctx.fillStyle = baseColorHex;
+                                drawKaraokeText(
+                                    ctx,
+                                    bgBlock.bgLine,
+                                    xPos,
+                                    bgCenterY,
+                                    maxLineWidth,
+                                    bgBlock.bgLH,
+                                    time,
+                                    effectiveRenderConfig,
+                                    fontFamily,
+                                    bgBlock.bgFs,
+                                    bgWeight,
+                                    'italic',
+                                    scale
+                                );
+                            } else {
+                                if (renderConfig?.highlightEffect === 'karaoke-smooth-white') {
+                                    ctx.fillStyle = '#ffffff';
+                                } else {
+                                    const rgb = hexToRgb(baseColorHex);
+                                    ctx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.72)`;
+                                }
+                                drawWrappedText(ctx, bgBlock.textToDraw, xPos, bgCenterY, maxLineWidth, bgBlock.bgLH, 'none', decoration);
+                            }
+                            ctx.restore();
+                        }
+
+                        curBlockY += slot.slotH;
+                    }
+                }
+
                 ctx.restore();
             }
         }
@@ -2325,6 +2768,7 @@ export const drawCanvasFrame = (
             }
         }
     }
+    } // end non-special preset rendering
 
     // 6. Channel Info / Watermark (Global Overlay)
     if (renderConfig?.showChannelInfo && !['subtitle', 'just_video', 'none'].includes(activePreset)) {

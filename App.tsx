@@ -29,16 +29,283 @@ import {
     getFloatingNotesMediaSizeScale,
     getFloatingNotesOutlineSize,
 } from './utils/floatingNotesLayout';
-import { resolveAutoLyricVisibility, getContentIndexAtOffset, isEmptyLyricLine } from './utils/lyricVisibility';
+import {
+  resolveAutoLyricVisibility,
+  getContentIndexAtOffset,
+  isEmptyLyricLine,
+  findActiveLyricIndices,
+  findActiveLyricIndex,
+  isSingleActiveLineConfig,
+  getBgVocalState,
+  isStandaloneBgHidden,
+  packBgSubLineSlots,
+} from './utils/lyricVisibility';
 import { loadGoogleFonts } from './utils/fonts';
 import { PRESET_CYCLE_LIST, PRESET_DEFINITIONS, videoPresetGroups } from './utils/presets';
 import { useUI } from './contexts/UIContext';
 import { renderWithFFmpeg, renderPlaylistWithFFmpeg, isFFmpegAvailable, getFFmpegCodecs } from './utils/ffmpegRenderer';
 import { renderWithWebCodecs, renderPlaylistWithWebCodecs, isWebCodecsSupported } from './utils/webCodecsRenderer';
-import { extractEmbeddedLyrics } from './utils/embeddedLyrics';
+import { extractAudioMetadataAndCover, AUDIO_VIDEO_EXTENSIONS, AUDIO_VIDEO_ACCEPT } from './utils/embeddedCover';
 import { generateRandomRenderConfig } from './utils/randomConfig';
+import {
+  formatFlexibleTimecode,
+  formatRangeForFilename,
+  resolveRenderRange,
+} from './utils/timeRange';
+import {
+  computeWindowBarsFromAudioBuffer,
+  createDefaultSpecialPresetsConfig,
+  getSpecialPreset,
+  isSpecialPreset,
+  preloadSpecialPresetAssets,
+  shiftLyricsWithWords,
+  SPECIAL_PRESET_SHORT_OPTIONS,
+  SPECIAL_VIDEO_BUCKETS,
+} from './specialPresets';
+import { getOrAnalyzeTrackAudio, type AnalyzedTrackAudio } from './specialPresets/audioAnalysis';
+import SpecialPresetPreview from './specialPresets/SpecialPresetPreview';
 
+interface PlayerDropdownOption<T extends string = string> {
+  label: string;
+  value: T;
+  itemClassName?: string;
+}
 
+interface PlayerDropdownGroup<T extends string = string> {
+  label?: string;
+  labelClassName?: string;
+  options: PlayerDropdownOption<T>[];
+}
+
+function PlayerDropdown<T extends string>({
+  id,
+  ariaLabel,
+  title,
+  value,
+  onChange,
+  groups,
+  disabled = false,
+  isOpen,
+  onOpenChange,
+  buttonWidthClass = 'w-24',
+  menuWidthClass = 'w-52',
+  menuAlign = 'left',
+}: {
+  id: string;
+  ariaLabel: string;
+  title: string;
+  value: T;
+  onChange: (val: T) => void;
+  groups: PlayerDropdownGroup<T>[];
+  disabled?: boolean;
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  buttonWidthClass?: string;
+  menuWidthClass?: string;
+  menuAlign?: 'left' | 'right';
+}) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [hoveredValue, setHoveredValue] = useState<T | null>(null);
+
+  const flatOptions = useMemo(() => groups.flatMap(g => g.options), [groups]);
+
+  const currentLabel = useMemo(() => {
+    const found = flatOptions.find(o => o.value === value);
+    return found ? found.label : value;
+  }, [flatOptions, value]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setHoveredValue(null);
+      return;
+    }
+    const selectedEl = menuRef.current?.querySelector('[data-selected="true"]') as HTMLElement | null;
+    selectedEl?.scrollIntoView({ block: 'nearest' });
+
+    const handlePointerDownOutside = (e: PointerEvent) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+        onOpenChange(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDownOutside);
+    return () => document.removeEventListener('pointerdown', handlePointerDownOutside);
+  }, [isOpen, onOpenChange]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (disabled) return;
+    if (!isOpen) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenChange(true);
+      }
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onOpenChange(false);
+      return;
+    }
+
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (flatOptions.length === 0) return;
+      const activeVal = hoveredValue ?? value;
+      const idx = flatOptions.findIndex(o => o.value === activeVal);
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      const nextIdx = idx === -1 ? 0 : (idx + delta + flatOptions.length) % flatOptions.length;
+      const nextVal = flatOptions[nextIdx].value;
+      setHoveredValue(nextVal);
+      const nextEl = menuRef.current?.querySelector(`[data-option-value="${CSS.escape(nextVal)}"]`) as HTMLElement | null;
+      nextEl?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetVal = hoveredValue ?? value;
+      onChange(targetVal);
+      onOpenChange(false);
+    }
+  };
+
+  return (
+    <div ref={wrapperRef} className="relative" onKeyDown={handleKeyDown}>
+      <button
+        id={id}
+        type="button"
+        aria-label={ariaLabel}
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        title={title}
+        disabled={disabled}
+        onClick={() => !disabled && onOpenChange(!isOpen)}
+        className={`bg-zinc-800/50 hover:bg-zinc-700/50 border ${
+          isOpen ? 'border-purple-500 ring-1 ring-purple-500/30 text-white' : 'border-white/5 text-zinc-300'
+        } text-xs rounded-lg px-2.5 pr-6 h-9 ${buttonWidthClass} flex items-center justify-between focus:outline-none focus:border-purple-500 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed`}
+      >
+        <span className="truncate">{currentLabel}</span>
+        <ChevronDown
+          size={13}
+          className={`pointer-events-none absolute right-1.5 transition-transform duration-200 ${
+            isOpen ? 'rotate-180 text-purple-400' : 'text-zinc-500'
+          }`}
+        />
+      </button>
+
+      {isOpen && !disabled && (
+        <div
+          ref={menuRef}
+          role="listbox"
+          aria-label={ariaLabel}
+          onMouseLeave={() => setHoveredValue(null)}
+          className={`absolute bottom-full ${
+            menuAlign === 'right' ? 'right-0' : 'left-0'
+          } mb-2 ${menuWidthClass} max-h-[min(20rem,50vh)] overflow-y-auto custom-scrollbar bg-zinc-900/95 backdrop-blur-md border border-white/10 rounded-lg shadow-2xl shadow-black/70 z-50 divide-y divide-white/5`}
+        >
+          {groups.map((group, gIdx) => (
+            <div key={group.label ?? gIdx} className="px-1.5 py-1.5">
+              {group.label && (
+                <div className={`text-[10px] font-bold uppercase mb-1 px-2 ${group.labelClassName || 'text-zinc-500'}`}>
+                  {group.label}
+                </div>
+              )}
+              <div className="grid grid-cols-1 gap-0.5">
+                {group.options.map((opt) => {
+                  const isSelected = value === opt.value;
+                  const isHovered = hoveredValue === opt.value;
+                  const isHighlighted = isHovered || (hoveredValue === null && isSelected);
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      data-selected={isSelected ? 'true' : undefined}
+                      data-option-value={opt.value}
+                      onMouseEnter={() => setHoveredValue(opt.value)}
+                      onClick={() => {
+                        onChange(opt.value);
+                        onOpenChange(false);
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-md text-xs transition-colors truncate ${
+                        isHighlighted
+                          ? 'bg-purple-600/50 text-white'
+                          : isSelected
+                            ? 'bg-purple-500/15 text-purple-300'
+                            : (opt.itemClassName || 'text-zinc-300')
+                      } ${opt.value === 'custom' ? 'font-bold' : ''}`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const PLAYER_PRESET_DROPDOWN_GROUPS: PlayerDropdownGroup<VideoPreset>[] = [
+  {
+    options: [
+      { value: 'custom', label: 'Custom ✨', itemClassName: 'text-purple-400' },
+      { value: 'default', label: 'Default' },
+    ],
+  },
+  {
+    label: 'Special Presets',
+    labelClassName: 'text-amber-300/90',
+    options: SPECIAL_PRESET_SHORT_OPTIONS.map(opt => ({
+      value: opt.value,
+      label: `✦ ${opt.label}`,
+      itemClassName: 'text-zinc-100',
+    })),
+  },
+  {
+    label: 'Standard Presets',
+    labelClassName: 'text-zinc-500',
+    options: [
+      { value: 'large', label: 'Big Text' },
+      { value: 'large_upper', label: 'Big Text (UP)' },
+      { value: 'big_center', label: 'Big Center' },
+      { value: 'metal', label: 'Metal' },
+      { value: 'kids', label: 'Kids' },
+      { value: 'sad', label: 'Sad' },
+      { value: 'romantic', label: 'Romantic' },
+      { value: 'tech', label: 'Tech' },
+      { value: 'gothic', label: 'Gothic' },
+      { value: 'classic', label: 'Classic Serif' },
+      { value: 'monospace', label: 'Monospace' },
+      { value: 'testing_up', label: 'Testing (UP)' },
+      { value: 'testing', label: 'Testing' },
+      { value: 'one_line_up', label: 'One Line (UP)' },
+      { value: 'one_line', label: 'One Line' },
+      { value: 'slideshow', label: 'Slideshow' },
+      { value: 'just_video', label: 'Just Video' },
+      { value: 'subtitle', label: 'Subtitle' },
+      { value: 'none', label: 'None' },
+    ],
+  },
+];
+
+const PLAYER_ENGINE_DROPDOWN_GROUPS: PlayerDropdownGroup<RenderEngine>[] = [
+  {
+    options: [
+      { value: 'mediarecorder', label: 'Realtime' },
+      { value: 'webcodecs', label: 'WebCodecs' },
+      { value: 'ffmpeg', label: 'FFMPEG' },
+    ],
+  },
+];
 
 function App() {
   const { toast, confirm } = useUI();
@@ -106,6 +373,7 @@ function App() {
 
   const [showRenderSettings, setShowRenderSettings] = useState(false);
   const [showShortcutInfo, setShowShortcutInfo] = useState(false);
+  const [openBottomDropdown, setOpenBottomDropdown] = useState<'preset' | 'engine' | null>(null);
   const [uiScale, setUiScale] = useState(1.0);
 
   // State: Drag and Drop
@@ -129,6 +397,8 @@ function App() {
     textAnimation: 'none',
     transitionEffect: 'none',
     lyricDisplayMode: 'all',
+    showSongPart: true,
+    bgVocalMode: 'auto',
     lyricVisibilityMode: 'default',
     fontWeight: 'bold',
     fontStyle: 'normal',
@@ -195,6 +465,10 @@ function App() {
     randomizeChannelInfo: true,
     randomizeFloatingNotes: true,
     randomizeSongInfoDesign: true,
+    renderRangeEnabled: false,
+    renderRangeStart: 0,
+    renderRangeEnd: undefined,
+    specialPresets: createDefaultSpecialPresetsConfig(),
   });
 
   // Ref to access latest config in event handlers without triggering re-renders
@@ -295,14 +569,9 @@ function App() {
     s => s.type === 'audio' && currentTime >= s.startTime && currentTime < s.endTime
   );
 
-  // Adjusted lyrics based on offset
+  // Adjusted lyrics based on offset (shifts line time, endTime, words, and bgLines)
   const adjustedLyrics = useMemo(() => {
-    if (lyricOffset === 0) return lyrics;
-    return lyrics.map(l => ({
-      ...l,
-      time: l.time + lyricOffset,
-      endTime: l.endTime !== undefined ? l.endTime + lyricOffset : undefined
-    }));
+    return shiftLyricsWithWords(lyrics, lyricOffset);
   }, [lyrics, lyricOffset]);
 
   // Detect unsynced lyrics (all timestamps are 0 — e.g. embedded USLT without timing)
@@ -311,13 +580,24 @@ function App() {
     return adjustedLyrics.every(l => l.time === 0 && (l.endTime === undefined || l.endTime === 0));
   }, [adjustedLyrics]);
 
-  const currentLyricIndex = isUnsyncedLyrics ? -1 : adjustedLyrics.findIndex((line, index) => {
-    if (line.endTime !== undefined) {
-      return currentTime >= line.time && currentTime < line.endTime;
+  const bgVocalMode = renderConfig.bgVocalMode ?? 'auto';
+  const isSingleActiveLineMode = useMemo(
+    () => isSingleActiveLineConfig(renderConfig.lyricDisplayMode, preset),
+    [renderConfig.lyricDisplayMode, preset]
+  );
+
+  const rawActiveLyricIndices = useMemo(() => {
+    if (isUnsyncedLyrics) return [];
+    return findActiveLyricIndices(adjustedLyrics, currentTime, bgVocalMode, isSingleActiveLineMode);
+  }, [isUnsyncedLyrics, adjustedLyrics, currentTime, bgVocalMode, isSingleActiveLineMode]);
+
+  const currentLyricIndex = useMemo(() => {
+    if (isUnsyncedLyrics) return -1;
+    if (rawActiveLyricIndices.length > 0) {
+      return rawActiveLyricIndices[rawActiveLyricIndices.length - 1];
     }
-    const nextLine = adjustedLyrics[index + 1];
-    return currentTime >= line.time && (!nextLine || currentTime < nextLine.time);
-  });
+    return findActiveLyricIndex(adjustedLyrics, currentTime, bgVocalMode, isSingleActiveLineMode);
+  }, [isUnsyncedLyrics, rawActiveLyricIndices, adjustedLyrics, currentTime, bgVocalMode, isSingleActiveLineMode]);
 
   const isStaticLyricMode = ['static-all', 'static-compact', 'static-compact-comma', 'static-compact-clean'].includes(renderConfig.lyricDisplayMode);
 
@@ -330,15 +610,24 @@ function App() {
     ) {
       return null;
     }
-    return resolveAutoLyricVisibility(adjustedLyrics, currentTime, duration);
-  }, [renderConfig.lyricVisibilityMode, isUnsyncedLyrics, adjustedLyrics, currentTime, duration, isStaticLyricMode]);
+    return resolveAutoLyricVisibility(adjustedLyrics, currentTime, duration, bgVocalMode, isSingleActiveLineMode);
+  }, [renderConfig.lyricVisibilityMode, isUnsyncedLyrics, adjustedLyrics, currentTime, duration, isStaticLyricMode, bgVocalMode, isSingleActiveLineMode]);
 
   const autoHideLyricsPreview = autoLyricVisibility?.autoHideLyrics ?? false;
+  const effectiveActiveLyricIndices = useMemo(() => {
+    if (autoHideLyricsPreview || isStaticLyricMode || isUnsyncedLyrics) return [];
+    if (autoLyricVisibility !== null) return autoLyricVisibility.activeIndices;
+    return rawActiveLyricIndices;
+  }, [autoHideLyricsPreview, isStaticLyricMode, isUnsyncedLyrics, autoLyricVisibility, rawActiveLyricIndices]);
+
+  const activeLyricIndexSet = useMemo(() => new Set(effectiveActiveLyricIndices), [effectiveActiveLyricIndices]);
+  const activeLyricScrollKey = effectiveActiveLyricIndices.join(',');
+
   const displayLyricIndex = autoHideLyricsPreview
     ? -1
-    : (autoLyricVisibility?.displayIdx ?? currentLyricIndex);
+    : (autoLyricVisibility?.displayIdx ?? (effectiveActiveLyricIndices.length > 0 ? effectiveActiveLyricIndices[effectiveActiveLyricIndices.length - 1] : currentLyricIndex));
   const virtualLyricIndex = autoLyricVisibility?.virtualActiveIdx
-    ?? (currentLyricIndex >= 0 ? currentLyricIndex : 0);
+    ?? (displayLyricIndex >= 0 ? displayLyricIndex : 0);
 
   const showFloatingNotesPreview = useMemo(() => {
     return isFloatingNotesVisible(currentTime, duration, renderConfig, adjustedLyrics, {
@@ -352,47 +641,57 @@ function App() {
   const floatingNotesOutlineSize = getFloatingNotesOutlineSize(renderConfig);
 
   const isLyricLineVisible = useCallback((idx: number) => {
-    if (isEmptyLyricLine(adjustedLyrics[idx])) return false;
-    if (displayLyricIndex === -1) return false;
+    const line = adjustedLyrics[idx];
+    if (isEmptyLyricLine(line)) return false;
 
     const mode = renderConfig.lyricDisplayMode;
-    const useAutoOffsets = renderConfig.lyricVisibilityMode === 'auto' && autoLyricVisibility !== null;
+    if (line.isBg) {
+      if (bgVocalMode === 'always-hide') return false;
+      if (bgVocalMode === 'auto' && mode !== 'static-all') {
+        if (!getBgVocalState(line, currentTime, 'auto').visible) return false;
+      }
+    }
 
     if (mode === 'all') return true;
-    if (mode === 'static-all') return adjustedLyrics[idx].text.trim() !== '';
+    if (mode === 'static-all') return line.text.trim() !== '';
+
+    const activeGroup = effectiveActiveLyricIndices.length > 0
+      ? effectiveActiveLyricIndices
+      : (displayLyricIndex >= 0 && !isEmptyLyricLine(adjustedLyrics[displayLyricIndex]) ? [displayLyricIndex] : []);
+
+    if (activeGroup.length === 0) return false;
+    if (activeGroup.includes(idx)) return true;
+
+    const firstAnchor = activeGroup[0];
+    const lastAnchor = activeGroup[activeGroup.length - 1];
 
     if (mode === 'active-only') {
-      const target = useAutoOffsets
-        ? getContentIndexAtOffset(adjustedLyrics, virtualLyricIndex, 0)
-        : displayLyricIndex;
-      return idx === target;
+      return false;
     }
 
     if (mode === 'next-only') {
-      const cur = useAutoOffsets
-        ? getContentIndexAtOffset(adjustedLyrics, virtualLyricIndex, 0)
-        : displayLyricIndex;
-      const next = useAutoOffsets
-        ? getContentIndexAtOffset(adjustedLyrics, virtualLyricIndex, 1)
-        : displayLyricIndex + 1;
-      return idx === cur || (next !== -1 && idx === next);
+      const next = getContentIndexAtOffset(adjustedLyrics, lastAnchor, 1, bgVocalMode, currentTime);
+      if (next !== -1 && idx === next) return true;
+      if (line.isBg && next !== -1 && idx > firstAnchor && idx < next) return true;
+      return false;
     }
 
     if (mode === 'previous-next') {
-      const prev = useAutoOffsets
-        ? getContentIndexAtOffset(adjustedLyrics, virtualLyricIndex, -1)
-        : displayLyricIndex - 1;
-      const cur = useAutoOffsets
-        ? getContentIndexAtOffset(adjustedLyrics, virtualLyricIndex, 0)
-        : displayLyricIndex;
-      const next = useAutoOffsets
-        ? getContentIndexAtOffset(adjustedLyrics, virtualLyricIndex, 1)
-        : displayLyricIndex + 1;
-      return idx === prev || idx === cur || (next !== -1 && idx === next);
+      const prev = getContentIndexAtOffset(adjustedLyrics, firstAnchor, -1, bgVocalMode, currentTime);
+      const next = getContentIndexAtOffset(adjustedLyrics, lastAnchor, 1, bgVocalMode, currentTime);
+      if ((prev !== -1 && idx === prev) || (next !== -1 && idx === next)) return true;
+      if (
+        line.isBg &&
+        ((prev !== -1 && idx > prev && idx < firstAnchor) ||
+          (next !== -1 && idx > lastAnchor && idx < next))
+      ) {
+        return true;
+      }
+      return false;
     }
 
     return true;
-  }, [adjustedLyrics, displayLyricIndex, virtualLyricIndex, renderConfig.lyricDisplayMode, renderConfig.lyricVisibilityMode, autoLyricVisibility]);
+  }, [adjustedLyrics, displayLyricIndex, effectiveActiveLyricIndices, renderConfig.lyricDisplayMode, bgVocalMode, currentTime]);
 
   // --- Handlers ---
 
@@ -469,86 +768,38 @@ function App() {
       }
     };
 
-    // jsmediatags parsing — also handle files with no MIME type (e.g. .flac, .ogg)
+    // Extract metadata, embedded cover art, and embedded lyrics across all audio formats (MP3, WAV, AIFF, FLAC, OGG/Opus, M4A, WMA, etc.)
     if (!file.type.startsWith('video/')) {
-      // @ts-ignore
-      import('jsmediatags/dist/jsmediatags.min.js').then((jsmediatags) => {
-        jsmediatags.read(file, {
-          onSuccess: (tag: any) => {
-            const { title, artist, picture } = tag.tags;
-            let coverUrl = null;
-            if (picture) {
-              const { data, format } = picture;
-              let base64String = "";
-              for (let i = 0; i < data.length; i++) {
-                base64String += String.fromCharCode(data[i]);
-              }
-              coverUrl = `data:${format};base64,${window.btoa(base64String)}`;
-            }
-
-            const newMetadata = {
-              title: title || fallbackMeta.title,
-              artist: artist || fallbackMeta.artist,
-              coverUrl: coverUrl || null
-            };
-
-            if (activeTrackIdRef.current === newItemId) {
-              setMetadata(newMetadata);
-            }
-            setPlaylist(prev => prev.map(item =>
-              item.id === newItemId ? { ...item, metadata: newMetadata } : item
-            ));
-
-            if (!hasExternalLyrics) {
-              const lyricsTag = tag.tags.lyrics || tag.tags.LYRICS || tag.tags.USLT || tag.tags.SYLT || tag.tags.unsyncedlyrics || tag.tags.SYNCEDLYRICS || tag.tags['©lyr'];
-              let embeddedLyrics = '';
-              if (lyricsTag) {
-                if (typeof lyricsTag === 'string') {
-                  embeddedLyrics = lyricsTag;
-                } else if (Array.isArray(lyricsTag)) {
-                  embeddedLyrics = lyricsTag.join('\n');
-                } else {
-                  embeddedLyrics = lyricsTag.lyrics || lyricsTag.data || lyricsTag.text || '';
-                }
-              }
-              if (embeddedLyrics) {
-                applyEmbeddedLyrics(embeddedLyrics);
-              } else {
-                // jsmediatags succeeded but found no lyrics — try custom binary extractor
-                // (e.g. FLAC: jsmediatags parses Vorbis Comments but skips the LYRICS field)
-                extractEmbeddedLyrics(file).then(result => {
-                  if (result.lyrics) applyEmbeddedLyrics(result.lyrics);
-                }).catch(e => console.warn('[EmbeddedLyrics] Fallback failed:', e));
-              }
-            }
-          },
-          onError: (error: any) => {
-            console.log('jsmediatags has no reader for this format:', error);
-            // jsmediatags has no reader for OGG, OPUS, WAV, WMA, etc.
-            // Use custom binary extractor for metadata + lyrics
-            extractEmbeddedLyrics(file).then(result => {
-              if (result.title || result.artist) {
-                const updatedMeta: AudioMetadata = {
-                  ...fallbackMeta,
-                  title: result.title || fallbackMeta.title,
-                  artist: result.artist || fallbackMeta.artist,
-                };
-                setPlaylist(list => list.map(item =>
-                  item.id === newItemId ? { ...item, metadata: updatedMeta } : item
-                ));
-                if (activeTrackIdRef.current === newItemId) {
-                  setMetadata(prev => ({
-                    ...prev,
-                    title: result.title || prev.title,
-                    artist: result.artist || prev.artist,
-                  }));
-                }
-              }
-              if (!hasExternalLyrics && result.lyrics) applyEmbeddedLyrics(result.lyrics);
-            }).catch(e => console.warn('[EmbeddedLyrics] Fallback failed:', e));
+      extractAudioMetadataAndCover(file, fallbackMeta.title, fallbackMeta.artist, hasExternalLyrics)
+        .then(({ metadata: extractedMeta, embeddedLyrics }) => {
+          if (activeTrackIdRef.current === newItemId) {
+            setMetadata(prev => ({
+              ...prev,
+              title: extractedMeta.title,
+              artist: extractedMeta.artist,
+              album: extractedMeta.album ?? prev.album,
+              coverUrl: prev.coverUrl || extractedMeta.coverUrl,
+            }));
           }
-        });
-      });
+          setPlaylist(prev => prev.map(item =>
+            item.id === newItemId
+              ? {
+                  ...item,
+                  metadata: {
+                    ...item.metadata,
+                    title: extractedMeta.title,
+                    artist: extractedMeta.artist,
+                    album: extractedMeta.album ?? item.metadata.album,
+                    coverUrl: item.metadata.coverUrl || extractedMeta.coverUrl,
+                  },
+                }
+              : item
+          ));
+          if (!hasExternalLyrics && embeddedLyrics) {
+            applyEmbeddedLyrics(embeddedLyrics);
+          }
+        })
+        .catch(e => console.warn('[EmbeddedCover] Metadata/cover extraction failed:', e));
     } else if (file.type.startsWith('video/') && activateInPlayer) {
       // If video, use it as background
       setIsBgVideoReady(false);
@@ -564,11 +815,16 @@ function App() {
     }
 
     if (activateInPlayer) {
-      // Reset play state
+      // Reset play state & adapt A-B render range to the newly loaded media
       setLyrics(parsedLyrics);
       setLyricOffset(0);
       setIsPlaying(false);
       setCurrentTime(0);
+      setRenderConfig(prev => ({
+        ...prev,
+        renderRangeStart: 0,
+        renderRangeEnd: undefined,
+      }));
 
       setPlaylist(prev => {
         const appended = [...prev, newItem];
@@ -734,7 +990,7 @@ function App() {
     const fontFiles: File[] = [];
     const unsupportedFiles: File[] = [];
 
-    const audioVideoExts = ['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma', 'opus', 'mp4', 'mkv', 'webm', 'avi', 'mov', 'm4v', 'ogv'];
+    const audioVideoExts: readonly string[] = AUDIO_VIDEO_EXTENSIONS;
     const lyricsExts: readonly string[] = LYRIC_FILE_EXTENSIONS;
     const fontExts = ['ttf', 'otf', 'woff', 'woff2'];
 
@@ -867,6 +1123,7 @@ function App() {
     setMetadata({
       title: track.metadata.title,
       artist: track.metadata.artist,
+      album: track.metadata.album,
       coverUrl: isVideo ? url : (track.metadata.coverUrl || null),
       backgroundType: isVideo ? 'video' : 'image'
     });
@@ -895,6 +1152,11 @@ function App() {
 
     setLyricOffset(0);
     setCurrentTrackIndex(index);
+    setRenderConfig(prev => ({
+      ...prev,
+      renderRangeStart: 0,
+      renderRangeEnd: undefined,
+    }));
     // Reset Scroll Position
     if (lyricsContainerRef.current) {
       lyricsContainerRef.current.scrollTop = 0;
@@ -992,11 +1254,15 @@ function App() {
   const handleTimeUpdate = () => {
     if (audioRef.current) {
       setCurrentTime(audioRef.current.currentTime);
-      if (isRendering) {
-        setRenderProgress((audioRef.current.currentTime / duration) * 100);
-      }
     }
   };
+
+  const seekPlayerToTime = useCallback((time: number) => {
+    if (isRendering || !audioRef.current) return;
+    const clamped = Math.max(0, duration > 0 ? Math.min(duration, time) : time);
+    audioRef.current.currentTime = clamped;
+    setCurrentTime(clamped);
+  }, [isRendering, duration]);
 
   const handleLoadedMetadata = () => {
     if (audioRef.current) {
@@ -1063,6 +1329,7 @@ function App() {
     }
     const queue: {
       audioSrc: string;
+      audioFile?: File | null;
       lyrics: LyricLine[];
       metadata: AudioMetadata;
       duration?: number;
@@ -1090,6 +1357,7 @@ function App() {
 
         queue.push({
           audioSrc: url,
+          audioFile: item.audioFile,
           lyrics: trackLyrics,
           metadata: item.metadata,
           isFileSource: true // Mark to revoke later
@@ -1100,7 +1368,8 @@ function App() {
       if (!audioSrc) return;
       queue.push({
         audioSrc: audioSrc,
-        lyrics: adjustedLyrics, // Use currently adjusted lyrics (with offset)
+        audioFile: currentAudioFile,
+        lyrics: isSpecialPreset(preset) && lyricOffset !== 0 ? shiftLyricsWithWords(lyrics, lyricOffset) : adjustedLyrics,
         metadata: metadata,
         isFileSource: false
       });
@@ -1108,12 +1377,17 @@ function App() {
 
     if (queue.length === 0) return;
 
+    const previewRange = !isPlaylistRender ? resolveRenderRange(renderConfig, duration) : null;
+    const rangeNotice = previewRange?.enabled
+      ? `\nTime Range (A - B): ${formatFlexibleTimecode(previewRange.startTime, duration)} → ${formatFlexibleTimecode(previewRange.endTime, duration)} (${formatFlexibleTimecode(previewRange.clipDuration, duration)})`
+      : '';
+
     // Confirm
     const confirmMsg = isPlaylistRender
       ? `Start rendering ALL ${queue.length} songs from the playlist? This will result in one continuous video.`
-      : `Start rendering ${aspectRatio} (${resolution}) video? This will play the song from start to finish.`;
+      : `Start rendering ${aspectRatio} (${resolution}) video? ${previewRange?.enabled ? 'This will record the selected A - B range in realtime.' : 'This will play the song from start to finish.'}${rangeNotice}`;
 
-    const isConfirmed = await confirm(`${confirmMsg} Please do not switch tabs during rendering.`, "Start Rendering?");
+    const isConfirmed = await confirm(`${confirmMsg}\n\nPlease do not switch tabs during rendering.`, "Start Rendering?");
     if (!isConfirmed) {
       // Cleanup generated URLs if aborted immediately
       if (isPlaylistRender) queue.forEach(q => q.isFileSource && URL.revokeObjectURL(q.audioSrc));
@@ -1275,6 +1549,8 @@ function App() {
       }
     }
 
+    loadPromises.push(preloadSpecialPresetAssets(currentPreset, renderConfig));
+
     await Promise.all(loadPromises);
 
     if (currentAbortSignal.aborted) {
@@ -1319,7 +1595,7 @@ function App() {
     let exportAnalyser: AnalyserNode | null = null;
     let exportFreqBuf: Uint8Array | null = null;
     let exportWaveBuf: Uint8Array | null = null;
-    if (renderConfig.showVisualization) {
+    if (renderConfig.showVisualization || isSpecialPreset(currentPreset)) {
       exportAnalyser = audioContext.createAnalyser();
       exportAnalyser.fftSize = 512;
       exportAnalyser.smoothingTimeConstant = 0.8;
@@ -1370,7 +1646,8 @@ function App() {
     const baseBitrate = resolution === '1080p' ? 8000000 : 4000000;
     const fpsMultiplier = renderFps > 30 ? 1.5 : 1.0;
     const qualityMultiplier = renderQuality === 'high' ? 2.0 : renderQuality === 'low' ? 0.5 : 1.0;
-    const bitrate = baseBitrate * fpsMultiplier * qualityMultiplier;
+    const presetBitrateMult = getSpecialPreset(currentPreset)?.bitrateMultiplier ?? 1.0;
+    const bitrate = Math.round(baseBitrate * fpsMultiplier * qualityMultiplier * presetBitrateMult);
 
     const mediaRecorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: bitrate });
     mediaRecorderRef.current = mediaRecorder;
@@ -1388,9 +1665,12 @@ function App() {
           const a = document.createElement('a');
           a.href = url;
           const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+          const rangeSuffix = currentTrackRange.enabled
+            ? `_${formatRangeForFilename(currentTrackRange.startTime, currentTrackRange.endTime, currentRenderDuration)}`
+            : '';
           const filename = isPlaylistRender
             ? `Playlist_${queue.length}_Songs_${aspectRatio.replace(':', '-')}.${ext}`
-            : `${queue[0].metadata.title || 'video'}_${aspectRatio.replace(':', '-')}.${ext}`;
+            : `${queue[0].metadata.title || 'video'}${rangeSuffix}_${aspectRatio.replace(':', '-')}.${ext}`;
 
           a.download = filename;
           document.body.appendChild(a);
@@ -1422,6 +1702,9 @@ function App() {
     let currentRenderLyrics: LyricLine[] = [];
     let currentRenderMetadata: AudioMetadata = metadata;
     let currentRenderDuration = 0;
+    let currentTrackRange = { enabled: false, startTime: 0, endTime: 0, clipDuration: 0 };
+    let currentSpecialAnalyzedAudio: AnalyzedTrackAudio | null = null;
+    const specialSmoothBars = new Float32Array(SPECIAL_VIDEO_BUCKETS);
 
     // Render Loop (Frame Drawer)
     let lastRenderTime = 0;
@@ -1440,9 +1723,11 @@ function App() {
 
       const t = audioEl.currentTime;
 
-      // Current Song Progress for UI (Overall for Playlist)
+      // Current Song Progress for UI (Overall for Playlist or A-B Range)
       if (currentRenderDuration > 0) {
-        const songProgress = t / currentRenderDuration;
+        const songProgress = currentTrackRange.enabled
+          ? Math.max(0, Math.min(1, (t - currentTrackRange.startTime) / Math.max(0.001, currentTrackRange.clipDuration)))
+          : t / currentRenderDuration;
         if (isPlaylistRender) {
           const overallProgress = ((queueIndex + songProgress) / queue.length) * 100;
           setRenderProgress(overallProgress);
@@ -1523,6 +1808,21 @@ function App() {
           exportAnalyser.getByteTimeDomainData(exportWaveBuf as any);
         }
 
+        const specialAudioData = isSpecialPreset(currentPreset)
+          ? {
+              staticPeaks: currentSpecialAnalyzedAudio?.staticPeaks ?? null,
+              liveBars: currentSpecialAnalyzedAudio?.audioBuffer
+                ? computeWindowBarsFromAudioBuffer(
+                    currentSpecialAnalyzedAudio.audioBuffer,
+                    t,
+                    SPECIAL_VIDEO_BUCKETS,
+                    specialSmoothBars
+                  )
+                : null,
+              audioInfoLine: currentSpecialAnalyzedAudio?.audioInfoLine ?? '',
+            }
+          : undefined;
+
         drawCanvasFrame(
           ctx,
           canvas.width,
@@ -1542,7 +1842,8 @@ function App() {
           renderConfig.renderMode === 'current' || (queueIndex === queue.length - 1),
           renderConfig.renderMode === 'current' || (queueIndex === 0),
           exportFreqBuf as any,
-          exportWaveBuf as any
+          exportWaveBuf as any,
+          specialAudioData
         );
       }
     };
@@ -1555,8 +1856,10 @@ function App() {
       }
 
       if (queueIndex >= queue.length) {
-        // Add a small tail of silence/freeze
-        await new Promise(r => setTimeout(r, 500));
+        // Add a small tail of silence/freeze for full-song renders; stop right at Point B for A-B trims
+        if (!currentTrackRange.enabled) {
+          await new Promise(r => setTimeout(r, 500));
+        }
         mediaRecorder.stop();
         return;
       }
@@ -1594,6 +1897,19 @@ function App() {
         }
       }
 
+      if (isSpecialPreset(currentPreset)) {
+        const cacheKey = track.audioFile
+          ? `${track.audioFile.name}:${track.audioFile.size}:${track.audioFile.lastModified}`
+          : track.audioSrc;
+        currentSpecialAnalyzedAudio = await getOrAnalyzeTrackAudio(
+          cacheKey,
+          track.audioFile || track.audioSrc
+        );
+        specialSmoothBars.fill(0);
+      } else {
+        currentSpecialAnalyzedAudio = null;
+      }
+
       // 3. Load Audio
       // We pause first to be safe
       audioEl.pause();
@@ -1612,6 +1928,24 @@ function App() {
       });
 
       currentRenderDuration = audioEl.duration;
+      currentTrackRange = !isPlaylistRender
+        ? resolveRenderRange(renderConfig, currentRenderDuration)
+        : { enabled: false, startTime: 0, endTime: currentRenderDuration, clipDuration: currentRenderDuration };
+
+      if (currentTrackRange.enabled && currentTrackRange.startTime > 0) {
+        await new Promise<void>((resolve) => {
+          let resolved = false;
+          const finish = () => {
+            if (resolved) return;
+            resolved = true;
+            audioEl.removeEventListener('seeked', finish);
+            resolve();
+          };
+          audioEl.addEventListener('seeked', finish);
+          audioEl.currentTime = currentTrackRange.startTime;
+          setTimeout(finish, 1000);
+        });
+      }
 
       // 4. Play and Record
       if (mediaRecorder.state === 'inactive') {
@@ -1623,13 +1957,41 @@ function App() {
       }
       await audioEl.play();
 
-      // Wait for end
+      // Wait for end (or Point B cutoff when A-B range is active)
       await new Promise<void>((resolve) => {
-        const onEnded = () => {
+        let finished = false;
+        let rafId = 0;
+        const cleanupAndResolve = () => {
+          if (finished) return;
+          finished = true;
           audioEl.removeEventListener('ended', onEnded);
+          audioEl.removeEventListener('timeupdate', onCheckCutoff);
+          if (rafId) cancelAnimationFrame(rafId);
           resolve();
         };
+        const onEnded = () => cleanupAndResolve();
+        const onCheckCutoff = () => {
+          if (currentAbortSignal.aborted) {
+            cleanupAndResolve();
+            return;
+          }
+          if (currentTrackRange.enabled && audioEl.currentTime >= currentTrackRange.endTime) {
+            audioEl.pause();
+            cleanupAndResolve();
+          }
+        };
+        const pollCutoff = () => {
+          if (finished) return;
+          onCheckCutoff();
+          if (!finished) {
+            rafId = requestAnimationFrame(pollCutoff);
+          }
+        };
         audioEl.addEventListener('ended', onEnded);
+        if (currentTrackRange.enabled) {
+          audioEl.addEventListener('timeupdate', onCheckCutoff);
+          rafId = requestAnimationFrame(pollCutoff);
+        }
       });
 
       // 5. Next
@@ -1662,7 +2024,10 @@ function App() {
 
     // Get audio file - need the actual File object for FFmpeg
     let audioFile: File | Blob | null = null;
-    let lyricsToRender = adjustedLyrics;
+    let lyricsToRender =
+      isSpecialPreset(preset) && lyricOffset !== 0
+        ? shiftLyricsWithWords(lyrics, lyricOffset)
+        : adjustedLyrics;
     let metadataToRender = metadata;
 
     if (isPlaylistRender && playlist.length > 0) {
@@ -1700,7 +2065,11 @@ function App() {
     }
 
     // Confirm
-    const confirmMsg = `Start FFmpeg rendering at ${resolution} (${aspectRatio})? This uses frame-by-frame capture for higher quality. Rendering may take several minutes.`;
+    const ffmpegRange = !isPlaylistRender ? resolveRenderRange(renderConfig, duration) : null;
+    const ffmpegRangeNotice = ffmpegRange?.enabled
+      ? `\nTime Range (A - B): ${formatFlexibleTimecode(ffmpegRange.startTime, duration)} → ${formatFlexibleTimecode(ffmpegRange.endTime, duration)} (${formatFlexibleTimecode(ffmpegRange.clipDuration, duration)})`
+      : '';
+    const confirmMsg = `Start FFmpeg rendering at ${resolution} (${aspectRatio})?${ffmpegRangeNotice}\n\nThis uses frame-by-frame capture for higher quality. Rendering may take several minutes.`;
     const isConfirmed = await confirm(confirmMsg, "Start FFmpeg Rendering?");
     if (!isConfirmed) return;
 
@@ -1811,6 +2180,8 @@ function App() {
       }
     }
 
+    loadPromises.push(preloadSpecialPresetAssets(preset, renderConfig));
+
     await Promise.all(loadPromises);
 
     if (currentAbortSignal.aborted) {
@@ -1910,7 +2281,10 @@ function App() {
         });
 
         // Download the result
-        const filename = `${metadataToRender.title || 'video'}_${aspectRatio.replace(':', '-')}_ffmpeg.${result.format}`;
+        const ffmpegRangeTag = ffmpegRange?.enabled
+          ? `_${formatRangeForFilename(ffmpegRange.startTime, ffmpegRange.endTime, duration)}`
+          : '';
+        const filename = `${metadataToRender.title || 'video'}${ffmpegRangeTag}_${aspectRatio.replace(':', '-')}_ffmpeg.${result.format}`;
         const url = URL.createObjectURL(result.blob);
         const a = document.createElement('a');
         a.href = url;
@@ -1942,7 +2316,10 @@ function App() {
 
     // Get audio file
     let audioFile: File | Blob | null = null;
-    let lyricsToRender = adjustedLyrics;
+    let lyricsToRender =
+      isSpecialPreset(preset) && lyricOffset !== 0
+        ? shiftLyricsWithWords(lyrics, lyricOffset)
+        : adjustedLyrics;
     let metadataToRender = metadata;
 
     if (isPlaylistRender && playlist.length > 0) {
@@ -1978,7 +2355,11 @@ function App() {
     }
 
     const { w, h } = getCanvasDimensions();
-    const confirmMsg = `Start WebCodecs rendering at ${resolution} @ ${renderFps}fps?\nResolution: ${w}x${h}\n\nThis uses hardware acceleration and is very fast.`;
+    const webCodecsRange = !isPlaylistRender ? resolveRenderRange(renderConfig, duration) : null;
+    const webCodecsRangeNotice = webCodecsRange?.enabled
+      ? `\nTime Range (A - B): ${formatFlexibleTimecode(webCodecsRange.startTime, duration)} → ${formatFlexibleTimecode(webCodecsRange.endTime, duration)} (${formatFlexibleTimecode(webCodecsRange.clipDuration, duration)})`
+      : '';
+    const confirmMsg = `Start WebCodecs rendering at ${resolution} @ ${renderFps}fps?\nResolution: ${w}x${h}${webCodecsRangeNotice}\n\nThis uses hardware acceleration and is very fast.`;
     const isConfirmed = await confirm(confirmMsg, "Start WebCodecs Rendering?");
     if (!isConfirmed) return;
 
@@ -2070,6 +2451,8 @@ function App() {
       }
     }
 
+    loadPromises.push(preloadSpecialPresetAssets(preset, renderConfig));
+
     await Promise.all(loadPromises);
 
     if (currentAbortSignal.aborted) {
@@ -2160,7 +2543,10 @@ function App() {
           isLastSong: true
         });
 
-        const filename = `${metadataToRender.title || 'video'}_${aspectRatio.replace(':', '-')}_webcodecs.${result.format}`;
+        const webCodecsRangeTag = webCodecsRange?.enabled
+          ? `_${formatRangeForFilename(webCodecsRange.startTime, webCodecsRange.endTime, duration)}`
+          : '';
+        const filename = `${metadataToRender.title || 'video'}${webCodecsRangeTag}_${aspectRatio.replace(':', '-')}_webcodecs.${result.format}`;
         const url = URL.createObjectURL(result.blob);
         const a = document.createElement('a');
         a.href = url;
@@ -2214,31 +2600,29 @@ function App() {
     stopPlayback();
   }, [stopPlayback]);
 
-  // Scroll active lyric into view
+  // Scroll active lyric(s) into view (centers the entire active group when lines overlap)
   const scrollToActiveLyric = useCallback(() => {
     if (renderConfig.lyricDisplayMode?.startsWith('static-')) return;
+    if (preset === 'subtitle' && renderConfig.lyricDisplayMode !== 'all') return;
     if (lyricsContainerRef.current) {
-      // Handle start of song (reset to top) for Loops/ Repeats
-      // We use the Ref current time to avoid dependency loop or frequent re-renders
       const t = audioRef.current?.currentTime || 0;
-      if (currentLyricIndex === -1 && t < 2) {
+      if (!activeLyricScrollKey && currentLyricIndex === -1 && t < 2) {
         lyricsContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
 
-      if (currentLyricIndex !== -1) {
-        // Use data attribute to find the active lyric element
-        const activeEl = lyricsContainerRef.current.querySelector('[data-lyric-active="true"]') as HTMLElement;
-        if (activeEl) {
-          const container = lyricsContainerRef.current;
+      if (activeLyricScrollKey || currentLyricIndex !== -1) {
+        const container = lyricsContainerRef.current;
+        const activeEls = (Array.from(
+          container.querySelectorAll('[data-lyric-active="true"]')
+        ) as HTMLElement[]).filter(el => el.offsetHeight > 0);
 
-          // Skip if element is hidden
-          if (activeEl.offsetHeight === 0) return;
-
-          // Use offsetTop (layout position) instead of getBoundingClientRect (visual position)
-          // This avoids issues with CSS transforms like scale-105
-          const elOffsetTop = activeEl.offsetTop;
-          const elHeight = activeEl.offsetHeight;
+        if (activeEls.length > 0) {
+          const firstEl = activeEls[0];
+          const lastEl = activeEls[activeEls.length - 1];
+          const groupTop = firstEl.offsetTop;
+          const groupBottom = lastEl.offsetTop + lastEl.offsetHeight;
+          const groupHeight = groupBottom - groupTop;
           const containerHeight = container.clientHeight;
 
           // Target: Position based on contentPosition preference
@@ -2246,7 +2630,7 @@ function App() {
           if (renderConfig.contentPosition === 'top') positionRatio = 0.25;
           if (renderConfig.contentPosition === 'bottom') positionRatio = 0.75;
 
-          const targetScrollTop = elOffsetTop - (containerHeight * positionRatio) + (elHeight / 2);
+          const targetScrollTop = groupTop - (containerHeight * positionRatio) + (groupHeight / 2);
 
           container.scrollTo({
             top: targetScrollTop,
@@ -2255,7 +2639,7 @@ function App() {
         }
       }
     }
-  }, [currentLyricIndex, preset, renderConfig.contentPosition, renderConfig.marginTopScale, renderConfig.marginBottomScale, renderConfig.lyricDisplayMode, renderConfig.fontSizeScale, renderConfig.secondaryFontSizeScale, renderConfig.lyricLineHeight, renderConfig.lyricLineSpacing]);
+  }, [activeLyricScrollKey, currentLyricIndex, preset, renderConfig.contentPosition, renderConfig.marginTopScale, renderConfig.marginBottomScale, renderConfig.lyricDisplayMode, renderConfig.fontSizeScale, renderConfig.secondaryFontSizeScale, renderConfig.lyricLineHeight, renderConfig.lyricLineSpacing]);
 
   // Trigger scroll on lyric change
   useEffect(() => {
@@ -2349,7 +2733,9 @@ function App() {
       // Escape: close open panels in priority order (highest priority first)
       if (key === 'escape') {
         e.preventDefault();
-        if (showShortcutInfo) {
+        if (openBottomDropdown) {
+          setOpenBottomDropdown(null);
+        } else if (showShortcutInfo) {
           setShowShortcutInfo(false);
         } else if (showRenderSettings) {
           setShowRenderSettings(false);
@@ -2523,6 +2909,12 @@ function App() {
           const nextP = PRESET_CYCLE_LIST[nextPIdx];
 
           setPreset(nextP);
+          {
+            const spDef = getSpecialPreset(nextP);
+            if (spDef?.recommendedFps && renderFps < spDef.recommendedFps) {
+              setRenderFps(spDef.recommendedFps);
+            }
+          }
 
           // Sync Config
           // Sync Config
@@ -2739,7 +3131,7 @@ function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isPlaying, repeatMode, activeTab, isRendering, resetIdleTimer, handleAbortRender, isPlaylistMode, playNextSong, playPreviousSong, toast, isMinimalMode, preset, bypassAutoHide, isMuted, showRenderSettings, showShortcutInfo]);
+  }, [isPlaying, repeatMode, activeTab, isRendering, resetIdleTimer, handleAbortRender, isPlaylistMode, playNextSong, playPreviousSong, toast, isMinimalMode, preset, bypassAutoHide, isMuted, showRenderSettings, showShortcutInfo, openBottomDropdown]);
 
   // Smooth Playback Animation Loop (Throttled to ~30fps)
   useEffect(() => {
@@ -2776,7 +3168,13 @@ function App() {
   // Combine manual visibility with mouse idle state
   // BypassAutoHide overrides mouse idle.
   const isHeaderVisible = showInfo && (!isMouseIdle || bypassAutoHide) && !isRendering;
-  const isFooterVisible = showPlayer && (!isMouseIdle || bypassAutoHide) && !isRendering && !isMinimalMode;
+  const isFooterVisible = showPlayer && (!isMouseIdle || bypassAutoHide || openBottomDropdown !== null) && !isRendering && !isMinimalMode;
+
+  useEffect(() => {
+    if (isRendering || !showPlayer || isMinimalMode) {
+      setOpenBottomDropdown(null);
+    }
+  }, [isRendering, showPlayer, isMinimalMode]);
 
   const activeSlide = activeVisualSlides.length > 0 ? activeVisualSlides[0] : null;
 
@@ -2937,7 +3335,7 @@ function App() {
                   <FileText size={24} />
                 </div>
                 <span className="text-xs font-bold text-zinc-200">Lyrics / Subtitles</span>
-                <span className="text-[10px] text-zinc-500">LRC, SRT, VTT, TTML, SUB, TXT...</span>
+                <span className="text-[10px] text-zinc-500">LRC, eLRC, TTML, SRT, VTT, ASS, JSON, TXT...</span>
               </div>
 
               <div className="flex flex-col items-center space-y-2 p-4 bg-white/5 rounded-2xl border border-white/5">
@@ -3221,6 +3619,29 @@ function App() {
         {/* Preview Zone Wrapper: constrains absolute overlays (Channel Info, Floating Notes, Song Info) to the preview area only */}
         <div className="relative flex-1 min-h-0 overflow-hidden flex flex-col">
 
+        {/* Special Visual Preset Canvas Live Preview */}
+        {isSpecialPreset(preset) && !isRendering && (
+          <div className="absolute inset-0 z-[5] pointer-events-none">
+            <SpecialPresetPreview
+              preset={preset}
+              audioRef={audioRef}
+              currentAudioFile={currentAudioFile}
+              audioSrc={audioSrc}
+              currentTime={currentTime}
+              duration={duration}
+              isPlaying={isPlaying}
+              lyrics={lyrics}
+              lyricOffset={lyricOffset}
+              metadata={metadata}
+              renderConfig={renderConfig}
+              customFontName={customFontName}
+              canvasWidth={canvasWidth}
+              canvasHeight={canvasHeight}
+              isFullscreen={isFullscreen}
+            />
+          </div>
+        )}
+
         {/* Channel Info Overlay */}
         {renderConfig.showChannelInfo && isMinimalMode && (
           <div
@@ -3391,7 +3812,7 @@ function App() {
         )}
 
         {/* Minimal Mode Song Info Overlay */}
-        {isMinimalMode && (
+        {isMinimalMode && !isSpecialPreset(preset) && (
           <div
             className={`absolute z-20 flex flex-col gap-2 p-6 transition-all duration-500 pointer-events-none
               ${isHeaderVisible ? 'opacity-100' : 'opacity-0'}
@@ -3493,7 +3914,7 @@ function App() {
         )}
 
         {/* Top Bar (Song Info) */}
-        <div className={`transition-all duration-500 ease-in-out overflow-hidden ${(isHeaderVisible && !isMinimalMode) ? 'max-h-80 md:max-h-40 opacity-100' : 'max-h-0 opacity-0'}`}>
+        <div className={`relative z-20 transition-all duration-500 ease-in-out overflow-hidden ${(isHeaderVisible && !isMinimalMode) ? 'max-h-80 md:max-h-40 opacity-100' : 'max-h-0 opacity-0'}`}>
           <div className="p-4 md:p-6 flex flex-col md:flex-row justify-between items-start gap-4 md:gap-0">
             <div className="flex gap-4">
               <div className="flex gap-4 items-center">
@@ -3645,6 +4066,16 @@ function App() {
         </div>
 
         {/* Center Stage: Lyrics */}
+        {isSpecialPreset(preset) ? (
+          <div className="flex-1 flex items-center justify-center relative pointer-events-none">
+            {!activeSlide && !audioSrc && lyrics.length === 0 && playlist.length === 0 && (
+              <div className="z-10 bg-black/55 backdrop-blur-md border border-white/10 rounded-2xl px-6 py-4 text-center text-zinc-300/80 shadow-xl">
+                <p className="text-sm font-medium">Drag &amp; drop audio + lyrics to preview {getSpecialPreset(preset)?.shortLabel}</p>
+                <p className="text-[11px] text-zinc-400 mt-1">Shortcuts: 1 (Audio/Video), 2 (Lyrics), D (Preset Settings)</p>
+              </div>
+            )}
+          </div>
+        ) : (
         <div
           className={`flex-1 flex justify-center overflow-hidden relative ${renderConfig.contentPosition === 'top' ? 'items-start' : renderConfig.contentPosition === 'bottom' ? 'items-end' : 'items-center'}`}
           style={{
@@ -3653,9 +4084,25 @@ function App() {
           }}
         >
           {lyrics.length > 0 ? (
+            (() => {
+              const isEditor = activeTab === TabView.EDITOR || isPlaylistMode;
+              const isSubtitleOverlayMode = preset === 'subtitle' && !isStaticLyricMode && renderConfig.lyricDisplayMode !== 'all';
+              let subtitleBottomClass = 'bottom-16';
+              if (isEditor && isFooterVisible) {
+                subtitleBottomClass = 'bottom-[560px]';
+              } else if (isEditor) {
+                subtitleBottomClass = 'bottom-[360px]';
+              } else if (isFooterVisible) {
+                subtitleBottomClass = 'bottom-[280px]';
+              }
+
+              return (
             <div
               ref={lyricsContainerRef}
-              className={`w-full max-w-5xl max-h-full overflow-y-auto no-scrollbar px-4 md:px-6 transition-all duration-500 lyrics-root ${renderConfig.textAlign === 'left' ? 'text-left' : renderConfig.textAlign === 'right' ? 'text-right' : 'text-center'
+              className={`${isSubtitleOverlayMode
+                ? `fixed ${subtitleBottomClass} left-1/2 -translate-x-1/2 w-full px-8 z-[100] pointer-events-none flex flex-col items-center gap-2`
+                : 'w-full max-w-5xl max-h-full overflow-y-auto no-scrollbar px-4 md:px-6'
+              } transition-all duration-500 lyrics-root ${renderConfig.textAlign === 'left' ? 'text-left' : renderConfig.textAlign === 'right' ? 'text-right' : 'text-center'
                 } ${!renderConfig.showLyrics || autoHideLyricsPreview ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
               style={{
                 maskImage: (isHeaderVisible || isFooterVisible) && preset !== 'subtitle'
@@ -3667,28 +4114,46 @@ function App() {
                 '--lyric-gap-scale': renderConfig.lyricLineSpacing ?? 1
               }}
             >
-              <div className={`transition-all duration-500 ${renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0'}`}></div>
+              {!isSubtitleOverlayMode && (
+                <div className={`transition-all duration-500 ${renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0'}`}></div>
+              )}
               {['static-compact', 'static-compact-comma', 'static-compact-clean'].includes(renderConfig.lyricDisplayMode) ? (
                 (() => {
                   const mode = renderConfig.lyricDisplayMode;
                   let previewText = '';
 
-                  // Group lyrics into paragraphs based on empty lines (verse breaks)
-                  const paragraphs: string[][] = [];
+                  // Group lyrics into paragraphs based on empty lines (verse breaks) or song-part changes
+                  const paragraphs: { part?: string; lines: string[] }[] = [];
                   let currentPara: string[] = [];
+                  let currentPart: string | undefined = undefined;
                   for (let li = 0; li < adjustedLyrics.length; li++) {
-                    const lineText = adjustedLyrics[li].text.trim();
+                    const item = adjustedLyrics[li];
+                    if (isStandaloneBgHidden(item, bgVocalMode)) continue;
+                    const lineText = item.text.trim();
                     if (lineText === '') {
                       if (currentPara.length > 0) {
-                        paragraphs.push(currentPara);
+                        paragraphs.push({ part: currentPart, lines: currentPara });
                         currentPara = [];
+                        currentPart = undefined;
                       }
                     } else {
-                      currentPara.push(lineText);
+                      if ((renderConfig.showSongPart ?? true) && item.part && !item.isBg && currentPara.length > 0) {
+                        paragraphs.push({ part: currentPart, lines: currentPara });
+                        currentPara = [];
+                        currentPart = item.part;
+                      } else if ((renderConfig.showSongPart ?? true) && item.part && !item.isBg && currentPara.length === 0) {
+                        currentPart = item.part;
+                      }
+                      let combined = lineText;
+                      if (bgVocalMode === 'always-show' && item.bgLines && item.bgLines.length > 0) {
+                        const bgTxt = item.bgLines.map(b => b.text.trim()).filter(Boolean).join(' ');
+                        if (bgTxt) combined += ` ${bgTxt}`;
+                      }
+                      currentPara.push(combined);
                     }
                   }
                   if (currentPara.length > 0) {
-                    paragraphs.push(currentPara);
+                    paragraphs.push({ part: currentPart, lines: currentPara });
                   }
 
                   // Casing helper
@@ -3702,18 +4167,18 @@ function App() {
                       const lower = txt.toLowerCase();
                       return lower.charAt(0).toUpperCase() + lower.slice(1);
                     }
-                    if (casing === 'invert') return txt.replace(/\w\S*/g, (t) => t.charAt(0).toLowerCase() + t.slice(1).toUpperCase());
+                    if (casing === 'invert') return txt.replace(/\w\S*/g, (t) => txt.charAt(0).toLowerCase() + txt.slice(1).toUpperCase());
                     return txt;
                   };
 
                   if (mode === 'static-compact') {
-                    const casedParas = paragraphs.map(p => applyCasing(p.join(' / ')));
+                    const casedParas = paragraphs.map(p => (p.part ? `[${p.part}] ` : '') + applyCasing(p.lines.join(' / ')));
                     previewText = casedParas.join(' // ');
                   } else if (mode === 'static-compact-comma') {
-                    const casedParas = paragraphs.map(p => applyCasing(p.join(', ')) + '.');
+                    const casedParas = paragraphs.map(p => (p.part ? `[${p.part}]\n` : '') + applyCasing(p.lines.join(', ')) + '.');
                     previewText = casedParas.join('\n');
                   } else {
-                    const casedParas = paragraphs.map(p => applyCasing(p.join(' ')) + '.');
+                    const casedParas = paragraphs.map(p => (p.part ? `[${p.part}]\n` : '') + applyCasing(p.lines.join(' ')) + '.');
                     previewText = casedParas.join('\n');
                   }
 
@@ -3736,30 +4201,22 @@ function App() {
                 adjustedLyrics.map((line, idx) => {
                   const isActive = renderConfig.lyricDisplayMode === 'static-all'
                     ? false
-                    : idx === (displayLyricIndex >= 0 ? displayLyricIndex : currentLyricIndex);
-                  const isEditor = activeTab === TabView.EDITOR || isPlaylistMode;
+                    : activeLyricIndexSet.has(idx);
                   const isPortraitPreview = ['9:16', '3:4', '1:1', '1:2', '2:3'].includes(aspectRatio);
 
                   const isBigLayout = ['large', 'large_upper', 'big_center', 'metal', 'kids', 'sad', 'romantic', 'tech', 'gothic', 'testing', 'testing_up', 'one_line', 'one_line_up', 'custom'].includes(preset);
 
                   // --- Render Config Display Mode Filter ---
                   if (renderConfig.lyricDisplayMode !== 'all') {
-                    if (displayLyricIndex === -1 && ['active-only', 'next-only', 'previous-next'].includes(renderConfig.lyricDisplayMode)) {
-                      return <p key={idx} className="hidden" />;
+                    if (effectiveActiveLyricIndices.length === 0 && displayLyricIndex === -1 && ['active-only', 'next-only', 'previous-next'].includes(renderConfig.lyricDisplayMode)) {
+                      return <div key={idx} className="hidden" />;
                     }
-                    if (renderConfig.lyricDisplayMode === 'static-all' && line.text.trim() === '') return <p key={idx} className="hidden" />;
-                    if (!isLyricLineVisible(idx)) return <p key={idx} className="hidden" />;
+                    if (renderConfig.lyricDisplayMode === 'static-all' && line.text.trim() === '') return <div key={idx} className="hidden" />;
+                    if (!isLyricLineVisible(idx)) return <div key={idx} className="hidden" />;
                   } else {
-                  // Fallback to Preset Defaults
-                  // If mode is 'all', we generally want to show everything.
-                  // BUT we still respect 'none' or 'just_video' as "no lyric" presets generally, 
-                  // though showLyrics toggle handles visibility. 
-                  if (preset === 'none' || preset === 'just_video') return <p key={idx} className="hidden" />;
-
-                  // Previously we restricted isBigLayout to +/- 1 line. 
-                  // User requested "Show All" to actually show all lines.
-                  // So we removed the lines that returned 'hidden' for isBigLayout, one_line, etc.
-                }
+                    if (preset === 'none' || preset === 'just_video') return <div key={idx} className="hidden" />;
+                    if (!isLyricLineVisible(idx)) return <div key={idx} className="hidden" />;
+                  }
 
                 // --- Dynamic Styling based on Preset ---
                 let activeClass = '';
@@ -3942,26 +4399,17 @@ function App() {
                   activeClass = `${activeSize} text-white tracking-wide text-center`;
                   inactiveClass = 'hidden';
                 } else if (preset === 'subtitle') {
-                  // Subtitle: Small, bottom-center (adjusts based on visible panels)
+                  // Subtitle: Small, bottom-center (stacked via lyricsContainerRef in subtitle overlay mode)
                   const activeSize = isPortraitPreview
                     ? (isEditor ? 'text-2xl' : 'text-3xl')
                     : (isEditor ? 'text-3xl' : 'text-4xl');
                   activeClass = `${activeSize} text-white tracking-wide text-center whitespace-pre-wrap`;
-                  inactiveClass = 'hidden';
-
-                  // Position bumping to avoid footer overlap
-                  let bottomClass = 'bottom-16'; // Minimal mode (approx 64px)
-                  if (isEditor && isFooterVisible) {
-                    bottomClass = 'bottom-[560px]'; // Editor + Footer
-                  } else if (isEditor) {
-                    bottomClass = 'bottom-[360px]'; // Editor only
-                  } else if (isFooterVisible) {
-                    bottomClass = 'bottom-[280px]'; // Footer only (approx 280px to clear max-h-60 footer)
+                  inactiveClass = renderConfig.lyricDisplayMode === 'all'
+                    ? `${isPortraitPreview ? 'text-lg' : 'text-xl'} text-zinc-400/60 text-center whitespace-pre-wrap`
+                    : 'hidden';
+                  if (isSubtitleOverlayMode) {
+                    containerClass += 'w-full pointer-events-none ';
                   }
-
-                  // Clean up conflicting classes (remove absolute/transform if we want reliable fixed behavior)
-                  containerClass = containerClass.replace('absolute', '').replace('transform', '');
-                  containerClass += `fixed ${bottomClass} left-1/2 -translate-x-1/2 w-full px-8 z-[100] pointer-events-none `;
                 } else if (preset === 'custom') {
                   const activeSize = isPortraitPreview
                     ? (isEditor ? 'text-4xl' : 'text-5xl')
@@ -4108,380 +4556,401 @@ function App() {
                   textContent = textContent.replace(/\w\S*/g, (txt) => txt.charAt(0).toLowerCase() + txt.slice(1).toUpperCase());
                 }
 
-                // Fix spacing around hyphens for display (e.g. "Eh- eh" -> "Eh-eh")
-                textContent = textContent.replace(/\s*([-‐‑‒–—―])\s*/g, '$1');
+                // Helper to format text casing consistently for main line & x-bg sub-lines
+                const applyLineCasing = (rawTxt: string) => {
+                  let out = rawTxt;
+                  if (casing === 'upper') out = out.toUpperCase();
+                  else if (casing === 'lower') out = out.toLowerCase();
+                  else if (casing === 'title') out = out.replace(/\w\S*/g, (txt) => txt.charAt(0).toUpperCase() + txt.substr(1).toLowerCase());
+                  else if (casing === 'sentence') out = out.charAt(0).toUpperCase() + out.slice(1).toLowerCase();
+                  else if (casing === 'invert') out = out.replace(/\w\S*/g, (txt) => txt.charAt(0).toLowerCase() + txt.slice(1).toUpperCase());
+                  return out.replace(/\s*([-‐‑‒–—―])\s*/g, '$1');
+                };
 
-                // Apply Typewriter effect if active
-                if (isActive && renderConfig.textAnimation === 'typewriter') {
+                // Build word-level karaoke spans (shared by main lyric lines and active x-bg sub-lines)
+                const buildKaraokeWordsNode = (wordsArr: NonNullable<LyricLine['words']>) => {
+                  const hEffect = renderConfig.highlightEffect;
+                  return wordsArr
+                    .filter(w => w.text === '\n' || w.text.trim().length > 0)
+                    .map((w, wIdx, arr) => {
+                      if (w.text === '\n') return <br key={wIdx} />;
+
+                      let wText = w.text.trim();
+                      if (casing === 'upper') wText = wText.toUpperCase();
+                      else if (casing === 'lower') wText = wText.toLowerCase();
+                      else if (casing === 'title') wText = wText.replace(/\w\S*/g, (txt) => txt.charAt(0).toUpperCase() + txt.substr(1).toLowerCase());
+                      else if (casing === 'sentence') {
+                        const lower = wText.toLowerCase();
+                        wText = (wIdx === 0) ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
+                      }
+                      else if (casing === 'invert') wText = wText.replace(/\w\S*/g, (txt) => txt.charAt(0).toLowerCase() + txt.slice(1).toUpperCase());
+
+                      // adjustedLyrics already has lyricOffset applied via shiftLyricsWithWords
+                      const wStart = w.startTime;
+                      const wEnd = w.endTime;
+                      const isWordActive = currentTime >= wStart && currentTime < wEnd;
+                      const isWordPast = currentTime >= wEnd;
+
+                      const hyphenEndRegex = /[-‐‑‒–—―]$/;
+                      const hyphenStartRegex = /^[-‐‑‒–—―]/;
+
+                      let shouldAddSpace = !wText.endsWith(' ');
+                      if (hyphenEndRegex.test(wText.trim())) shouldAddSpace = false;
+
+                      const nextW = arr[wIdx + 1];
+                      if (nextW && hyphenStartRegex.test(nextW.text.trim())) shouldAddSpace = false;
+                      if (nextW && nextW.text === '\n') shouldAddSpace = false;
+                      if (wIdx === arr.length - 1) shouldAddSpace = false;
+
+                      let wordStyle: React.CSSProperties = { display: 'inline-block' };
+
+                      if (renderConfig.textDecoration && renderConfig.textDecoration !== 'none') {
+                        wordStyle.textDecoration = renderConfig.textDecoration;
+                      }
+
+                      if (!isWordActive && !isWordPast) {
+                        if (hEffect === 'karaoke-smooth-white') {
+                          wordStyle.opacity = 1;
+                          wordStyle.color = '#ffffff';
+                        } else {
+                          wordStyle.opacity = 0.5;
+                        }
+                        wordStyle.transform = 'scale(1)';
+                      } else if (isWordPast) {
+                        if (hEffect === 'karaoke-fill') {
+                          const hBg = renderConfig.highlightBackground || '#fb923c';
+                          wordStyle.backgroundColor = hBg;
+                          wordStyle.color = '#000';
+                          wordStyle.padding = '2px 6px';
+                          wordStyle.borderRadius = '4px';
+                          wordStyle.opacity = 1;
+                        } else if (hEffect === 'karaoke-smooth' || hEffect === 'karaoke-smooth-white') {
+                          wordStyle.color = renderConfig.highlightColor || '#fb923c';
+                          wordStyle.opacity = 1;
+                        } else {
+                          if (preset === 'custom') {
+                            wordStyle.color = renderConfig.fontColor;
+                          }
+                          wordStyle.opacity = 1;
+                        }
+                      }
+
+                      if (isWordActive) {
+                        const hColor = renderConfig.highlightColor || '#fb923c';
+                        const hBg = renderConfig.highlightBackground || '#fb923c';
+
+                        if (hEffect === 'karaoke-smooth' || hEffect === 'karaoke-smooth-white') {
+                          const wDuration = Math.max(0.01, wEnd - wStart);
+                          const elapsed = currentTime - wStart;
+                          const progress = Math.min(100, Math.max(0, (elapsed / wDuration) * 100));
+
+                          const targetColor = hEffect === 'karaoke-smooth-white' ? '#ffffff' : (renderConfig.fontColor || '#ffffff');
+                          wordStyle.backgroundImage = `linear-gradient(90deg, ${hColor} ${progress}%, ${targetColor} ${progress}%)`;
+                          wordStyle.backgroundClip = 'text';
+                          wordStyle.WebkitBackgroundClip = 'text';
+                          wordStyle.color = 'transparent';
+                          wordStyle.WebkitTextFillColor = 'transparent';
+                          wordStyle.textShadow = 'none';
+                        } else if (hEffect === 'karaoke' || hEffect === 'color') {
+                          wordStyle.color = hColor;
+                          wordStyle.textShadow = `0 0 10px ${hColor}`;
+                        } else if (hEffect === 'karaoke-neon') {
+                          wordStyle.color = '#fff';
+                          wordStyle.textShadow = `0 0 5px #fff, 0 0 10px #fff, 0 0 20px ${hColor}, 0 0 35px ${hColor}`;
+                        } else if (hEffect === 'karaoke-scale') {
+                          wordStyle.color = hColor;
+                          wordStyle.transform = 'scale(1.3)';
+                        } else if (hEffect === 'karaoke-underline') {
+                          wordStyle.color = hColor;
+                          wordStyle.textDecoration = (wordStyle.textDecoration || '') + ' underline';
+                          wordStyle.textDecorationColor = hColor;
+                          wordStyle.textUnderlineOffset = '4px';
+                        } else if (hEffect === 'karaoke-bounce') {
+                          wordStyle.color = hColor;
+                          wordStyle.transform = 'translateY(-10px)';
+                        } else if (hEffect === 'karaoke-fill') {
+                          wordStyle.backgroundColor = hBg;
+                          wordStyle.color = '#000';
+                          wordStyle.padding = '2px 6px';
+                          wordStyle.borderRadius = '4px';
+                        } else if (hEffect === 'karaoke-outline') {
+                          wordStyle.color = 'transparent';
+                          wordStyle.WebkitTextStroke = `2px ${hColor}`;
+                        } else if (hEffect === 'karaoke-shadow') {
+                          wordStyle.color = hColor;
+                          wordStyle.textShadow = '3px 3px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000';
+                        } else if (hEffect === 'karaoke-gradient') {
+                          wordStyle.background = `linear-gradient(90deg, ${hColor}, ${hBg})`;
+                          wordStyle.WebkitBackgroundClip = 'text';
+                          wordStyle.WebkitTextFillColor = 'transparent';
+                        } else if (hEffect === 'karaoke-wave') {
+                          wordStyle.color = hColor;
+                          wordStyle.animation = 'bounce 0.3s ease infinite';
+                        } else if (hEffect === 'karaoke-pill') {
+                          wordStyle.backgroundColor = hBg;
+                          wordStyle.color = '#000';
+                          wordStyle.padding = '4px 16px';
+                          wordStyle.borderRadius = '9999px';
+                        } else if (hEffect === 'karaoke-box') {
+                          wordStyle.backgroundColor = hBg;
+                          wordStyle.color = '#000';
+                          wordStyle.padding = '4px 8px';
+                          wordStyle.borderRadius = '0';
+                        } else if (hEffect === 'karaoke-rounded') {
+                          wordStyle.backgroundColor = hBg;
+                          wordStyle.color = '#000';
+                          wordStyle.padding = '4px 12px';
+                          wordStyle.borderRadius = '12px';
+                        } else if (hEffect === 'karaoke-glass') {
+                          wordStyle.backgroundColor = 'rgba(255, 255, 255, 0.1)';
+                          wordStyle.color = '#fff';
+                          wordStyle.padding = '4px 12px';
+                          wordStyle.borderRadius = '8px';
+                          wordStyle.backdropFilter = 'blur(4px)';
+                          wordStyle.border = '1px solid rgba(255, 255, 255, 0.3)';
+                          wordStyle.boxShadow = '0 4px 6px rgba(0, 0, 0, 0.1)';
+                        } else if (hEffect === 'karaoke-neon-multi') {
+                          wordStyle.color = '#fff';
+                          wordStyle.textShadow = '0 0 5px #fff, 0 0 10px #fff, 0 0 20px #ff00de, 0 0 35px #00ffff, 0 0 40px #ff00de';
+                        } else if (hEffect === 'karaoke-soft-glow') {
+                          wordStyle.color = hColor;
+                          wordStyle.textShadow = `0 0 5px ${hColor}, 0 0 15px ${hColor}, 0 0 30px ${hColor}`;
+                        } else if (hEffect === 'karaoke-3d') {
+                          wordStyle.textShadow = `1px 1px 0px #ccc, 2px 2px 0px #bbb, 3px 3px 0px #aaa, 4px 4px 0px rgba(0,0,0,0.5)`;
+                        } else if (hEffect === 'karaoke-emboss') {
+                          wordStyle.color = '#ebebeb';
+                          wordStyle.textShadow = '1px 2px 3px rgba(255,255,255,0.8), -1px -2px 3px rgba(0,0,0,0.8)';
+                        } else if (hEffect === 'karaoke-chrome') {
+                          wordStyle.background = 'linear-gradient(to bottom, #ebebeb 50%, #616161 50%, #ebebeb)';
+                          (wordStyle as any).WebkitBackgroundClip = 'text';
+                          wordStyle.color = 'transparent';
+                        } else if (hEffect === 'karaoke-gold') {
+                          wordStyle.background = 'linear-gradient(to bottom, #d4af37, #C5A028)';
+                          (wordStyle as any).WebkitBackgroundClip = 'text';
+                          wordStyle.color = 'transparent';
+                        } else if (hEffect === 'karaoke-fire') {
+                          wordStyle.color = '#fff';
+                          wordStyle.textShadow = '0 -5px 4px #FFC107, 2px -10px 6px #FF9800, -2px -15px 11px #FF5722, 2px -25px 18px #795548';
+                        } else if (hEffect === 'karaoke-frozen') {
+                          wordStyle.color = '#fff';
+                          wordStyle.textShadow = '0 0 5px rgba(255,255,255,0.8), 0 0 10px rgba(255,255,255,0.5), 0 0 20px #03A9F4, 0 0 30px #03A9F4';
+                        } else if (hEffect === 'karaoke-rainbow') {
+                          wordStyle.background = 'linear-gradient(to left, violet, indigo, blue, green, yellow, orange, red)';
+                          (wordStyle as any).WebkitBackgroundClip = 'text';
+                          wordStyle.color = 'transparent';
+                        } else if (hEffect === 'karaoke-mirror') {
+                          wordStyle.transform = 'scaleY(1.3) perspective(500px) rotateX(-10deg)';
+                          wordStyle.textShadow = '0 15px 5px rgba(0,0,0,0.1), 0 -1px 3px rgba(0,0,0,0.3)';
+                        } else if (hEffect === 'karaoke-vhs') {
+                          wordStyle.textShadow = '2px 0 0 rgba(255,0,0,0.7), -2px 0 0 rgba(0,0,255,0.7)';
+                        } else if (hEffect === 'karaoke-retro') {
+                          wordStyle.fontFamily = "'Press Start 2P', cursive";
+                          wordStyle.color = '#ff00ff';
+                          wordStyle.textShadow = '4px 4px 0px #00ffff';
+                        } else if (hEffect === 'karaoke-cyberpunk') {
+                          wordStyle.color = '#fcee0a';
+                          wordStyle.textShadow = '2px 2px 0px #000, -1px -1px 0 #05d9e8';
+                          wordStyle.fontFamily = "'Orbitron', sans-serif";
+                        } else if (hEffect === 'karaoke-hologram') {
+                          wordStyle.color = 'rgba(0, 255, 255, 0.7)';
+                          wordStyle.textShadow = '0 0 5px rgba(0,255,255,0.5)';
+                        } else if (hEffect === 'karaoke-comic') {
+                          wordStyle.fontFamily = "'Bangers', cursive";
+                          wordStyle.color = '#ffcc00';
+                          wordStyle.textShadow = '2px 2px 0px #000, -1px -1px 0 #000';
+                        } else if (hEffect === 'karaoke-glitch-text') {
+                          wordStyle.animation = 'anim-glitch 0.4s infinite linear';
+                        } else if (hEffect === 'karaoke-pulse') {
+                          wordStyle.animation = 'anim-pulse 1s infinite ease-in-out';
+                        } else if (hEffect === 'karaoke-breathe') {
+                          wordStyle.animation = 'anim-breathe 2s infinite ease-in-out';
+                        } else if (hEffect === 'karaoke-float') {
+                          wordStyle.animation = 'anim-float 2s infinite ease-in-out';
+                        } else if (hEffect === 'karaoke-sway') {
+                          wordStyle.animation = 'anim-sway 2s infinite ease-in-out';
+                        } else if (hEffect === 'karaoke-flicker') {
+                          wordStyle.animation = 'anim-flicker 2s infinite linear';
+                        } else if (hEffect === 'karaoke-shake') {
+                          wordStyle.animation = 'anim-shake 0.2s infinite linear';
+                        } else if (hEffect === 'karaoke-wobble') {
+                          wordStyle.animation = 'anim-wobble 1s infinite ease-in-out';
+                        } else if (hEffect === 'karaoke-jello') {
+                          wordStyle.animation = 'anim-jello 1s infinite';
+                        } else if (hEffect === 'karaoke-rubberband') {
+                          wordStyle.animation = 'anim-rubberband 1s infinite';
+                        } else if (hEffect === 'karaoke-heartbeat') {
+                          wordStyle.animation = 'anim-heartbeat 1.3s infinite ease-in-out';
+                        } else if (hEffect === 'karaoke-flash') {
+                          wordStyle.animation = 'anim-flash 1s infinite';
+                        } else if (hEffect === 'karaoke-tada') {
+                          wordStyle.animation = 'anim-tada 1s infinite';
+                        } else if (hEffect === 'karaoke-swing') {
+                          wordStyle.animation = 'anim-swing 2s infinite';
+                        } else if (hEffect === 'karaoke-rotate') {
+                          wordStyle.animation = 'anim-rotate 4s infinite linear';
+                        } else if (hEffect === 'karaoke-spin') {
+                          wordStyle.animation = 'anim-rotate 1s infinite linear';
+                        } else if (hEffect === 'karaoke-glitch') {
+                          wordStyle.animation = 'anim-glitch 0.3s infinite linear';
+                        } else if (hEffect === 'karaoke-typewriter') {
+                          wordStyle.animation = 'typewriter-reveal 0.5s steps(10, end) forwards';
+                          wordStyle.whiteSpace = 'nowrap';
+                          wordStyle.overflow = 'hidden';
+                          wordStyle.display = 'inline-block';
+                          wordStyle.verticalAlign = 'bottom';
+                        } else if (hEffect === 'karaoke-fade') {
+                          wordStyle.animation = 'trans-fade-in 0.4s cubic-bezier(0.4, 0, 0.2, 1) forwards';
+                        } else if (hEffect === 'karaoke-slide') {
+                          wordStyle.animation = 'trans-slide-in 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards';
+                        } else if (hEffect === 'karaoke-drop') {
+                          wordStyle.animation = 'trans-drop-in 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) forwards';
+                        } else if (hEffect === 'karaoke-lightspeed') {
+                          wordStyle.animation = 'trans-lightspeed-in 0.5s ease-out forwards';
+                        } else if (hEffect === 'karaoke-roll') {
+                          wordStyle.animation = 'trans-roll-in 0.5s ease-out forwards';
+                        } else if (hEffect === 'karaoke-zoom') {
+                          wordStyle.animation = 'trans-zoom-in 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) forwards';
+                        } else if (hEffect === 'karaoke-elastic') {
+                          wordStyle.animation = 'trans-elastic-in 0.7s ease-out forwards';
+                        } else if (hEffect === 'karaoke-scale-rotate') {
+                          wordStyle.animation = 'trans-scale-rotate-in 0.5s ease-out forwards';
+                        } else if (hEffect === 'karaoke-flip') {
+                          wordStyle.animation = 'trans-flip-in 0.5s ease-out forwards';
+                        } else if (hEffect === 'karaoke-rotate-in') {
+                          wordStyle.animation = 'trans-rotate-in 0.5s ease-out forwards';
+                        } else if (hEffect === 'karaoke-spiral') {
+                          wordStyle.animation = 'trans-spiral-in 0.6s ease-out forwards';
+                        } else if (hEffect === 'karaoke-blur') {
+                          wordStyle.animation = 'trans-blur-in 0.4s ease-out forwards';
+                        } else if (hEffect === 'karaoke-shatter') {
+                          wordStyle.animation = 'trans-shatter-in 0.5s ease-out forwards';
+                        } else if (['karaoke-blue', 'karaoke-purple', 'karaoke-green', 'karaoke-pink', 'karaoke-cyan', 'karaoke-glow-blue', 'karaoke-glow-pink'].includes(hEffect || '')) {
+                          wordStyle.color = hColor;
+                          wordStyle.textShadow = `0 0 10px ${hColor}`;
+                          if (hEffect?.includes('glow')) {
+                            wordStyle.textShadow = `0 0 5px ${hColor}, 0 0 15px ${hColor}, 0 0 30px ${hColor}`;
+                          }
+                        }
+                      }
+
+                      const element = (
+                        <span key={wIdx} className="inline-block" style={wordStyle}>
+                          {wText}
+                        </span>
+                      );
+
+                      return shouldAddSpace ? <React.Fragment key={wIdx}>{element}{' '}</React.Fragment> : element;
+                    });
+                };
+
+                const applyLineHighlightStyles = (targetStyles: React.CSSProperties) => {
+                  const hEffect = renderConfig.highlightEffect;
+                  if (hEffect === 'karaoke' || hEffect?.startsWith('karaoke-')) {
+                    const hColor = renderConfig.highlightColor || '#fb923c';
+                    const hBg = renderConfig.highlightBackground || '#fb923c';
+                    targetStyles.color = hColor;
+                    if (hEffect === 'karaoke-neon') targetStyles.textShadow = `0 0 10px ${hColor}, 0 0 20px ${hColor}`;
+                    if (hEffect === 'karaoke-scale') targetStyles.transform = (targetStyles.transform || '') + ' scale(1.1)';
+                    if (hEffect === 'karaoke-underline') targetStyles.textDecoration = 'underline';
+                    if (hEffect === 'karaoke-bounce') targetStyles.transform = (targetStyles.transform || '') + ' translateY(-5px)';
+                    if (hEffect === 'karaoke-fill') { targetStyles.backgroundColor = hBg; targetStyles.color = '#000'; targetStyles.padding = '4px 12px'; targetStyles.borderRadius = '6px'; }
+                    if (hEffect === 'karaoke-outline') { targetStyles.color = 'transparent'; (targetStyles as any).WebkitTextStroke = `2px ${hColor}`; }
+                    if (hEffect === 'karaoke-shadow') targetStyles.textShadow = `3px 3px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000`;
+                    if (hEffect === 'karaoke-gradient') { targetStyles.background = `linear-gradient(90deg, ${hColor}, ${hBg})`; (targetStyles as any).WebkitBackgroundClip = 'text'; (targetStyles as any).WebkitTextFillColor = 'transparent'; }
+                    if (['karaoke-pill', 'karaoke-box', 'karaoke-rounded'].includes(hEffect!)) {
+                      targetStyles.backgroundColor = hBg;
+                      targetStyles.color = '#000';
+                      targetStyles.padding = '4px 16px';
+                      targetStyles.borderRadius = hEffect === 'karaoke-pill' ? '9999px' : hEffect === 'karaoke-rounded' ? '12px' : '0';
+                    }
+                    if (hEffect?.includes('glow')) {
+                      targetStyles.textShadow = `0 0 10px ${hColor}, 0 0 20px ${hColor}`;
+                    }
+                  } else if (hEffect === 'scale' || hEffect === 'color') {
+                    targetStyles.color = renderConfig.highlightColor || '#fb923c';
+                  } else if (hEffect === 'background') {
+                    targetStyles.backgroundColor = (renderConfig.highlightBackground || '#fb923c') + '4D';
+                    targetStyles.padding = '0 10px';
+                    targetStyles.borderRadius = '8px';
+                  } else if (hEffect === 'glow') {
+                    const hColor = renderConfig.highlightColor || '#fb923c';
+                    targetStyles.color = hColor;
+                    targetStyles.textShadow = `0 0 10px ${hColor}, 0 0 20px ${hColor}`;
+                  }
+                };
+
+                textContent = applyLineCasing(line.text);
+
+                // Keep main lyric highlight steady throughout the active line window (never toggle off/on when x-bg shows/hides)
+                const isMainHighlighted = isActive && currentTime >= line.time;
+
+                if (isMainHighlighted && renderConfig.textAnimation === 'typewriter') {
                   textContent = textContent.substring(0, Math.max(0, Math.floor((currentTime - line.time) * 35)));
                 }
 
-                // --- Highlight Effect Logic ---
-                // If we have word-level data and exact highlight effect (e.g. Karaoke)
-                // We render words individually.
                 let contentRender: React.ReactNode = textContent;
-
                 if (isActive && renderConfig.highlightEffect !== 'none') {
                   const hEffect = renderConfig.highlightEffect;
                   const hasWords = line.words && line.words.length > 0;
-
                   if ((hEffect === 'karaoke' || hEffect?.startsWith('karaoke-')) && hasWords) {
-                    // Word-level Karaoke with variants
-                    contentRender = line.words!
-                      .filter(w => w.text === '\n' || w.text.trim().length > 0)
-                      .map((w, wIdx, arr) => {
-                        if (w.text === '\n') return <br key={wIdx} />;
-
-                        // Apply Casing to individual words
-                        let wText = w.text.trim();
-                        if (casing === 'upper') wText = wText.toUpperCase();
-                        else if (casing === 'lower') wText = wText.toLowerCase();
-                        else if (casing === 'title') wText = wText.replace(/\w\S*/g, (txt) => txt.charAt(0).toUpperCase() + txt.substr(1).toLowerCase());
-                        else if (casing === 'sentence') {
-                          const lower = wText.toLowerCase();
-                          wText = (wIdx === 0) ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
-                        }
-                        else if (casing === 'invert') wText = wText.replace(/\w\S*/g, (txt) => txt.charAt(0).toLowerCase() + txt.slice(1).toUpperCase());
-
-                        const wStart = w.startTime + lyricOffset;
-                        const wEnd = w.endTime + lyricOffset;
-                        const isWordActive = currentTime >= wStart && currentTime < wEnd;
-                        const isWordPast = currentTime >= wEnd;
-
-                        const hyphenEndRegex = /[-‐‑‒–—―]$/;
-                        const hyphenStartRegex = /^[-‐‑‒–—―]/;
-
-                        let shouldAddSpace = !wText.endsWith(' ');
-
-                        // If current word ends with hyphen, no space.
-                        if (hyphenEndRegex.test(wText.trim())) shouldAddSpace = false;
-
-                        // If next word starts with hyphen, no space.
-                        const nextW = arr[wIdx + 1];
-                        if (nextW && hyphenStartRegex.test(nextW.text.trim())) shouldAddSpace = false;
-                        if (nextW && nextW.text === '\n') shouldAddSpace = false;
-
-                        // Last word of array check
-                        if (wIdx === arr.length - 1) shouldAddSpace = false;
-
-                        // Use inline-block but NO margin. We insert spaces manually.
-                        let wordStyle: React.CSSProperties = { display: 'inline-block' }; // Base style (removed transition for performance)
-
-                        // Apply Global Decoration
-                        if (renderConfig.textDecoration && renderConfig.textDecoration !== 'none') {
-                          wordStyle.textDecoration = renderConfig.textDecoration;
-                        }
-
-                        // Inactive/Future state defaults
-                        if (!isWordActive && !isWordPast) {
-                          if (hEffect === 'karaoke-smooth-white') {
-                            wordStyle.opacity = 1;
-                            wordStyle.color = '#ffffff';
-                          } else {
-                            wordStyle.opacity = 0.5;
-                          }
-                          wordStyle.transform = 'scale(1)';
-                          // Inherit color from preset (parent <p>)
-                        } else if (isWordPast) {
-                          if (hEffect === 'karaoke-fill') {
-                            const hBg = renderConfig.highlightBackground || '#fb923c';
-                            wordStyle.backgroundColor = hBg;
-                            wordStyle.color = '#000';
-                            wordStyle.padding = '2px 6px';
-                            wordStyle.borderRadius = '4px';
-                            wordStyle.opacity = 1;
-                          } else if (hEffect === 'karaoke-smooth' || hEffect === 'karaoke-smooth-white') {
-                            wordStyle.color = renderConfig.highlightColor || '#fb923c';
-                            wordStyle.opacity = 1;
-                          } else {
-                            // Standard Karaoke:
-                            // User Request: Only highlight CURRENT word for presets (non-custom).
-                            // Custom can keep behavior or follow suit.
-                            // If NOT Custom, past words should be normal color (un-highlighted).
-
-                            if (preset === 'custom') {
-                              wordStyle.color = renderConfig.fontColor;
-                            }
-
-                            // wordStyle.color = ... (Remove this to inherit)
-                            wordStyle.opacity = 1;
-                          }
-                        }
-
-                        // Active State Per Effect
-
-                        // Active State Per Effect
-                        if (isWordActive) {
-                          const hColor = renderConfig.highlightColor || '#fb923c';
-                          const hBg = renderConfig.highlightBackground || '#fb923c';
-
-                          if (hEffect === 'karaoke-smooth' || hEffect === 'karaoke-smooth-white') {
-                            const duration = w.endTime - w.startTime;
-                            const elapsed = currentTime - wStart;
-                            const progress = Math.min(100, Math.max(0, (elapsed / duration) * 100));
-
-                            const targetColor = hEffect === 'karaoke-smooth-white' ? '#ffffff' : (renderConfig.fontColor || '#ffffff');
-                            wordStyle.backgroundImage = `linear-gradient(90deg, ${hColor} ${progress}%, ${targetColor} ${progress}%)`;
-                            wordStyle.backgroundClip = 'text';
-                            wordStyle.WebkitBackgroundClip = 'text';
-                            wordStyle.color = 'transparent';
-                            wordStyle.WebkitTextFillColor = 'transparent';
-                            wordStyle.textShadow = 'none';
-                          } else if (hEffect === 'karaoke' || hEffect === 'color') {
-                            wordStyle.color = hColor;
-                            wordStyle.textShadow = `0 0 10px ${hColor}`;
-                          } else if (hEffect === 'karaoke-neon') {
-                            wordStyle.color = '#fff';
-                            wordStyle.textShadow = `0 0 5px #fff, 0 0 10px #fff, 0 0 20px ${hColor}, 0 0 35px ${hColor}`;
-                          } else if (hEffect === 'karaoke-scale') {
-                            wordStyle.color = hColor;
-                            wordStyle.transform = 'scale(1.3)';
-                          } else if (hEffect === 'karaoke-underline') {
-                            wordStyle.color = hColor;
-                            wordStyle.textDecoration = (wordStyle.textDecoration || '') + ' underline';
-                            wordStyle.textDecorationColor = hColor;
-                            wordStyle.textUnderlineOffset = '4px';
-                          } else if (hEffect === 'karaoke-bounce') {
-                            wordStyle.color = hColor;
-                            wordStyle.transform = 'translateY(-10px)';
-                          } else if (hEffect === 'karaoke-fill') {
-                            wordStyle.backgroundColor = hBg;
-                            wordStyle.color = '#000';
-                            wordStyle.padding = '2px 6px';
-                            wordStyle.borderRadius = '4px';
-                          } else if (hEffect === 'karaoke-outline') {
-                            wordStyle.color = 'transparent';
-                            wordStyle.WebkitTextStroke = `2px ${hColor}`;
-                          } else if (hEffect === 'karaoke-shadow') {
-                            wordStyle.color = hColor;
-                            wordStyle.textShadow = '3px 3px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000';
-                          } else if (hEffect === 'karaoke-gradient') {
-                            wordStyle.background = `linear-gradient(90deg, ${hColor}, ${hBg})`;
-                            wordStyle.WebkitBackgroundClip = 'text';
-                            wordStyle.WebkitTextFillColor = 'transparent';
-                          } else if (hEffect === 'karaoke-wave') {
-                            wordStyle.color = hColor;
-                            wordStyle.animation = 'bounce 0.3s ease infinite';
-                          } else if (hEffect === 'karaoke-pill') {
-                            wordStyle.backgroundColor = hBg;
-                            wordStyle.color = '#000';
-                            wordStyle.padding = '4px 16px';
-                            wordStyle.borderRadius = '9999px';
-                          } else if (hEffect === 'karaoke-box') {
-                            wordStyle.backgroundColor = hBg;
-                            wordStyle.color = '#000';
-                            wordStyle.padding = '4px 8px';
-                            wordStyle.borderRadius = '0';
-                          } else if (hEffect === 'karaoke-rounded') {
-                            wordStyle.backgroundColor = hBg;
-                            wordStyle.color = '#000';
-                            wordStyle.padding = '4px 12px';
-                            wordStyle.padding = '4px 12px';
-                            wordStyle.borderRadius = '12px';
-                          } else if (hEffect === 'karaoke-glass') {
-                            // Glass Effect
-                            wordStyle.backgroundColor = 'rgba(255, 255, 255, 0.1)';
-                            wordStyle.color = '#fff';
-                            wordStyle.padding = '4px 12px';
-                            wordStyle.borderRadius = '8px';
-                            wordStyle.backdropFilter = 'blur(4px)';
-                            wordStyle.border = '1px solid rgba(255, 255, 255, 0.3)';
-                            wordStyle.boxShadow = '0 4px 6px rgba(0, 0, 0, 0.1)';
-                          } else if (hEffect === 'karaoke-neon-multi') {
-                            wordStyle.color = '#fff';
-                            wordStyle.textShadow = '0 0 5px #fff, 0 0 10px #fff, 0 0 20px #ff00de, 0 0 35px #00ffff, 0 0 40px #ff00de';
-                          } else if (hEffect === 'karaoke-soft-glow') {
-                            wordStyle.color = hColor;
-                            wordStyle.textShadow = `0 0 5px ${hColor}, 0 0 15px ${hColor}, 0 0 30px ${hColor}`;
-                          } else if (hEffect === 'karaoke-3d') {
-                            wordStyle.textShadow = `1px 1px 0px #ccc, 2px 2px 0px #bbb, 3px 3px 0px #aaa, 4px 4px 0px rgba(0,0,0,0.5)`;
-                          } else if (hEffect === 'karaoke-emboss') {
-                            wordStyle.color = '#ebebeb';
-                            wordStyle.textShadow = '1px 2px 3px rgba(255,255,255,0.8), -1px -2px 3px rgba(0,0,0,0.8)';
-                          } else if (hEffect === 'karaoke-chrome') {
-                            wordStyle.background = 'linear-gradient(to bottom, #ebebeb 50%, #616161 50%, #ebebeb)';
-                            (wordStyle as any).WebkitBackgroundClip = 'text';
-                            wordStyle.color = 'transparent';
-                          } else if (hEffect === 'karaoke-gold') {
-                            wordStyle.background = 'linear-gradient(to bottom, #d4af37, #C5A028)';
-                            (wordStyle as any).WebkitBackgroundClip = 'text';
-                            wordStyle.color = 'transparent';
-                          } else if (hEffect === 'karaoke-fire') {
-                            wordStyle.color = '#fff';
-                            wordStyle.textShadow = '0 -5px 4px #FFC107, 2px -10px 6px #FF9800, -2px -15px 11px #FF5722, 2px -25px 18px #795548';
-                          } else if (hEffect === 'karaoke-frozen') {
-                            wordStyle.color = '#fff';
-                            wordStyle.textShadow = '0 0 5px rgba(255,255,255,0.8), 0 0 10px rgba(255,255,255,0.5), 0 0 20px #03A9F4, 0 0 30px #03A9F4';
-                          } else if (hEffect === 'karaoke-rainbow') {
-                            wordStyle.background = 'linear-gradient(to left, violet, indigo, blue, green, yellow, orange, red)';
-                            (wordStyle as any).WebkitBackgroundClip = 'text';
-                            wordStyle.color = 'transparent';
-                          } else if (hEffect === 'karaoke-mirror') {
-                            wordStyle.transform = 'scaleY(1.3) perspective(500px) rotateX(-10deg)';
-                            wordStyle.textShadow = '0 15px 5px rgba(0,0,0,0.1), 0 -1px 3px rgba(0,0,0,0.3)';
-                          } else if (hEffect === 'karaoke-vhs') {
-                            wordStyle.textShadow = '2px 0 0 rgba(255,0,0,0.7), -2px 0 0 rgba(0,0,255,0.7)';
-                          } else if (hEffect === 'karaoke-retro') {
-                            wordStyle.fontFamily = "'Press Start 2P', cursive";
-                            wordStyle.color = '#ff00ff';
-                            wordStyle.textShadow = '4px 4px 0px #00ffff';
-                          } else if (hEffect === 'karaoke-cyberpunk') {
-                            wordStyle.color = '#fcee0a';
-                            wordStyle.textShadow = '2px 2px 0px #000, -1px -1px 0 #05d9e8';
-                            wordStyle.fontFamily = "'Orbitron', sans-serif";
-                          } else if (hEffect === 'karaoke-hologram') {
-                            wordStyle.color = 'rgba(0, 255, 255, 0.7)';
-                            wordStyle.textShadow = '0 0 5px rgba(0,255,255,0.5)';
-                          } else if (hEffect === 'karaoke-comic') {
-                            wordStyle.fontFamily = "'Bangers', cursive";
-                            wordStyle.color = '#ffcc00';
-                            wordStyle.textShadow = '2px 2px 0px #000, -1px -1px 0 #000';
-                          } else if (hEffect === 'karaoke-glitch-text') {
-                            wordStyle.animation = 'anim-glitch 0.4s infinite linear';
-                          } else if (hEffect === 'karaoke-pulse') {
-                            wordStyle.animation = 'anim-pulse 1s infinite ease-in-out';
-                          } else if (hEffect === 'karaoke-breathe') {
-                            wordStyle.animation = 'anim-breathe 2s infinite ease-in-out';
-                          } else if (hEffect === 'karaoke-float') {
-                            wordStyle.animation = 'anim-float 2s infinite ease-in-out';
-                          } else if (hEffect === 'karaoke-sway') {
-                            wordStyle.animation = 'anim-sway 2s infinite ease-in-out';
-                          } else if (hEffect === 'karaoke-flicker') {
-                            wordStyle.animation = 'anim-flicker 2s infinite linear';
-                          } else if (hEffect === 'karaoke-shake') {
-                            wordStyle.animation = 'anim-shake 0.2s infinite linear';
-                          } else if (hEffect === 'karaoke-wobble') {
-                            wordStyle.animation = 'anim-wobble 1s infinite ease-in-out';
-                          } else if (hEffect === 'karaoke-jello') {
-                            wordStyle.animation = 'anim-jello 1s infinite';
-                          } else if (hEffect === 'karaoke-rubberband') {
-                            wordStyle.animation = 'anim-rubberband 1s infinite';
-                          } else if (hEffect === 'karaoke-heartbeat') {
-                            wordStyle.animation = 'anim-heartbeat 1.3s infinite ease-in-out';
-                          } else if (hEffect === 'karaoke-flash') {
-                            wordStyle.animation = 'anim-flash 1s infinite';
-                          } else if (hEffect === 'karaoke-tada') {
-                            wordStyle.animation = 'anim-tada 1s infinite';
-                          } else if (hEffect === 'karaoke-swing') {
-                            wordStyle.animation = 'anim-swing 2s infinite';
-                          } else if (hEffect === 'karaoke-rotate') {
-                            wordStyle.animation = 'anim-rotate 4s infinite linear';
-                          } else if (hEffect === 'karaoke-spin') {
-                            wordStyle.animation = 'anim-rotate 1s infinite linear';
-                          } else if (hEffect === 'karaoke-glitch') {
-                            wordStyle.animation = 'anim-glitch 0.3s infinite linear';
-                          } else if (hEffect === 'karaoke-typewriter') {
-                            // Web Preview Approximation using clip-path steps
-                            wordStyle.animation = 'typewriter-reveal 0.5s steps(10, end) forwards';
-                            wordStyle.whiteSpace = 'nowrap';
-                            wordStyle.overflow = 'hidden';
-                            wordStyle.display = 'inline-block';
-                            wordStyle.verticalAlign = 'bottom';
-                            // Note: steps(10) is an approximation since we don't know char count here easily without more logic.
-                            // Ideally this would be dynamic style based on word length.
-                          }
-                          else if (hEffect === 'karaoke-fade') {
-                            wordStyle.animation = 'trans-fade-in 0.4s cubic-bezier(0.4, 0, 0.2, 1) forwards';
-                          } else if (hEffect === 'karaoke-slide') {
-                            wordStyle.animation = 'trans-slide-in 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards';
-                          } else if (hEffect === 'karaoke-drop') {
-                            wordStyle.animation = 'trans-drop-in 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) forwards';
-                          } else if (hEffect === 'karaoke-lightspeed') {
-                            wordStyle.animation = 'trans-lightspeed-in 0.5s ease-out forwards';
-                          } else if (hEffect === 'karaoke-roll') {
-                            wordStyle.animation = 'trans-roll-in 0.5s ease-out forwards';
-                          } else if (hEffect === 'karaoke-zoom') {
-                            wordStyle.animation = 'trans-zoom-in 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) forwards';
-                          } else if (hEffect === 'karaoke-elastic') {
-                            wordStyle.animation = 'trans-elastic-in 0.7s ease-out forwards';
-                          } else if (hEffect === 'karaoke-scale-rotate') {
-                            wordStyle.animation = 'trans-scale-rotate-in 0.5s ease-out forwards';
-                          } else if (hEffect === 'karaoke-flip') {
-                            wordStyle.animation = 'trans-flip-in 0.5s ease-out forwards';
-                          } else if (hEffect === 'karaoke-rotate-in') {
-                            wordStyle.animation = 'trans-rotate-in 0.5s ease-out forwards';
-                          } else if (hEffect === 'karaoke-spiral') {
-                            wordStyle.animation = 'trans-spiral-in 0.6s ease-out forwards';
-                          } else if (hEffect === 'karaoke-blur') {
-                            wordStyle.animation = 'trans-blur-in 0.4s ease-out forwards';
-                          } else if (hEffect === 'karaoke-shatter') {
-                            wordStyle.animation = 'trans-shatter-in 0.5s ease-out forwards';
-                          }
-
-                          // Handle legacy color names by mapping them to use the custom color if user wants, 
-                          // or keep them hardcoded. For now, let's make them respect the custom color 
-                          // effectively treating the preset name as just a "style" of effect but allowing color override.
-                          // However, to keep it simple, I'll update the explicit color ones to use defaults BUT
-                          // since the user now has a color picker, they probably want that color to apply everywhere.
-                          // I will update the "karaoke-blue", "purple" etc to just be aliases for standard colored styling
-                          // but using the user's SELECTED color if they changed it, or defaults if they didn't.
-                          // actually, the prompt implies "pilihlah highlight effect ini untuk mengatur highlight font"
-                          // so all effects should respect the color picker.
-
-                          else if (['karaoke-blue', 'karaoke-purple', 'karaoke-green', 'karaoke-pink', 'karaoke-cyan', 'karaoke-glow-blue', 'karaoke-glow-pink'].includes(hEffect || '')) {
-                            wordStyle.color = hColor;
-                            wordStyle.textShadow = `0 0 10px ${hColor}`;
-                            if (hEffect?.includes('glow')) {
-                              wordStyle.textShadow = `0 0 5px ${hColor}, 0 0 15px ${hColor}, 0 0 30px ${hColor}`;
-                            }
-                          }
-                        }
-
-                        const element = (
-                          <span key={wIdx} className="inline-block" style={wordStyle}>
-                            {wText}
-                          </span>
-                        );
-
-                        return shouldAddSpace ? <React.Fragment key={wIdx}>{element}{' '}</React.Fragment> : element;
-                      });
-                  } else if (hEffect === 'karaoke' || hEffect?.startsWith('karaoke-')) {
-                    // Fallback Karaoke (Line Fill)
-                    const hColor = renderConfig.highlightColor || '#fb923c';
-                    const hBg = renderConfig.highlightBackground || '#fb923c';
-
-                    textEffectStyles.color = hColor;
-
-                    if (hEffect === 'karaoke-neon') textEffectStyles.textShadow = `0 0 10px ${hColor}, 0 0 20px ${hColor}`;
-                    if (hEffect === 'karaoke-scale') textEffectStyles.transform = (textEffectStyles.transform || '') + ' scale(1.1)';
-                    if (hEffect === 'karaoke-underline') textEffectStyles.textDecoration = 'underline';
-                    if (hEffect === 'karaoke-bounce') textEffectStyles.transform = (textEffectStyles.transform || '') + ' translateY(-5px)';
-                    if (hEffect === 'karaoke-fill') { textEffectStyles.backgroundColor = hBg; textEffectStyles.color = '#000'; textEffectStyles.padding = '4px 12px'; textEffectStyles.borderRadius = '6px'; }
-                    if (hEffect === 'karaoke-outline') { textEffectStyles.color = 'transparent'; (textEffectStyles as any).WebkitTextStroke = `2px ${hColor}`; }
-                    if (hEffect === 'karaoke-shadow') textEffectStyles.textShadow = `3px 3px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000`;
-                    if (hEffect === 'karaoke-gradient') { textEffectStyles.background = `linear-gradient(90deg, ${hColor}, ${hBg})`; (textEffectStyles as any).WebkitBackgroundClip = 'text'; (textEffectStyles as any).WebkitTextFillColor = 'transparent'; }
-
-                    if (['karaoke-pill', 'karaoke-box', 'karaoke-rounded'].includes(hEffect!)) {
-                      textEffectStyles.backgroundColor = hBg;
-                      textEffectStyles.color = '#000';
-                      textEffectStyles.padding = '4px 16px';
-                      textEffectStyles.borderRadius = hEffect === 'karaoke-pill' ? '9999px' : hEffect === 'karaoke-rounded' ? '12px' : '0';
-                    }
-                    if (hEffect?.includes('glow')) {
-                      textEffectStyles.textShadow = `0 0 10px ${hColor}, 0 0 20px ${hColor}`;
-                    }
-
-                  } else if (hEffect === 'scale') {
-                    textEffectStyles.color = renderConfig.highlightColor || '#fb923c';
-                  } else if (renderConfig.highlightEffect === 'background') {
-                    textEffectStyles.backgroundColor = (renderConfig.highlightBackground || '#fb923c') + '4D'; // 30% alpha roughly
-                    textEffectStyles.padding = '0 10px';
-                    textEffectStyles.borderRadius = '8px';
+                    contentRender = buildKaraokeWordsNode(line.words!);
+                  } else if (isMainHighlighted) {
+                    applyLineHighlightStyles(textEffectStyles);
                   }
                 }
 
-                const lineFontScale = (renderConfig.lyricDisplayMode === 'static-all' || isActive)
+                // Attached background vocal sub-lines (x-bg):
+                // In 'auto' mode while the parent line is active, reserve stable non-overlapping slots
+                // and animate only opacity so the main lyric text never jumps or blinks when x-bg fades in/out.
+                const bgRenderSlots: { bg: LyricLine; state: ReturnType<typeof getBgVocalState> }[][] = (() => {
+                  if (bgVocalMode === 'always-hide' || !line.bgLines || line.bgLines.length === 0) {
+                    return [];
+                  }
+                  if (renderConfig.lyricDisplayMode === 'static-all') {
+                    if (bgVocalMode !== 'always-show') return [];
+                    return line.bgLines.map(bg => [{
+                      bg,
+                      state: { visible: true, alpha: 0.72, isActive: false, start: bg.time, end: bg.endTime ?? bg.time },
+                    }]);
+                  }
+                  if (bgVocalMode === 'always-show') {
+                    return line.bgLines.map(bg => [{
+                      bg,
+                      state: getBgVocalState(bg, currentTime, 'always-show'),
+                    }]);
+                  }
+                  // bgVocalMode === 'auto'
+                  if (!isActive) {
+                    return line.bgLines
+                      .map(bg => ({ bg, state: getBgVocalState(bg, currentTime, 'auto') }))
+                      .filter(item => item.state.visible)
+                      .map(item => [item]);
+                  }
+                  return packBgSubLineSlots(line.bgLines).map(slot =>
+                    slot.map(bg => ({
+                      bg,
+                      state: getBgVocalState(bg, currentTime, 'auto'),
+                    }))
+                  );
+                })();
+
+                const baseScale = (renderConfig.lyricDisplayMode === 'static-all' || isActive)
                   ? (renderConfig.fontSizeScale || 1)
                   : (renderConfig.secondaryFontSizeScale ?? 1);
+                const lineFontScale = line.isBg ? baseScale * 0.72 : baseScale;
+                const standaloneBgState = line.isBg && renderConfig.lyricDisplayMode !== 'static-all'
+                  ? getBgVocalState(line, currentTime, bgVocalMode)
+                  : null;
 
                 return (
-                  <p
+                  <div
                     key={idx}
                     data-lyric-active={isActive ? "true" : "false"}
                     className={`lyric-line ${containerClass} ${isActive ? activeClass : inactiveClass}`}
                     style={{
                       // @ts-ignore
                       '--fs-scale': lineFontScale,
+                      ...(standaloneBgState && bgVocalMode === 'auto' ? { opacity: standaloneBgState.alpha } : {}),
                     }}
                     onClick={() => {
                       if (isActive) {
@@ -4494,17 +4963,83 @@ function App() {
                       }
                     }}
                   >
-                    <span className={`inline-block ${isActive && renderConfig.textAnimation !== 'none' && renderConfig.textAnimation !== 'typewriter' ? `text-anim-${renderConfig.textAnimation}` : ''}`}>
+                    {(renderConfig.showSongPart ?? true) && line.part && !line.isBg && (
+                      <div
+                        className="lyric-song-part font-bold uppercase tracking-[0.18em] mb-1.5 select-none pointer-events-none"
+                        style={{
+                          fontSize: renderConfig.lyricDisplayMode === 'static-all' ? '0.65em' : '0.36em',
+                          lineHeight: 1.2,
+                          color: renderConfig.highlightColor || '#fb923c',
+                          opacity: isActive || renderConfig.lyricDisplayMode === 'static-all' ? 0.92 : 0.6,
+                          fontFamily: (renderConfig.fontFamily === 'CustomFont') ? 'CustomFont, sans-serif' : renderConfig.fontFamily,
+                        }}
+                      >
+                        {line.part}
+                      </div>
+                    )}
+                    <span className={`inline-block ${isMainHighlighted && renderConfig.textAnimation !== 'none' && renderConfig.textAnimation !== 'typewriter' ? `text-anim-${renderConfig.textAnimation}` : ''}`}>
                       <span style={textEffectStyles} className="inline-block">
                         {contentRender}
                       </span>
                     </span>
-                  </p>
+                    {bgRenderSlots.map((slot, slotIdx) => (
+                      <div
+                        key={slotIdx}
+                        className="lyric-bg-line mt-1 grid items-center"
+                        style={{
+                          fontSize: '0.6em',
+                          lineHeight: renderConfig.lyricLineHeight || 1.25,
+                        }}
+                      >
+                        {slot.map(({ bg, state: bgSt }, bgIdx) => {
+                          const bgCased = applyLineCasing(bg.text);
+                          const bgStyles: React.CSSProperties = {
+                            color: renderConfig.fontColor,
+                            fontWeight: (targetStyleMode === 'all' || bgSt.isActive) ? renderConfig.fontWeight : 'normal',
+                            fontStyle: (targetStyleMode === 'all' || bgSt.isActive) ? renderConfig.fontStyle : 'normal',
+                            textDecoration: (targetStyleMode === 'all' || bgSt.isActive) ? renderConfig.textDecoration : undefined,
+                            fontFamily: (renderConfig.fontFamily === 'CustomFont') ? 'CustomFont, sans-serif' : renderConfig.fontFamily,
+                          };
+                          let bgNode: React.ReactNode = bgCased;
+                          if (bgSt.isActive && renderConfig.highlightEffect !== 'none') {
+                            const hEffect = renderConfig.highlightEffect;
+                            if ((hEffect === 'karaoke' || hEffect?.startsWith('karaoke-')) && bg.words && bg.words.length > 0) {
+                              bgNode = buildKaraokeWordsNode(bg.words);
+                            } else {
+                              applyLineHighlightStyles(bgStyles);
+                            }
+                          }
+                          const itemOpacity = bgVocalMode === 'auto'
+                            ? (bgSt.visible ? bgSt.alpha * 0.95 : 0)
+                            : (bgSt.isActive ? 0.95 : 0.65);
+                          return (
+                            <div
+                              key={bgIdx}
+                              aria-hidden={itemOpacity <= 0.01}
+                              style={{
+                                gridArea: '1 / 1',
+                                opacity: itemOpacity,
+                                pointerEvents: itemOpacity <= 0.01 ? 'none' : undefined,
+                              }}
+                            >
+                              <span style={bgStyles} className="inline-block">
+                                {bgNode}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
                 );
               })
               )}
-              <div className={`transition-all duration-500 ${renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0'}`}></div>
+              {!isSubtitleOverlayMode && (
+                <div className={`transition-all duration-500 ${renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0'}`}></div>
+              )}
             </div>
+              );
+            })()
           ) : (
             <div className="text-center text-zinc-400/50 select-none pointer-events-none">
               {!activeSlide && !audioSrc && playlist.length === 0 && preset !== 'none' && (
@@ -4512,14 +5047,16 @@ function App() {
                   <Music size={64} className="opacity-20" />
                   <p>Drag & drop files or load audio & lyrics to start</p>
                   <p className="text-xs opacity-50">Shortcuts: 1 (Load Audio/Video), 2 (Load Lyrics), 3 (Load Font), Space (Play), S / V (Stop)</p>
+                  <p className="text-xs opacity-50">D (Render Settings), O (Minimal Mode), P (Playlist), K (Keyboard Shortcuts)</p>
                 </div>
               )}
             </div>
           )}
         </div>
+        )}
 
         {/* Bottom Controls (Player) */}
-        <div className={`no-minimal-mode-toggle transition-all duration-500 ease-in-out overflow-hidden ${isFooterVisible ? 'max-h-60 opacity-100 translate-y-0' : 'max-h-0 opacity-0 translate-y-4'}`}>
+        <div className={`relative ${openBottomDropdown ? 'z-40 overflow-visible' : 'z-20 overflow-hidden'} no-minimal-mode-toggle transition-all duration-500 ease-in-out ${isFooterVisible ? 'max-h-60 opacity-100 translate-y-0' : 'max-h-0 opacity-0 translate-y-4 overflow-hidden pointer-events-none'}`}>
           <div className="bg-gradient-to-t from-black/60 via-black/30 to-transparent p-4 pb-6 lg:p-6 lg:pb-8">
             <div className="max-w-7xl mx-auto space-y-4">
               {/* Progress Bar */}
@@ -4600,10 +5137,10 @@ function App() {
                 <div className="flex gap-1 justify-center lg:justify-start flex-wrap order-2 lg:order-none w-auto lg:w-full">
                   <label className="p-2 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer transition-colors" title="Load Audio or video (1)">
                     <Music size={18} />
-                    <input type="file" name="audio-file" id="audio-file" accept="audio/*,video/*" className="hidden" onChange={handleAudioUpload} disabled={isRendering} />
+                    <input type="file" name="audio-file" id="audio-file" accept={AUDIO_VIDEO_ACCEPT} className="hidden" onChange={handleAudioUpload} disabled={isRendering} />
                   </label>
                   <div className="flex items-center gap-1">
-                    <label className={`p-2 rounded-lg hover:bg-white/10 cursor-pointer transition-colors ${lyrics.length > 0 ? 'text-purple-400' : 'text-zinc-400 hover:text-white'}`} title="Load Lyrics (.lrc, .srt, .vtt, .ttml, .sub, .txt) (2)">
+                    <label className={`p-2 rounded-lg hover:bg-white/10 cursor-pointer transition-colors ${lyrics.length > 0 ? 'text-purple-400' : 'text-zinc-400 hover:text-white'}`} title="Load Lyrics (.lrc, .elrc, .srt, .vtt, .ttml, .applejson, .lyricsfile, .srv1-3, .ass, .sub, .smi, .txt) (2)">
                       <FileText size={18} />
                       <input type="file" name="lyrics-file" id="lyrics-file" accept={LYRIC_FILE_ACCEPT} className="hidden" onChange={handleLyricsUpload} disabled={isRendering} />
                     </label>
@@ -4687,85 +5224,65 @@ function App() {
                   </div>
 
                   {/* Preset Dropdown (Moved here) */}
-                  <div className="relative group">
-                    <select
-                      value={preset}
-                      onChange={(e) => {
-                        const nextP = e.target.value as VideoPreset;
-                        setPreset(nextP);
+                  <PlayerDropdown<VideoPreset>
+                    id="preset-select"
+                    ariaLabel="Visual Preset"
+                    title="Select Visual Preset"
+                    value={preset}
+                    disabled={isRendering}
+                    isOpen={openBottomDropdown === 'preset'}
+                    onOpenChange={(open) => setOpenBottomDropdown(open ? 'preset' : null)}
+                    groups={PLAYER_PRESET_DROPDOWN_GROUPS}
+                    buttonWidthClass="w-24"
+                    menuWidthClass="w-52"
+                    menuAlign="left"
+                    onChange={(nextP) => {
+                      setPreset(nextP);
+                      const spDef = getSpecialPreset(nextP);
+                      if (spDef?.recommendedFps && renderFps < spDef.recommendedFps) {
+                        setRenderFps(spDef.recommendedFps);
+                      }
 
-                        // Sync Config with Visual Reset (same as Shortcut 'j')
-                        const pConfig = PRESET_DEFINITIONS[nextP];
-                        if (pConfig) {
-                          const visualReset: Partial<RenderConfig> = {
-                            fontFamily: 'sans-serif',
-                            fontSizeScale: 1.0,
-                            fontColor: '#ffffff',
-                            fontWeight: 'bold',
-                            fontStyle: 'normal',
-                            textCase: 'none',
-                            textAlign: 'center',
-                            contentPosition: 'center',
-                            textDecoration: 'none',
-                            textEffect: 'preset',
-                            textAnimation: 'none',
-                            highlightEffect: 'karaoke',
-                            highlightColor: '#fb923c',
-                            highlightBackground: '#fb923c',
-                            useCustomHighlightColors: false,
-                            lyricStyleTarget: 'active-only',
-                            transitionEffect: 'none',
+                      // Sync Config with Visual Reset (same as Shortcut 'j')
+                      const pConfig = PRESET_DEFINITIONS[nextP];
+                      if (pConfig) {
+                        const visualReset: Partial<RenderConfig> = {
+                          fontFamily: 'sans-serif',
+                          fontSizeScale: 1.0,
+                          fontColor: '#ffffff',
+                          fontWeight: 'bold',
+                          fontStyle: 'normal',
+                          textCase: 'none',
+                          textAlign: 'center',
+                          contentPosition: 'center',
+                          textDecoration: 'none',
+                          textEffect: 'preset',
+                          textAnimation: 'none',
+                          highlightEffect: 'karaoke',
+                          highlightColor: '#fb923c',
+                          highlightBackground: '#fb923c',
+                          useCustomHighlightColors: false,
+                          lyricStyleTarget: 'active-only',
+                          transitionEffect: 'none',
+                        };
+
+                        setRenderConfig(curr => {
+                          const nextCurrentScale = pConfig.fontSizeScale ?? 1.0;
+                          const ratio = curr.secondaryFontSizeRatio ?? ((curr.secondaryFontSizeScale ?? 1.0) / (curr.fontSizeScale || 1.0));
+                          const nextSecondaryScale = curr.autoSecondaryFontSize
+                            ? Math.min(3.0, Math.max(0.1, Math.round(nextCurrentScale * ratio * 10) / 10))
+                            : 1.0;
+                          return {
+                            ...curr,
+                            ...visualReset,
+                            secondaryFontSizeScale: nextSecondaryScale,
+                            secondaryFontSizeRatio: curr.autoSecondaryFontSize ? ratio : 1.0,
+                            ...pConfig
                           };
-
-                          setRenderConfig(curr => {
-                            const nextCurrentScale = pConfig.fontSizeScale ?? 1.0;
-                            const ratio = curr.secondaryFontSizeRatio ?? ((curr.secondaryFontSizeScale ?? 1.0) / (curr.fontSizeScale || 1.0));
-                            const nextSecondaryScale = curr.autoSecondaryFontSize
-                              ? Math.min(3.0, Math.max(0.1, Math.round(nextCurrentScale * ratio * 10) / 10))
-                              : 1.0;
-                            return {
-                              ...curr,
-                              ...visualReset,
-                              secondaryFontSizeScale: nextSecondaryScale,
-                              secondaryFontSizeRatio: curr.autoSecondaryFontSize ? ratio : 1.0,
-                              ...pConfig
-                            };
-                          });
-                        }
-                      }}
-                      className="appearance-none bg-zinc-800/50 border border-white/5 text-zinc-300 text-xs rounded-lg px-3 pr-8 h-9 w-24 focus:outline-none focus:border-purple-500 cursor-pointer"
-                      disabled={isRendering}
-                      title="Select Visual Preset"
-                      name="preset"
-                      id="preset-select"
-                      aria-label="Visual Preset"
-                    >
-                      <option value="custom" className="bg-zinc-900 font-bold text-purple-400">Custom ✨</option>
-                      <option value="default" className="bg-zinc-900">Default</option>
-                      <option value="large" className="bg-zinc-900">Big Text</option>
-                      <option value="large_upper" className="bg-zinc-900">Big Text (UP)</option>
-                      <option value="big_center" className="bg-zinc-900">Big Center</option>
-                      <option value="metal" className="bg-zinc-900">Metal</option>
-                      <option value="kids" className="bg-zinc-900">Kids</option>
-                      <option value="sad" className="bg-zinc-900">Sad</option>
-                      <option value="romantic" className="bg-zinc-900">Romantic</option>
-                      <option value="tech" className="bg-zinc-900">Tech</option>
-                      <option value="gothic" className="bg-zinc-900">Gothic</option>
-                      <option value="classic" className="bg-zinc-900">Classic Serif</option>
-                      <option value="monospace" className="bg-zinc-900">Monospace</option>
-                      <option value="testing_up" className="bg-zinc-900">Testing (UP)</option>
-                      <option value="testing" className="bg-zinc-900">Testing</option>
-                      <option value="one_line_up" className="bg-zinc-900">One Line (UP)</option>
-                      <option value="one_line" className="bg-zinc-900">One Line</option>
-                      <option value="slideshow" className="bg-zinc-900">Slideshow</option>
-                      <option value="just_video" className="bg-zinc-900">Just Video</option>
-                      <option value="subtitle" className="bg-zinc-900">Subtitle</option>
-                      <option value="none" className="bg-zinc-900">None</option>
-                    </select>
-                    <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-1 text-zinc-500">
-                      <svg className="fill-current h-3 w-3" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z" /></svg>
-                    </div>
-                  </div>
+                        });
+                      }
+                    }}
+                  />
 
 
                 </div>
@@ -4875,25 +5392,20 @@ function App() {
                     </button>
                   </div>
                   {/* Render Engine Selection */}
-                  <div className="relative group">
-                    <select
-                      value={renderEngine}
-                      onChange={(e) => setRenderEngine(e.target.value as RenderEngine)}
-                      className="appearance-none bg-zinc-800/50 border border-white/5 text-zinc-300 text-xs rounded-lg px-3 pr-8 w-26 h-9 focus:outline-none focus:border-purple-500 cursor-pointer text-ellipsis overflow-hidden"
-                      disabled={isRendering}
-                      title="Select Render Engine"
-                      name="engine"
-                      id="engine-select"
-                      aria-label="Render Engine"
-                    >
-                      <option value="mediarecorder" className="bg-zinc-900">Realtime</option>
-                      <option value="webcodecs" className="bg-zinc-900">WebCodecs</option>
-                      <option value="ffmpeg" className="bg-zinc-900">FFMPEG</option>
-                    </select>
-                    <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-1 text-zinc-500">
-                      <svg className="fill-current h-3 w-3" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z" /></svg>
-                    </div>
-                  </div>
+                  <PlayerDropdown<RenderEngine>
+                    id="engine-select"
+                    ariaLabel="Render Engine"
+                    title="Select Render Engine"
+                    value={renderEngine}
+                    disabled={isRendering}
+                    isOpen={openBottomDropdown === 'engine'}
+                    onOpenChange={(open) => setOpenBottomDropdown(open ? 'engine' : null)}
+                    groups={PLAYER_ENGINE_DROPDOWN_GROUPS}
+                    buttonWidthClass="w-[6.5rem]"
+                    menuWidthClass="min-w-[8.5rem]"
+                    menuAlign="right"
+                    onChange={(nextEngine) => setRenderEngine(nextEngine)}
+                  />
 
                   {/* FPS Selection */}
                   {/* FPS Selection (Hidden) */}
@@ -5097,6 +5609,10 @@ function App() {
             setRenderEngine={setRenderEngine}
             ffmpegCodec={ffmpegCodec}
             setFfmpegCodec={setFfmpegCodec}
+            hasVideoTrack={metadata.backgroundType === 'video'}
+            duration={duration}
+            currentTime={currentTime}
+            onSeek={seekPlayerToTime}
           />
         )
       }

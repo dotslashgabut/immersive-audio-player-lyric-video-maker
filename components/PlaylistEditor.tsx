@@ -14,9 +14,11 @@ import {
     parseTTML,
     parseVTT,
 } from '../utils/parsers';
+import { findActiveLyricIndex, findActiveLyricIndices } from '../utils/lyricVisibility';
 import { useUI } from '../contexts/UIContext';
 import { transcribeAudio } from '../services/geminiService';
 import { extractEmbeddedLyrics } from '../utils/embeddedLyrics';
+import { extractAudioMetadataAndCover, AUDIO_VIDEO_EXTENSIONS, AUDIO_VIDEO_ACCEPT } from '../utils/embeddedCover';
 
 interface PlaylistEditorProps {
     playlist: PlaylistItem[];
@@ -69,13 +71,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
 
     const activeLyricIndex = useMemo(() => {
         if (!currentItem) return -1;
-        return currentLyrics.findIndex((l, i) => {
-            if (l.endTime !== undefined) {
-                return currentTime >= l.time && currentTime < l.endTime;
-            }
-            const next = currentLyrics[i + 1];
-            return currentTime >= l.time && (!next || currentTime < next.time);
-        });
+        return findActiveLyricIndex(currentLyrics, currentTime, 'always-show');
     }, [currentTime, currentItem, currentLyrics]);
 
     useEffect(() => {
@@ -218,7 +214,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
     const processFiles = async (files: File[]) => {
         const mediaFiles: File[] = [];
         const lyricFiles: File[] = [];
-        const audioVideoExts = ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'wma', 'opus', 'mp4', 'webm', 'mkv', 'mov', 'avi', 'm4v', 'ogv'];
+        const audioVideoExts: readonly string[] = AUDIO_VIDEO_EXTENSIONS;
         const lyricsExts: readonly string[] = LYRIC_FILE_EXTENSIONS;
 
         files.forEach(file => {
@@ -256,112 +252,22 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
         const newItems: PlaylistItem[] = [];
 
 
-        const extractMetadata = async (file: File, fallbackTitle: string): Promise<{ metadata: {title: string; artist: string; album?: string; coverUrl: string | null; backgroundType?: 'image' | 'video'}, embeddedLyrics?: string }> => {
-            return new Promise((resolve) => {
-                if (file.type.startsWith('video/')) {
-                    resolve({
-                        metadata: {
-                            title: fallbackTitle,
-                            artist: 'Unknown Artist',
-                            coverUrl: URL.createObjectURL(file),
-                            backgroundType: 'video'
-                        }
-                    });
-                    return;
-                }
-
-                // @ts-ignore
-                import('jsmediatags/dist/jsmediatags.min.js').then((jsmediatags) => {
-                    jsmediatags.read(file, {
-                        onSuccess: (tag: any) => {
-                            const { title, artist, album, picture } = tag.tags;
-                            let coverUrl: string | null = null;
-                            if (picture) {
-                                const { data, format } = picture;
-                                let base64String = "";
-                                for (let i = 0; i < data.length; i++) {
-                                    base64String += String.fromCharCode(data[i]);
-                                }
-                                coverUrl = `data:${format};base64,${window.btoa(base64String)}`;
-                            }
-                            let embeddedLyrics: string | undefined;
-                            const lyricsTag = tag.tags.lyrics || tag.tags.LYRICS || tag.tags.USLT || tag.tags.SYLT || tag.tags.unsyncedlyrics || tag.tags.SYNCEDLYRICS || tag.tags['©lyr'];
-                            if (lyricsTag) {
-                                if (typeof lyricsTag === 'string') {
-                                    embeddedLyrics = lyricsTag;
-                                } else if (Array.isArray(lyricsTag)) {
-                                    embeddedLyrics = lyricsTag.join('\n');
-                                } else {
-                                    embeddedLyrics = lyricsTag.lyrics || lyricsTag.data || lyricsTag.text || undefined;
-                                }
-                            }
-
-                            const meta = {
-                                title: title || fallbackTitle,
-                                artist: artist || 'Unknown Artist',
-                                album: album || undefined,
-                                coverUrl
-                            };
-
-                            if (embeddedLyrics) {
-                                resolve({ metadata: meta, embeddedLyrics });
-                            } else {
-                                // jsmediatags succeeded but found no lyrics
-                                // (e.g. FLAC: parses Vorbis Comments but skips LYRICS field)
-                                extractEmbeddedLyrics(file).then(result => {
-                                    resolve({ metadata: meta, embeddedLyrics: result.lyrics || undefined });
-                                }).catch(() => {
-                                    resolve({ metadata: meta });
-                                });
-                            }
-                        },
-                        onError: () => {
-                            // jsmediatags has no reader for OGG, OPUS, WAV, WMA, etc.
-                            // Use custom binary extractor for metadata + lyrics
-                            extractEmbeddedLyrics(file).then(result => {
-                                resolve({
-                                    metadata: {
-                                        title: result.title || fallbackTitle,
-                                        artist: result.artist || 'Unknown Artist',
-                                        album: result.album || undefined,
-                                        coverUrl: null
-                                    },
-                                    embeddedLyrics: result.lyrics || undefined
-                                });
-                            }).catch(() => {
-                                resolve({
-                                    metadata: {
-                                        title: fallbackTitle,
-                                        artist: 'Unknown Artist',
-                                        coverUrl: null
-                                    }
-                                });
-                            });
-                        }
-                    });
-                }).catch(() => {
-                    // jsmediatags import failed — try custom extractor
-                    extractEmbeddedLyrics(file).then(result => {
-                        resolve({
-                            metadata: {
-                                title: result.title || fallbackTitle,
-                                artist: result.artist || 'Unknown Artist',
-                                album: result.album || undefined,
-                                coverUrl: null
-                            },
-                            embeddedLyrics: result.lyrics || undefined
-                        });
-                    }).catch(() => {
-                        resolve({
-                            metadata: {
-                                title: fallbackTitle,
-                                artist: 'Unknown Artist',
-                                coverUrl: null
-                            }
-                        });
-                    });
-                });
-            });
+        const extractMetadata = async (
+            file: File,
+            fallbackTitle: string,
+            skipLyrics: boolean = false
+        ): Promise<{ metadata: { title: string; artist: string; album?: string; coverUrl: string | null; backgroundType?: 'image' | 'video' }; embeddedLyrics?: string }> => {
+            if (file.type.startsWith('video/')) {
+                return {
+                    metadata: {
+                        title: fallbackTitle,
+                        artist: 'Unknown Artist',
+                        coverUrl: URL.createObjectURL(file),
+                        backgroundType: 'video'
+                    }
+                };
+            }
+            return extractAudioMetadataAndCover(file, fallbackTitle, 'Unknown Artist', skipLyrics);
         };
 
 
@@ -378,7 +284,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
 
         for (const pair of pairs) {
             const basename = pair.media.name.replace(/\.[^/.]+$/, "");
-            const { metadata, embeddedLyrics } = await extractMetadata(pair.media, basename);
+            const { metadata, embeddedLyrics } = await extractMetadata(pair.media, basename, Boolean(pair.lyric));
             const id = Math.random().toString(36).substr(2, 9);
 
             // Parse lyrics if available
@@ -1297,7 +1203,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                     <div className="flex flex-col items-center gap-4 text-orange-500 animate-pulse">
                         <Upload size={48} />
                         <h3 className="text-xl font-bold">Drop Audio & Lyrics Here</h3>
-                        <p className="text-sm text-zinc-400">Supported formats: MP3, WAV, FLAC, Video (MP4/WebM), LRC, SRT, VTT, SUB, TXT</p>
+                        <p className="text-sm text-zinc-400">Supported formats: MP3, WAV, FLAC, Video (MP4/WebM), LRC, eLRC, SRT, VTT, TTML, AppleJSON, LyricsFile, SRV1-3, ASS, SUB, SMI, TXT</p>
                     </div>
                 </div>
             )}
@@ -1321,7 +1227,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                     <div className="flex bg-orange-600 rounded overflow-hidden">
                         <label className="flex items-center gap-2 px-3 py-1 hover:bg-orange-500 cursor-pointer transition-colors text-white text-xs font-medium whitespace-nowrap border-r border-orange-700">
                             <Plus size={14} /> Add Files
-                            <input type="file" name="add-files" id="add-files" className="hidden" accept={`audio/*,video/*,${LYRIC_FILE_ACCEPT}`} multiple onChange={handleFileUpload} />
+                            <input type="file" name="add-files" id="add-files" className="hidden" accept={`${AUDIO_VIDEO_ACCEPT},${LYRIC_FILE_ACCEPT}`} multiple onChange={handleFileUpload} />
                         </label>
                         <label className="flex items-center gap-2 px-2 py-1 hover:bg-orange-500 cursor-pointer transition-colors text-white text-xs whitespace-nowrap" title="Add Folder">
                             <Folder size={14} />
@@ -1474,15 +1380,14 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                         // Detect if lyrics are unsynced (all timestamps are 0)
                         const isUnsynced = lyrics.length > 0 && lyrics.every(l => l.time === 0 && (l.endTime === undefined || l.endTime === 0));
 
-                        // Determine active lyric index if this is the current track
-                        // For unsynced lyrics, always return -1 (no active highlight)
-                        const activeLyricIndex = (isCurrent && !isUnsynced) ? lyrics.findIndex((l, i) => {
-                            if (l.endTime !== undefined) {
-                                return currentTime >= l.time && currentTime < l.endTime;
-                            }
-                            const next = lyrics[i + 1];
-                            return currentTime >= l.time && (!next || currentTime < next.time);
-                        }) : -1;
+                        // Determine active lyric indices if this is the current track
+                        // Supports multiple overlapping active lines simultaneously
+                        const activeLyricSet = (isCurrent && !isUnsynced)
+                            ? new Set(findActiveLyricIndices(lyrics, currentTime, 'always-show'))
+                            : new Set<number>();
+                        const latestActiveIdx = (isCurrent && !isUnsynced)
+                            ? findActiveLyricIndex(lyrics, currentTime, 'always-show')
+                            : -1;
 
                         return (
                             <div
@@ -1572,11 +1477,12 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                                     {lyrics.length > 0 ? (
                                         <div className="relative h-full min-w-max flex items-center px-1">
                                             {lyrics.map((line, lIdx) => {
-                                                const isActive = lIdx === activeLyricIndex;
+                                                const isActive = activeLyricSet.has(lIdx);
+                                                const isScrollAnchor = lIdx === latestActiveIdx;
                                                 return (
                                                     <div
                                                         key={lIdx}
-                                                        id={isActive ? `lyric-active-${idx}` : undefined}
+                                                        id={isScrollAnchor ? `lyric-active-${idx}` : undefined}
                                                         className={`flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded text-[9px] transition-colors whitespace-nowrap cursor-pointer
                                                         ${isActive
                                                                 ? 'bg-orange-600 text-white border border-orange-400 shadow-[0_0_10px_rgba(234,88,12,0.3)]'
