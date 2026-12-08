@@ -1,5 +1,38 @@
 # Release Notes
 
+# 2.4.2
+
+## What's New
+- **Seekbar Hover & Touch Time Preview Tooltip** *(New Feature)*:
+  - **Live Timestamp Tooltip**: Hovering the mouse over or touching/scrubbing the player seekbar now displays a floating timestamp badge (`MM:SS` or `H:MM:SS` for long tracks) directly above the pointer position, accompanied by a position indicator dot and ghost progress fill.
+  - **Touch-Friendly Ergonomics**: Expands the vertical hit zone of the slim seekbar for easier mouse & finger targeting, automatically elevates the tooltip higher during touch scrubbing so fingers do not obscure the readout, and dismisses cleanly when the finger lifts or cursor leaves.
+
+- **Single-Frame Canvas Image Capture (`Capture Image`)** *(New Feature)*:
+  - **Instant Frame Snapshot**: Added a **Capture Image** camera button (`Camera` icon) next to the Export Video button in the player footer (`App.tsx`) to export a high-resolution `.png` still frame (`720p` or `1080p` across all 12 aspect ratios) at the exact current seekbar timestamp.
+  - **Full Render Parity**: Automatically preloads and seeks active/crossfading timeline video & image slides, metadata cover/video backgrounds, Channel Info watermarks & inline `<svg>` logos, Floating Notes media, Special Visual Preset assets, offline audio spectrum/waveform analysis (`computeFrequencyDataAtTime` & `computeWindowBarsFromAudioBuffer`), and required font subsets before drawing via `drawCanvasFrame`.
+  - **Descriptive File Naming**: Saves snapshots cleanly as `<Title>_[<Timecode>]_<AspectRatio>_<Resolution>.png`.
+
+- **New Lyric Display Modes (`Current Word Only` & Expanded Static Layouts)** *(New Feature)*:
+  - **Current Word Only (`word-only`)**:
+    - Displays synchronized lyrics **one word at a time** (`expandLyricsToWordLines` in `utils/lyricVisibility.ts`) across both the live Web View and all Canvas/Video Export engines.
+    - **Word & Line-Level Timing Support**: Uses exact word/syllable timestamps when available (eLRC, TTML, karaoke VTT, ASS `\k`, Apple JSON, LyricsFile, YouTube SRV3) — intelligently grouping hyphenated and unspaced multi-syllable words while keeping CJK characters distinct and bridging `≤ 0.35s` micro-gaps — and automatically interpolates character-weighted word timings for line-only formats (standard LRC, SRT, VTT).
+    - **Smart Background Vocal (`x-bg`) Priority**: Prioritizes main lyric words cleanly without stacked sub-lines; automatically hides any `x-bg` phrase that overlaps active main vocals while displaying non-overlapping call-and-response `x-bg` phrases word-by-word in parentheses `(word)`.
+  - **Static Full Text (2 Columns) (`static-all-2col`)**:
+    - Splits full-text static lyrics into balanced **Left & Right** columns (`splitStaticLyricsIntoTwoColumns`), automatically preferring natural blank-line verse breaks or `[Song Part]` boundaries near the visual midpoint and auto-fitting font size in both Web View and Canvas/Video Export.
+  - **Compact Dot Mode (`static-compact-dot`)**:
+    - Added **Compact ( `.` line, `.` verse + newline )** to join lines within each verse with periods (`. `) while separating verses onto new lines (preserving `[Song Part]` section headers).
+  - **Hotkey Toast Label**: Pressing **`G`** to cycle Lyric Display Modes now displays the full human-readable mode label.
+
+- **Self-Hosted Offline Font Bundle (58 WOFF2 Families) & Render Font Preloader** *(New Feature / Performance)*:
+  - **100% Local Built-in Fonts (`public/fonts/` & `public/fonts/fonts.css`)**: Self-hosted all **58 built-in Google Font families** (including `Noto Sans SC / JP / KR / Arabic / Devanagari` multilingual subsets) as local `.woff2` assets — eliminating startup external Google Fonts CDN requests and ensuring 100% offline typography availability.
+  - **Offline-Aware `GoogleFontLoader`**: Resolves any of the 58 bundled families directly from local `.woff2` files without network requests, loads unbundled Google Font families from `fonts.googleapis.com` when online, and provides clear feedback when offline.
+  - **Unicode-Aware Render Font Preloader (`preloadFontsForRender`)**: Scans active track/playlist lyrics (including Song Parts, words, and `x-bg` vocals), metadata, overlay text, and effect/preset fonts to preload exact `@font-face` WOFF2 unicode-range subsets prior to Special Preset Preview, Image Capture, WebCodecs, and FFmpeg WASM rendering — preventing missing glyphs or fallback font flashes on initial exported frames.
+  - **Optimized PWA Font Caching (`vite.config.ts`)**: Precaches core local `.woff2` fonts in the Service Worker while caching 350+ CJK unicode-range slices on demand via a dedicated 1-year `CacheFirst` runtime cache (`local-bundled-fonts-v1`).
+
+- **Render Settings JSON Import / Export / Reset Enhancements** *(Enhancement)*:
+  - Updated JSON **Export & Import** (`components/RenderSettings.tsx`) to validate all new `lyricDisplayMode` values (`word-only`, `static-all-2col`, `static-compact-dot`), recognize all 58 locally bundled WOFF2 fonts as built-in offline fonts, include `floatingNotesFontFamily` font notes, auto-activate remote Google Fonts and preload render font subsets on import, strip unused `floatingNotesMedia` data when inactive on export, and normalize/validate all Three.js, Floating Notes, and Output Settings parameters.
+  - Updated **Reset to Defaults** to also clear Floating Notes media file inputs and in-session loaded remote Google Font state.
+
 # 2.4.1
 - Bug fixes.
 

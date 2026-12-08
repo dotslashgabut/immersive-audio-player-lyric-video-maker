@@ -12,6 +12,7 @@ import { drawCanvasFrame } from './canvasRenderer';
 import { decodeAudioForVisualization, computeFrequencyDataAtTime } from './visualizationRenderer';
 import { decodeTimelineAudioSlides, mixTimelineAudioIntoBuffer, audioBufferToWav } from './timelineAudioMixer';
 import { resolveRenderRange, sliceAudioBuffer } from './timeRange';
+import { preloadFontsForRender } from './fonts';
 import {
   computePeaksFromAudioBuffer,
   computeWindowBarsFromAudioBuffer,
@@ -335,7 +336,10 @@ export async function renderWithFFmpeg(options: FFmpegRenderOptions): Promise<FF
   } = options;
 
   onProgress(0, 'Loading FFmpeg...');
-  await preloadSpecialPresetAssets(preset, renderConfig);
+  await Promise.all([
+    preloadSpecialPresetAssets(preset, renderConfig),
+    preloadFontsForRender({ preset, renderConfig, lyrics, metadata }),
+  ]);
 
   // Check for SharedArrayBuffer support - handled inside getFFmpeg with fallback
   // if (!isFFmpegAvailable()) { ... }

@@ -2,15 +2,19 @@ import { LyricLine, VideoPreset, VisualSlide, AudioMetadata, RenderConfig, Lyric
 import { drawVisualization, getVizParams } from './visualizationRenderer';
 import { renderThreeFrame } from './threeRenderer';
 import {
+    expandLyricsToWordLines,
     findActiveLyricIndex,
     findActiveLyricIndices,
+    getActiveWordFromLine,
     resolveAutoLyricVisibility,
     isEmptyLyricLine,
     isSingleActiveLineConfig,
+    isStaticLyricDisplayMode,
     getBgVocalState,
     getCompositeLineBounds,
     isStandaloneBgHidden,
     packBgSubLineSlots,
+    splitStaticLyricsIntoTwoColumns,
 } from './lyricVisibility';
 import { isFloatingNotesVisible } from './floatingNotesVisibility';
 import {
@@ -1235,6 +1239,10 @@ export const drawCanvasFrame = (
     const effectiveRenderConfig: RenderConfig = renderConfig || ({} as RenderConfig);
     const isSingleActiveLineMode = isSingleActiveLineConfig(renderConfig?.lyricDisplayMode, activePreset);
 
+    if (renderConfig?.lyricDisplayMode === 'word-only') {
+        lyrics = expandLyricsToWordLines(lyrics, duration);
+    }
+
     const rawActiveIndices = findActiveLyricIndices(lyrics, time, bgVocalMode, isSingleActiveLineMode);
     const rawActiveIdx = rawActiveIndices.length > 0
         ? rawActiveIndices[rawActiveIndices.length - 1]
@@ -1248,10 +1256,7 @@ export const drawCanvasFrame = (
     let activeIndices: number[] = isUnsyncedLyrics ? [] : rawActiveIndices;
 
     // Check if static display mode is selected
-    const isStaticMode = renderConfig?.lyricDisplayMode === 'static-all' ||
-        renderConfig?.lyricDisplayMode === 'static-compact' ||
-        renderConfig?.lyricDisplayMode === 'static-compact-comma' ||
-        renderConfig?.lyricDisplayMode === 'static-compact-clean';
+    const isStaticMode = isStaticLyricDisplayMode(renderConfig?.lyricDisplayMode);
 
     // Find the next upcoming lyric for smoother scrolling during breaks
     let virtualActiveIdx = activeIdx;
@@ -1358,7 +1363,7 @@ export const drawCanvasFrame = (
             const applyCasing = (txt: string) => applyLineCasingWithMode(txt, casing);
 
             const mode = renderConfig?.lyricDisplayMode;
-            if (mode === 'static-compact' || mode === 'static-compact-comma' || mode === 'static-compact-clean') {
+            if (mode === 'static-compact' || mode === 'static-compact-comma' || mode === 'static-compact-dot' || mode === 'static-compact-clean') {
                 let textToDraw = '';
 
                 // Group lyrics into paragraphs based on empty lines (verse breaks) or song-part changes
@@ -1401,6 +1406,9 @@ export const drawCanvasFrame = (
                 } else if (mode === 'static-compact-comma') {
                     const casedParas = paragraphs.map(p => (p.part ? `[${p.part}]\n` : '') + applyCasing(p.lines.join(', ')) + '.');
                     textToDraw = casedParas.join('\n');
+                } else if (mode === 'static-compact-dot') {
+                    const casedParas = paragraphs.map(p => (p.part ? `[${p.part}]\n` : '') + p.lines.map(l => applyCasing(l.replace(/\.+$/, ''))).join('. ') + '.');
+                    textToDraw = casedParas.join('\n');
                 } else {
                     const casedParas = paragraphs.map(p => (p.part ? `[${p.part}]\n` : '') + applyCasing(p.lines.join(' ')) + '.');
                     textToDraw = casedParas.join('\n');
@@ -1435,30 +1443,27 @@ export const drawCanvasFrame = (
                 });
 
             } else {
-                // --- STATIC-ALL: Show all lines individually, auto-fit ---
-                const displayLyrics = lyrics.filter(l => l.text.trim() !== '' && !isStandaloneBgHidden(l, bgVocalMode));
-
-                // Auto-fit font size
-                let fontSize = introArtistFontSize;
-                const minFontSize = 12 * scale;
+                // --- STATIC-ALL & STATIC-ALL-2COL: Show all lines (1 column or 2 left-right columns), auto-fit ---
                 const gap = 8 * scale * lyricSpacingScale;
+                const partColor = renderConfig?.highlightColor || '#fb923c';
 
-                const measureStaticAllHeight = (fsCandidate: number) => {
+                const measureStaticColumnHeight = (colLyrics: LyricLine[], fsCandidate: number, colMaxW: number) => {
+                    if (colLyrics.length === 0) return 0;
                     let hSum = 0;
-                    for (const line of displayLyrics) {
+                    for (const line of colLyrics) {
                         const lineFs = line.isBg ? fsCandidate * 0.78 : fsCandidate;
                         if (showSongPart && line.part && !line.isBg) {
                             const partFs = Math.max(10 * scale, Math.round(lineFs * 0.55));
                             hSum += partFs * 1.35;
                         }
                         ctx.font = `${style} ${weight} ${lineFs}px ${fontFamily}`;
-                        const wrapped = getWrappedLines(ctx, applyCasing(line.text), maxW);
+                        const wrapped = getWrappedLines(ctx, applyCasing(line.text), colMaxW);
                         hSum += wrapped.length * lineFs * 1.3;
                         if (bgVocalMode === 'always-show' && line.bgLines && line.bgLines.length > 0) {
                             const subFs = Math.max(10 * scale, Math.round(lineFs * 0.72));
                             ctx.font = `italic ${weight} ${subFs}px ${fontFamily}`;
                             for (const bg of line.bgLines) {
-                                const bgWrapped = getWrappedLines(ctx, applyCasing(bg.text), maxW);
+                                const bgWrapped = getWrappedLines(ctx, applyCasing(bg.text), colMaxW);
                                 hSum += bgWrapped.length * subFs * 1.25;
                             }
                         }
@@ -1467,65 +1472,112 @@ export const drawCanvasFrame = (
                     return Math.max(0, hSum - gap);
                 };
 
-                for (; fontSize >= minFontSize; fontSize -= 1 * scale) {
-                    if (measureStaticAllHeight(fontSize) <= availableHeight) break;
-                }
-                fontSize = Math.max(fontSize, minFontSize);
+                const drawStaticColumn = (colLyrics: LyricLine[], xAnchor: number, startTopY: number, fs: number, colMaxW: number) => {
+                    let curY = startTopY;
+                    for (const line of colLyrics) {
+                        const lineFs = line.isBg ? fs * 0.78 : fs;
 
-                const totalH = measureStaticAllHeight(fontSize);
-                let curY = centerY - totalH / 2;
-
-                let xPos = width / 2;
-                if (ctx.textAlign === 'left') xPos = padding;
-                else if (ctx.textAlign === 'right') xPos = width - padding;
-
-                const partColor = renderConfig?.highlightColor || '#fb923c';
-
-                for (const line of displayLyrics) {
-                    const lineFs = line.isBg ? fontSize * 0.78 : fontSize;
-
-                    if (showSongPart && line.part && !line.isBg) {
-                        const partFs = Math.max(10 * scale, Math.round(lineFs * 0.55));
-                        const partLH = partFs * 1.35;
-                        ctx.save();
-                        ctx.font = `bold ${partFs}px ${fontFamily}`;
-                        ctx.fillStyle = partColor;
-                        ctx.globalAlpha = 0.85;
-                        ctx.fillText(line.part.toUpperCase(), xPos, curY + partLH / 2);
-                        ctx.restore();
-                        curY += partLH;
-                    }
-
-                    ctx.save();
-                    if (line.isBg) ctx.globalAlpha = 0.75;
-                    ctx.font = `${line.isBg ? 'italic' : style} ${weight} ${lineFs}px ${fontFamily}`;
-                    ctx.fillStyle = baseColorHex;
-                    const wrapped = getWrappedLines(ctx, applyCasing(line.text), maxW);
-                    const lh = lineFs * 1.3;
-                    wrapped.forEach((wLine, wi) => {
-                        drawLineWithEffects(ctx, wLine, xPos, curY + lh / 2 + wi * lh, textEffect, decoration);
-                    });
-                    ctx.restore();
-                    curY += wrapped.length * lh;
-
-                    if (bgVocalMode === 'always-show' && line.bgLines && line.bgLines.length > 0) {
-                        const subFs = Math.max(10 * scale, Math.round(lineFs * 0.72));
-                        const subLH = subFs * 1.25;
-                        ctx.save();
-                        ctx.globalAlpha = 0.72;
-                        ctx.font = `italic ${weight} ${subFs}px ${fontFamily}`;
-                        ctx.fillStyle = baseColorHex;
-                        for (const bg of line.bgLines) {
-                            const bgWrapped = getWrappedLines(ctx, applyCasing(bg.text), maxW);
-                            bgWrapped.forEach((wLine, wi) => {
-                                drawLineWithEffects(ctx, wLine, xPos, curY + subLH / 2 + wi * subLH, textEffect, decoration);
-                            });
-                            curY += bgWrapped.length * subLH;
+                        if (showSongPart && line.part && !line.isBg) {
+                            const partFs = Math.max(10 * scale, Math.round(lineFs * 0.55));
+                            const partLH = partFs * 1.35;
+                            ctx.save();
+                            ctx.font = `bold ${partFs}px ${fontFamily}`;
+                            ctx.fillStyle = partColor;
+                            ctx.globalAlpha = 0.85;
+                            ctx.fillText(line.part.toUpperCase(), xAnchor, curY + partLH / 2);
+                            ctx.restore();
+                            curY += partLH;
                         }
-                        ctx.restore();
-                    }
 
-                    curY += gap;
+                        ctx.save();
+                        if (line.isBg) ctx.globalAlpha = 0.75;
+                        ctx.font = `${line.isBg ? 'italic' : style} ${weight} ${lineFs}px ${fontFamily}`;
+                        ctx.fillStyle = baseColorHex;
+                        const wrapped = getWrappedLines(ctx, applyCasing(line.text), colMaxW);
+                        const lh = lineFs * 1.3;
+                        wrapped.forEach((wLine, wi) => {
+                            drawLineWithEffects(ctx, wLine, xAnchor, curY + lh / 2 + wi * lh, textEffect, decoration);
+                        });
+                        ctx.restore();
+                        curY += wrapped.length * lh;
+
+                        if (bgVocalMode === 'always-show' && line.bgLines && line.bgLines.length > 0) {
+                            const subFs = Math.max(10 * scale, Math.round(lineFs * 0.72));
+                            const subLH = subFs * 1.25;
+                            ctx.save();
+                            ctx.globalAlpha = 0.72;
+                            ctx.font = `italic ${weight} ${subFs}px ${fontFamily}`;
+                            ctx.fillStyle = baseColorHex;
+                            for (const bg of line.bgLines) {
+                                const bgWrapped = getWrappedLines(ctx, applyCasing(bg.text), colMaxW);
+                                bgWrapped.forEach((wLine, wi) => {
+                                    drawLineWithEffects(ctx, wLine, xAnchor, curY + subLH / 2 + wi * subLH, textEffect, decoration);
+                                });
+                                curY += bgWrapped.length * subLH;
+                            }
+                            ctx.restore();
+                        }
+
+                        curY += gap;
+                    }
+                };
+
+                if (mode === 'static-all-2col') {
+                    const { left, right } = splitStaticLyricsIntoTwoColumns(lyrics, bgVocalMode);
+                    const leftLines = left.map(item => item.line);
+                    const rightLines = right.map(item => item.line);
+
+                    const outerPad = Math.max(36 * scale, width * 0.055);
+                    const colGap = Math.max(28 * scale, width * 0.04);
+                    const colW = Math.max(80 * scale, (width - outerPad * 2 - colGap) / 2);
+
+                    let fontSize = introArtistFontSize;
+                    const minFontSize = 11 * scale;
+
+                    for (; fontSize >= minFontSize; fontSize -= 1 * scale) {
+                        const lH = measureStaticColumnHeight(leftLines, fontSize, colW);
+                        const rH = measureStaticColumnHeight(rightLines, fontSize, colW);
+                        if (Math.max(lH, rH) <= availableHeight) break;
+                    }
+                    fontSize = Math.max(fontSize, minFontSize);
+
+                    const leftH = measureStaticColumnHeight(leftLines, fontSize, colW);
+                    const rightH = measureStaticColumnHeight(rightLines, fontSize, colW);
+                    const totalH = Math.max(leftH, rightH);
+                    const startTopY = centerY - totalH / 2;
+
+                    const resolveColumnAnchorX = (colLeft: number) => {
+                        if (ctx.textAlign === 'left') return colLeft;
+                        if (ctx.textAlign === 'right') return colLeft + colW;
+                        return colLeft + colW / 2;
+                    };
+
+                    if (leftLines.length > 0) {
+                        drawStaticColumn(leftLines, resolveColumnAnchorX(outerPad), startTopY, fontSize, colW);
+                    }
+                    if (rightLines.length > 0) {
+                        drawStaticColumn(rightLines, resolveColumnAnchorX(outerPad + colW + colGap), startTopY, fontSize, colW);
+                    }
+                } else {
+                    const displayLyrics = lyrics.filter(l => l.text.trim() !== '' && !isStandaloneBgHidden(l, bgVocalMode));
+
+                    // Auto-fit font size
+                    let fontSize = introArtistFontSize;
+                    const minFontSize = 12 * scale;
+
+                    for (; fontSize >= minFontSize; fontSize -= 1 * scale) {
+                        if (measureStaticColumnHeight(displayLyrics, fontSize, maxW) <= availableHeight) break;
+                    }
+                    fontSize = Math.max(fontSize, minFontSize);
+
+                    const totalH = measureStaticColumnHeight(displayLyrics, fontSize, maxW);
+                    const startTopY = centerY - totalH / 2;
+
+                    let xPos = width / 2;
+                    if (ctx.textAlign === 'left') xPos = padding;
+                    else if (ctx.textAlign === 'right') xPos = width - padding;
+
+                    drawStaticColumn(displayLyrics, xPos, startTopY, fontSize, maxW);
                 }
             }
 
@@ -1635,7 +1687,7 @@ export const drawCanvasFrame = (
                 const firstPos = activeVisPositions[0];
                 const lastPos = activeVisPositions[activeVisPositions.length - 1];
 
-                if (dispMode === 'active-only' || hideInactiveForPreset) {
+                if (dispMode === 'active-only' || dispMode === 'word-only' || hideInactiveForPreset) {
                     pickedVisPositions = activeVisPositions;
                 } else if (dispMode === 'next-only') {
                     const endP = stepVisibleMainPos(lastPos, 1);
@@ -1657,7 +1709,7 @@ export const drawCanvasFrame = (
                 if (anchorPos === -1) anchorPos = visibleIndices.length - 1;
                 const isExactContentAnchor = visibleIndices[anchorPos] === virtualActiveIdx;
 
-                if (dispMode === 'active-only' || hideInactiveForPreset) {
+                if (dispMode === 'active-only' || dispMode === 'word-only' || hideInactiveForPreset) {
                     pickedVisPositions = [];
                 } else if (dispMode === 'next-only') {
                     if (anchorPos >= 0 && anchorPos < visibleIndices.length) {
@@ -1810,7 +1862,12 @@ export const drawCanvasFrame = (
                 // and `mainCenterY` stay completely steady while x-bg fades in and fades out.
                 const bgSlots: MeasuredBgSlot[] = [];
                 let bgTotalH = 0;
-                if (bgVocalMode !== 'always-hide' && line.bgLines && line.bgLines.length > 0) {
+                if (
+                    bgVocalMode !== 'always-hide' &&
+                    renderConfig?.lyricDisplayMode !== 'word-only' &&
+                    line.bgLines &&
+                    line.bgLines.length > 0
+                ) {
                     const bgFs = Math.max(12 * scale, Math.round(mainFs * 0.6));
                     const bgLH = bgFs * lineLHMult;
                     const bgGap = bgFs * 0.28;
@@ -1818,11 +1875,14 @@ export const drawCanvasFrame = (
 
                     const measureSingleBg = (bg: LyricLine): MeasuredBgSubBlock => {
                         const bgState = getBgVocalState(bg, time, bgVocalMode);
-                        const bgTextToDraw = applyLineCasingWithMode(bg.text, casing);
+                        const displayBg = renderConfig?.lyricDisplayMode === 'word-only'
+                            ? getActiveWordFromLine(bg, time)
+                            : bg;
+                        const bgTextToDraw = applyLineCasingWithMode(displayBg.text, casing);
                         const bgWrapped = getWrappedLines(ctx, bgTextToDraw, maxLineWidth);
                         const bgH = Math.max(bgLH, bgWrapped.length * bgLH);
                         return {
-                            bgLine: bg,
+                            bgLine: displayBg,
                             state: bgState,
                             bgFs,
                             bgLH,
@@ -1982,10 +2042,15 @@ export const drawCanvasFrame = (
                         ? getCompositeLineBounds(lyrics, entry.idx, bgVocalMode)
                         : { start: line.time, end: line.endTime, hasExplicitEnd: Boolean(line.endTime) };
                     const elapsed = time - compositeBounds.start;
+                    const entrySpan = compositeBounds.end !== undefined && compositeBounds.end > compositeBounds.start
+                        ? compositeBounds.end - compositeBounds.start
+                        : undefined;
+                    const transDur = (renderConfig?.lyricDisplayMode === 'word-only' && entrySpan !== undefined)
+                        ? Math.min(0.5, Math.max(0.08, entrySpan * 0.35))
+                        : 0.5;
                     const remaining = compositeBounds.hasExplicitEnd && compositeBounds.end !== undefined
                         ? compositeBounds.end - time
-                        : 0.5;
-                    const transDur = 0.5;
+                        : transDur;
                     const p = elapsed < transDur
                         ? Math.max(0, elapsed / transDur)
                         : (compositeBounds.hasExplicitEnd && compositeBounds.end !== undefined && remaining < transDur

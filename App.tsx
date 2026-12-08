@@ -3,7 +3,7 @@ import {
   Play, Pause, SkipBack, SkipForward, Volume2, VolumeX,
   Maximize, Minimize, Upload, Music, FileText, Settings, ImageIcon,
   Repeat, Repeat1, Square, Eye, EyeOff, Video, Download, Film, Type, X, ListMusic, Rewind, FastForward,
-  ChevronUp, ChevronDown, Keyboard
+  ChevronUp, ChevronDown, Keyboard, Camera, Loader2
 } from './components/Icons';
 import { AudioMetadata, LyricLine, TabView, VisualSlide, VideoPreset, PlaylistItem, RenderConfig, RenderEngine, FFmpegCodec } from './types';
 import {
@@ -20,6 +20,7 @@ import AudioVisualizer, { disconnectVisualizerAudio } from './components/AudioVi
 import { getSharedAudioContext, getOrCreateMediaElementSource } from './utils/audioContext';
 import ThreeBackground from './components/ThreeBackground';
 import { drawCanvasFrame } from './utils/canvasRenderer';
+import { computeFrequencyDataAtTime } from './utils/visualizationRenderer';
 import { isFloatingNotesVisible } from './utils/floatingNotesVisibility';
 import {
     getFloatingNotesFontSizeScale,
@@ -30,17 +31,21 @@ import {
     getFloatingNotesOutlineSize,
 } from './utils/floatingNotesLayout';
 import {
+  expandLyricsToWordLines,
+  getActiveWordFromLine,
   resolveAutoLyricVisibility,
   getContentIndexAtOffset,
   isEmptyLyricLine,
   findActiveLyricIndices,
   findActiveLyricIndex,
   isSingleActiveLineConfig,
+  isStaticLyricDisplayMode,
   getBgVocalState,
   isStandaloneBgHidden,
   packBgSubLineSlots,
+  splitStaticLyricsIntoTwoColumns,
 } from './utils/lyricVisibility';
-import { loadGoogleFonts } from './utils/fonts';
+import { loadGoogleFonts, preloadFontsForRender } from './utils/fonts';
 import { PRESET_CYCLE_LIST, PRESET_DEFINITIONS, videoPresetGroups, getPresetLeaveReset } from './utils/presets';
 import { useUI } from './contexts/UIContext';
 import { renderWithFFmpeg, renderPlaylistWithFFmpeg, isFFmpegAvailable, getFFmpegCodecs } from './utils/ffmpegRenderer';
@@ -347,6 +352,11 @@ function App() {
   const [repeatMode, setRepeatMode] = useState<'off' | 'one' | 'all' | 'all_repeat'>('off');
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [seekBarPreview, setSeekBarPreview] = useState<{
+    time: number;
+    percent: number;
+    isTouch: boolean;
+  } | null>(null);
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
 
@@ -360,6 +370,7 @@ function App() {
 
   // State: Video Export
   const [isRendering, setIsRendering] = useState(false);
+  const [isCapturingImage, setIsCapturingImage] = useState(false);
   const [renderProgress, setRenderProgress] = useState(0);
   const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16' | '3:4' | '1:1' | '1:2' | '2:1' | '2:3' | '3:2' | '20:9' | '21:9' | '4:5' | '4:3'>('16:9');
   const [resolution, setResolution] = useState<'720p' | '1080p'>('1080p');
@@ -576,9 +587,16 @@ function App() {
   );
 
   // Adjusted lyrics based on offset (shifts line time, endTime, words, and bgLines)
-  const adjustedLyrics = useMemo(() => {
+  const shiftedLyrics = useMemo(() => {
     return shiftLyricsWithWords(lyrics, lyricOffset);
   }, [lyrics, lyricOffset]);
+
+  const adjustedLyrics = useMemo(() => {
+    if (renderConfig.lyricDisplayMode === 'word-only' && !isSpecialPreset(preset)) {
+      return expandLyricsToWordLines(shiftedLyrics, duration);
+    }
+    return shiftedLyrics;
+  }, [shiftedLyrics, renderConfig.lyricDisplayMode, preset, duration]);
 
   // Detect unsynced lyrics (all timestamps are 0 — e.g. embedded USLT without timing)
   const isUnsyncedLyrics = useMemo(() => {
@@ -605,7 +623,7 @@ function App() {
     return findActiveLyricIndex(adjustedLyrics, currentTime, bgVocalMode, isSingleActiveLineMode);
   }, [isUnsyncedLyrics, rawActiveLyricIndices, adjustedLyrics, currentTime, bgVocalMode, isSingleActiveLineMode]);
 
-  const isStaticLyricMode = ['static-all', 'static-compact', 'static-compact-comma', 'static-compact-clean'].includes(renderConfig.lyricDisplayMode);
+  const isStaticLyricMode = isStaticLyricDisplayMode(renderConfig.lyricDisplayMode);
 
   const autoLyricVisibility = useMemo(() => {
     if (
@@ -651,15 +669,16 @@ function App() {
     if (isEmptyLyricLine(line)) return false;
 
     const mode = renderConfig.lyricDisplayMode;
+    const isStaticFullMode = mode === 'static-all' || mode === 'static-all-2col';
     if (line.isBg) {
       if (bgVocalMode === 'always-hide') return false;
-      if (bgVocalMode === 'auto' && mode !== 'static-all') {
+      if (bgVocalMode === 'auto' && !isStaticFullMode) {
         if (!getBgVocalState(line, currentTime, 'auto').visible) return false;
       }
     }
 
     if (mode === 'all') return true;
-    if (mode === 'static-all') return line.text.trim() !== '';
+    if (isStaticFullMode) return line.text.trim() !== '';
 
     const activeGroup = effectiveActiveLyricIndices.length > 0
       ? effectiveActiveLyricIndices
@@ -671,7 +690,7 @@ function App() {
     const firstAnchor = activeGroup[0];
     const lastAnchor = activeGroup[activeGroup.length - 1];
 
-    if (mode === 'active-only') {
+    if (mode === 'active-only' || mode === 'word-only') {
       return false;
     }
 
@@ -1113,6 +1132,7 @@ function App() {
     // Stop current state to prevent animation loop issues during switch
     setIsPlaying(false);
     setCurrentTime(0);
+    setSeekBarPreview(null);
     setAudioElementKey(prev => prev + 1); // Force audio element remount for fresh state
 
     // Load Audio
@@ -1287,6 +1307,34 @@ function App() {
       audioRef.current.currentTime = time;
       setCurrentTime(time);
     }
+  };
+
+  const formatSeekTooltipTime = (seconds: number): string => {
+    if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
+    const totalSec = Math.floor(seconds);
+    if (totalSec >= 3600 || duration >= 3600) {
+      const hrs = Math.floor(totalSec / 3600);
+      const mins = Math.floor((totalSec % 3600) / 60);
+      const secs = totalSec % 60;
+      return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+    return formatTime(seconds);
+  };
+
+  const updateSeekBarPreview = (clientX: number, isTouch = false) => {
+    if (!progressBarRef.current || isRendering || !duration || duration <= 0) {
+      setSeekBarPreview(null);
+      return;
+    }
+    const rect = progressBarRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const x = Math.max(0, Math.min(clientX - rect.left, rect.width));
+    const ratio = x / rect.width;
+    setSeekBarPreview({
+      time: ratio * duration,
+      percent: ratio * 100,
+      isTouch,
+    });
   };
 
   const seekToPosition = (clientX: number) => {
@@ -1561,6 +1609,13 @@ function App() {
     }
 
     loadPromises.push(preloadSpecialPresetAssets(currentPreset, renderConfig));
+    loadPromises.push(
+      preloadFontsForRender({
+        preset: currentPreset,
+        renderConfig,
+        extraTracks: queue,
+      })
+    );
 
     await Promise.all(loadPromises);
 
@@ -2596,6 +2651,359 @@ function App() {
     exportVideoRef.current = handleExportVideoDispatch;
   });
 
+  // --- Capture Single Frame Image from Canvas Render at Current Seekbar Time ---
+  const handleCaptureImage = async () => {
+    if (isRendering || isCapturingImage) return;
+
+    const captureTime = audioSrc && audioRef.current ? audioRef.current.currentTime : currentTime;
+    const captureDuration =
+      duration ||
+      (audioSrc && audioRef.current && Number.isFinite(audioRef.current.duration)
+        ? audioRef.current.duration
+        : 0);
+    const { w, h } = getCanvasDimensions();
+    const currentPreset = preset;
+    const configSnapshot = renderConfig;
+    const metadataSnapshot = metadata;
+    const slidesSnapshot = visualSlides;
+    const lyricsToRender =
+      isSpecialPreset(currentPreset) && lyricOffset !== 0
+        ? shiftLyricsWithWords(lyrics, lyricOffset)
+        : adjustedLyrics;
+    const isLastSong =
+      playlist.length === 0 || currentTrackIndex < 0 || currentTrackIndex === playlist.length - 1;
+    const isFirstSong = currentTrackIndex <= 0;
+
+    setIsCapturingImage(true);
+
+    const imageMap = new Map<string, HTMLImageElement>();
+    const videoMap = new Map<string, HTMLVideoElement>();
+    const createdVideos: HTMLVideoElement[] = [];
+
+    const loadImg = (id: string, url: string) =>
+      new Promise<void>((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          imageMap.set(id, img);
+          resolve();
+        };
+        img.onerror = () => resolve();
+        img.src = url;
+      });
+
+    const loadVidAtTime = (
+      id: string,
+      url: string,
+      resolveTargetTime: (vid: HTMLVideoElement) => number
+    ) =>
+      new Promise<void>((resolve) => {
+        const vid = document.createElement('video');
+        createdVideos.push(vid);
+        vid.crossOrigin = 'anonymous';
+        vid.muted = true;
+        vid.playsInline = true;
+        vid.preload = 'auto';
+
+        let resolved = false;
+        const safeResolve = () => {
+          if (!resolved) {
+            resolved = true;
+            videoMap.set(id, vid);
+            resolve();
+          }
+        };
+
+        vid.onloadeddata = () => {
+          if (resolved) return;
+          const rawTarget = resolveTargetTime(vid);
+          const maxDur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
+          const clampedTarget =
+            maxDur > 0 ? Math.min(Math.max(0, rawTarget), Math.max(0, maxDur - 0.001)) : Math.max(0, rawTarget);
+          const seekTarget = clampedTarget === 0 ? 0.001 : clampedTarget;
+          try {
+            vid.currentTime = maxDur > 0 ? Math.min(seekTarget, maxDur) : seekTarget;
+          } catch {
+            safeResolve();
+          }
+        };
+
+        vid.onseeked = () => safeResolve();
+        vid.onerror = () => {
+          console.warn('Capture: Failed to load video:', url);
+          safeResolve();
+        };
+        setTimeout(() => safeResolve(), 5000);
+
+        vid.src = url;
+        vid.load();
+      });
+
+    try {
+      const loadPromises: Promise<unknown>[] = [];
+
+      // 1. Preload active (and crossfading) visual slides at captureTime
+      const transitionType = configSnapshot.visualTransitionType || 'none';
+      const transitionDuration = configSnapshot.visualTransitionDuration || 1.0;
+      const relevantSlides = slidesSnapshot.filter((s) => {
+        if (s.type === 'audio') return false;
+        if (captureTime >= s.startTime && captureTime < s.endTime) return true;
+        if (
+          transitionType === 'crossfade' &&
+          captureTime >= s.endTime &&
+          captureTime < s.endTime + transitionDuration
+        ) {
+          return true;
+        }
+        return false;
+      });
+
+      relevantSlides.forEach((s) => {
+        if (s.type === 'video') {
+          loadPromises.push(
+            loadVidAtTime(s.id, s.url, (vid) => {
+              const speed = s.playbackRate || 1;
+              let rel = (captureTime - s.startTime) * speed + (s.mediaStartOffset || 0);
+              const sourceDuration = s.mediaDuration || vid.duration;
+              if (sourceDuration && sourceDuration > 0 && rel >= sourceDuration) {
+                rel = rel % sourceDuration;
+              }
+              return Math.max(0, rel);
+            })
+          );
+        } else {
+          loadPromises.push(loadImg(s.id, s.url));
+        }
+      });
+
+      // 2. Cover art or background video from metadata
+      if (metadataSnapshot.coverUrl) {
+        if (metadataSnapshot.backgroundType === 'video') {
+          loadPromises.push(
+            loadVidAtTime('background', metadataSnapshot.coverUrl, (vid) => {
+              const dur = vid.duration || 1;
+              return dur > 0 ? captureTime % dur : 0;
+            })
+          );
+        } else {
+          loadPromises.push(loadImg('cover', metadataSnapshot.coverUrl));
+        }
+      }
+
+      // 3. Custom background image or video
+      if (configSnapshot.backgroundSource === 'image' && configSnapshot.backgroundImage) {
+        loadPromises.push(loadImg('__custom_bg__', configSnapshot.backgroundImage));
+      }
+      if (configSnapshot.backgroundSource === 'video' && configSnapshot.backgroundVideo) {
+        loadPromises.push(
+          loadVidAtTime('__custom_bg_video__', configSnapshot.backgroundVideo, (vid) => {
+            const dur = vid.duration || 1;
+            return dur > 0 ? captureTime % dur : 0;
+          })
+        );
+      }
+
+      // 4. Channel info image & SVG text
+      if (configSnapshot.showChannelInfo) {
+        if (configSnapshot.channelInfoImage) {
+          loadPromises.push(loadImg('__channel_info__', configSnapshot.channelInfoImage));
+        }
+        if (configSnapshot.channelInfoText) {
+          const txt = configSnapshot.channelInfoText.trim();
+          if (/<svg[\s\S]*?>/i.test(txt)) {
+            try {
+              const measureEl = document.createElement('div');
+              measureEl.style.position = 'absolute';
+              measureEl.style.visibility = 'hidden';
+              measureEl.style.whiteSpace = 'nowrap';
+              measureEl.style.fontFamily = 'sans-serif';
+              measureEl.style.fontWeight = 'bold';
+              measureEl.style.fontSize = '100px';
+              measureEl.style.display = 'inline-flex';
+              measureEl.style.alignItems = 'center';
+              measureEl.style.gap = '0.25em';
+              measureEl.innerHTML = txt;
+
+              const svgs = measureEl.getElementsByTagName('svg');
+              for (let i = 0; i < svgs.length; i++) {
+                svgs[i].style.width = 'auto';
+                svgs[i].style.height = '1.5em';
+              }
+
+              document.body.appendChild(measureEl);
+              const { width: svgW, height: svgH } = measureEl.getBoundingClientRect();
+              document.body.removeChild(measureEl);
+
+              const svgString = `
+                <svg xmlns="http://www.w3.org/2000/svg" width="${svgW}" height="${svgH}">
+                  <foreignObject width="100%" height="100%">
+                    <div xmlns="http://www.w3.org/1999/xhtml" style="font-family: sans-serif; font-weight: bold; font-size: 100px; color: white; display: inline-flex; align-items: center; gap: 0.25em; white-space: nowrap;">
+                      <style>svg { width: auto; height: 1.5em; }</style>
+                      ${txt}
+                    </div>
+                  </foreignObject>
+                </svg>
+              `;
+              const encoded = window.btoa(
+                encodeURIComponent(svgString).replace(/%([0-9A-F]{2})/g, (_match, p1) =>
+                  String.fromCharCode(parseInt(p1, 16))
+                )
+              );
+              loadPromises.push(loadImg('__channel_info_text_svg__', `data:image/svg+xml;base64,${encoded}`));
+            } catch (e) {
+              console.warn('Capture: Failed to process SVG channel info', e);
+            }
+          }
+        }
+      }
+
+      // 5. Floating notes media
+      if (configSnapshot.showFloatingNotes && configSnapshot.floatingNotesMedia) {
+        if (configSnapshot.floatingNotesMediaType === 'video') {
+          loadPromises.push(
+            loadVidAtTime('__floating_notes_media__', configSnapshot.floatingNotesMedia, (vid) => {
+              const dur = vid.duration || 1;
+              return dur > 0 ? captureTime % dur : 0;
+            })
+          );
+        } else {
+          loadPromises.push(loadImg('__floating_notes_media__', configSnapshot.floatingNotesMedia));
+        }
+      }
+
+      // 6. Special preset assets & fonts
+      loadPromises.push(preloadSpecialPresetAssets(currentPreset, configSnapshot));
+      loadPromises.push(
+        preloadFontsForRender({
+          preset: currentPreset,
+          renderConfig: configSnapshot,
+          lyrics: lyricsToRender,
+          metadata: metadataSnapshot,
+        })
+      );
+
+      // 7. Audio analysis for visualizer / special presets at captureTime
+      let analyzedAudio: AnalyzedTrackAudio | null = null;
+      const activeAudioFile =
+        (playlist.length > 0 && currentTrackIndex >= 0
+          ? playlist[currentTrackIndex]?.audioFile
+          : null) || currentAudioFile;
+      const audioSource = activeAudioFile || audioSrc;
+      if ((configSnapshot.showVisualization || isSpecialPreset(currentPreset)) && audioSource) {
+        const cacheKey = activeAudioFile
+          ? `${activeAudioFile.name}:${activeAudioFile.size}:${activeAudioFile.lastModified}`
+          : String(audioSrc);
+        loadPromises.push(
+          getOrAnalyzeTrackAudio(cacheKey, audioSource).then((res) => {
+            analyzedAudio = res;
+          })
+        );
+      }
+
+      await Promise.all(loadPromises);
+
+      let vizFreqData: Uint8Array | null = null;
+      let vizWaveData: Uint8Array | null = null;
+      const resolvedAudio = analyzedAudio as AnalyzedTrackAudio | null;
+      if (resolvedAudio?.audioBuffer && configSnapshot.showVisualization) {
+        const viz = computeFrequencyDataAtTime(
+          resolvedAudio.audioBuffer.getChannelData(0),
+          resolvedAudio.audioBuffer.sampleRate,
+          captureTime,
+          512
+        );
+        vizFreqData = viz.frequencyData;
+        vizWaveData = viz.waveformData;
+      }
+
+      const specialAudioData = isSpecialPreset(currentPreset)
+        ? {
+            staticPeaks: resolvedAudio?.staticPeaks ?? null,
+            liveBars: resolvedAudio?.audioBuffer
+              ? computeWindowBarsFromAudioBuffer(
+                  resolvedAudio.audioBuffer,
+                  captureTime,
+                  SPECIAL_VIDEO_BUCKETS
+                )
+              : null,
+            audioInfoLine: resolvedAudio?.audioInfoLine ?? '',
+          }
+        : undefined;
+
+      const captureCanvas = document.createElement('canvas');
+      captureCanvas.width = w;
+      captureCanvas.height = h;
+      const ctx = captureCanvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Failed to create 2D canvas context');
+      }
+
+      drawCanvasFrame(
+        ctx,
+        w,
+        h,
+        captureTime,
+        lyricsToRender,
+        metadataSnapshot,
+        slidesSnapshot,
+        imageMap,
+        videoMap,
+        currentPreset,
+        customFontName,
+        configSnapshot.fontSizeScale,
+        configSnapshot.backgroundBlurStrength > 0,
+        captureDuration,
+        configSnapshot,
+        isLastSong,
+        isFirstSong,
+        vizFreqData,
+        vizWaveData,
+        specialAudioData
+      );
+
+      const blob = await new Promise<Blob | null>((resolve) =>
+        captureCanvas.toBlob((b) => resolve(b), 'image/png')
+      );
+      if (!blob) {
+        throw new Error('Failed to encode captured canvas to PNG');
+      }
+
+      const baseTitle =
+        metadataSnapshot.title && metadataSnapshot.title !== 'No Audio Loaded'
+          ? metadataSnapshot.title
+          : 'capture';
+      const timeTag = formatFlexibleTimecode(captureTime, captureDuration).replace(/:/g, '-');
+      const filename = `${baseTitle}_[${timeTag}]_${aspectRatio.replace(':', '-')}_${resolution}.png`;
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      toast.success(
+        `Image captured at ${formatFlexibleTimecode(captureTime, captureDuration)} (${w}×${h})`
+      );
+    } catch (error: any) {
+      console.error('Failed to capture image:', error);
+      toast.error(`Failed to capture image: ${error?.message || 'Unknown error'}`);
+    } finally {
+      createdVideos.forEach((vid) => {
+        try {
+          vid.pause();
+          vid.removeAttribute('src');
+          vid.load();
+        } catch {
+          // ignore cleanup errors
+        }
+      });
+      setIsCapturingImage(false);
+    }
+  };
+
 
 
   const handleAbortRender = useCallback(() => {
@@ -2817,15 +3225,19 @@ function App() {
           break;
         case 'g': // Cycle Lyric Display Mode
           e.preventDefault();
-          const modes = lyricDisplayGroups.flatMap(g => g.options.map(o => o.value));
-          const currentMode = renderConfigRef.current.lyricDisplayMode;
-          const currentIndex = modes.indexOf(currentMode);
-          const nextIndex = (currentIndex + 1) % modes.length;
-          const nextMode = modes[nextIndex] as any;
+          {
+            const modeOptions = lyricDisplayGroups.flatMap(g => g.options);
+            const modes = modeOptions.map(o => o.value);
+            const currentMode = renderConfigRef.current.lyricDisplayMode;
+            const currentIndex = modes.indexOf(currentMode);
+            const nextIndex = (currentIndex + 1) % modes.length;
+            const nextMode = modes[nextIndex] as RenderConfig['lyricDisplayMode'];
+            const nextLabel = modeOptions[nextIndex]?.label || nextMode.replace(/-/g, ' ');
 
-          setRenderConfig(prev => ({ ...prev, lyricDisplayMode: nextMode }));
-          // setPresetCustom(); // Disabled to allow customized base presets
-          toast.success(`Lyric Mode: ${nextMode.replace('-', ' ')}`, { id: 'lyric-mode' });
+            setRenderConfig(prev => ({ ...prev, lyricDisplayMode: nextMode }));
+            // setPresetCustom(); // Disabled to allow customized base presets
+            toast.success(`Lyric Mode: ${nextLabel}`, { id: 'lyric-mode' });
+          }
           break;
         case 'c': // Cycle Text Case
           e.preventDefault();
@@ -4111,7 +4523,7 @@ function App() {
               ref={lyricsContainerRef}
               className={`${isSubtitleOverlayMode
                 ? `fixed ${subtitleBottomClass} left-1/2 -translate-x-1/2 w-full px-8 ${openBottomDropdown ? 'z-30' : 'z-[100]'} pointer-events-none flex flex-col items-center gap-2`
-                : 'w-full max-w-5xl max-h-full overflow-y-auto no-scrollbar px-4 md:px-6'
+                : `w-full ${renderConfig.lyricDisplayMode === 'static-all-2col' ? 'max-w-6xl' : 'max-w-5xl'} max-h-full overflow-y-auto no-scrollbar px-4 md:px-6`
               } ${isSubtitleOverlayMode ? 'transition-[bottom,opacity,transform]' : 'transition-all'} duration-500 lyrics-root ${renderConfig.textAlign === 'left' ? 'text-left' : renderConfig.textAlign === 'right' ? 'text-right' : 'text-center'
                 } ${!renderConfig.showLyrics || autoHideLyricsPreview ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
               style={{
@@ -4125,9 +4537,9 @@ function App() {
               }}
             >
               {!isSubtitleOverlayMode && (
-                <div className={`transition-all duration-500 ${renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0'}`}></div>
+                <div className={`transition-all duration-500 ${renderConfig.lyricDisplayMode === 'static-all-2col' ? 'h-6' : (renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0')}`}></div>
               )}
-              {preset !== 'none' && preset !== 'just_video' && ['static-compact', 'static-compact-comma', 'static-compact-clean'].includes(renderConfig.lyricDisplayMode) ? (
+              {preset !== 'none' && preset !== 'just_video' && ['static-compact', 'static-compact-comma', 'static-compact-dot', 'static-compact-clean'].includes(renderConfig.lyricDisplayMode) ? (
                 (() => {
                   const mode = renderConfig.lyricDisplayMode;
                   let previewText = '';
@@ -4187,6 +4599,9 @@ function App() {
                   } else if (mode === 'static-compact-comma') {
                     const casedParas = paragraphs.map(p => (p.part ? `[${p.part}]\n` : '') + applyCasing(p.lines.join(', ')) + '.');
                     previewText = casedParas.join('\n');
+                  } else if (mode === 'static-compact-dot') {
+                    const casedParas = paragraphs.map(p => (p.part ? `[${p.part}]\n` : '') + p.lines.map(l => applyCasing(l.replace(/\.+$/, ''))).join('. ') + '.');
+                    previewText = casedParas.join('\n');
                   } else {
                     const casedParas = paragraphs.map(p => (p.part ? `[${p.part}]\n` : '') + applyCasing(p.lines.join(' ')) + '.');
                     previewText = casedParas.join('\n');
@@ -4207,9 +4622,10 @@ function App() {
                     </div>
                   );
                 })()
-              ) : (
-                adjustedLyrics.map((line, idx) => {
-                  const isActive = renderConfig.lyricDisplayMode === 'static-all'
+              ) : (() => {
+                const isStaticFullTextMode = renderConfig.lyricDisplayMode === 'static-all' || renderConfig.lyricDisplayMode === 'static-all-2col';
+                const renderLyricLineItem = (line: LyricLine, idx: number) => {
+                  const isActive = isStaticFullTextMode
                     ? false
                     : activeLyricIndexSet.has(idx);
                   const isPortraitPreview = ['9:16', '3:4', '1:1', '1:2', '2:3'].includes(aspectRatio);
@@ -4221,10 +4637,10 @@ function App() {
                   // (the mode persists across presets, e.g. 'active-only' set by Subtitle).
                   if (preset === 'none' || preset === 'just_video') return <div key={idx} className="hidden" />;
                   if (renderConfig.lyricDisplayMode !== 'all') {
-                    if (effectiveActiveLyricIndices.length === 0 && displayLyricIndex === -1 && ['active-only', 'next-only', 'previous-next'].includes(renderConfig.lyricDisplayMode)) {
+                    if (effectiveActiveLyricIndices.length === 0 && displayLyricIndex === -1 && ['active-only', 'word-only', 'next-only', 'previous-next'].includes(renderConfig.lyricDisplayMode)) {
                       return <div key={idx} className="hidden" />;
                     }
-                    if (renderConfig.lyricDisplayMode === 'static-all' && line.text.trim() === '') return <div key={idx} className="hidden" />;
+                    if (isStaticFullTextMode && line.text.trim() === '') return <div key={idx} className="hidden" />;
                     if (!isLyricLineVisible(idx)) return <div key={idx} className="hidden" />;
                   } else {
                     if (!isLyricLineVisible(idx)) return <div key={idx} className="hidden" />;
@@ -4448,7 +4864,7 @@ function App() {
                   inactiveClass = `${inactiveSize} drop-shadow-sm`;
                 }
 
-                if (renderConfig.lyricDisplayMode === 'static-all') {
+                if (isStaticFullTextMode) {
                   const size = isPortraitPreview
                     ? (isEditor ? 'text-base' : 'text-lg')
                     : (isEditor ? 'text-lg' : 'text-xl');
@@ -4915,10 +5331,15 @@ function App() {
                 // In 'auto' mode while the parent line is active, reserve stable non-overlapping slots
                 // and animate only opacity so the main lyric text never jumps or blinks when x-bg fades in/out.
                 const bgRenderSlots: { bg: LyricLine; state: ReturnType<typeof getBgVocalState> }[][] = (() => {
-                  if (bgVocalMode === 'always-hide' || !line.bgLines || line.bgLines.length === 0) {
+                  if (
+                    bgVocalMode === 'always-hide' ||
+                    renderConfig.lyricDisplayMode === 'word-only' ||
+                    !line.bgLines ||
+                    line.bgLines.length === 0
+                  ) {
                     return [];
                   }
-                  if (renderConfig.lyricDisplayMode === 'static-all') {
+                  if (isStaticFullTextMode) {
                     if (bgVocalMode !== 'always-show') return [];
                     return line.bgLines.map(bg => [{
                       bg,
@@ -4946,11 +5367,11 @@ function App() {
                   );
                 })();
 
-                const baseScale = (renderConfig.lyricDisplayMode === 'static-all' || isActive)
+                const baseScale = (isStaticFullTextMode || isActive)
                   ? (renderConfig.fontSizeScale || 1)
                   : (renderConfig.secondaryFontSizeScale ?? 1);
                 const lineFontScale = line.isBg ? baseScale * 0.72 : baseScale;
-                const standaloneBgState = line.isBg && renderConfig.lyricDisplayMode !== 'static-all'
+                const standaloneBgState = line.isBg && !isStaticFullTextMode
                   ? getBgVocalState(line, currentTime, bgVocalMode)
                   : null;
 
@@ -4979,10 +5400,10 @@ function App() {
                       <div
                         className="lyric-song-part font-bold uppercase tracking-[0.18em] mb-1.5 select-none pointer-events-none"
                         style={{
-                          fontSize: renderConfig.lyricDisplayMode === 'static-all' ? '0.65em' : '0.36em',
+                          fontSize: isStaticFullTextMode ? '0.65em' : '0.36em',
                           lineHeight: 1.2,
                           color: renderConfig.highlightColor || '#fb923c',
-                          opacity: isActive || renderConfig.lyricDisplayMode === 'static-all' ? 0.92 : 0.6,
+                          opacity: isActive || isStaticFullTextMode ? 0.92 : 0.6,
                           fontFamily: (renderConfig.fontFamily === 'CustomFont') ? 'CustomFont, sans-serif' : renderConfig.fontFamily,
                         }}
                       >
@@ -5004,7 +5425,10 @@ function App() {
                         }}
                       >
                         {slot.map(({ bg, state: bgSt }, bgIdx) => {
-                          const bgCased = applyLineCasing(bg.text);
+                          const displayBg = renderConfig.lyricDisplayMode === 'word-only'
+                            ? getActiveWordFromLine(bg, currentTime)
+                            : bg;
+                          const bgCased = applyLineCasing(displayBg.text);
                           const bgStyles: React.CSSProperties = {
                             color: renderConfig.fontColor,
                             fontWeight: (targetStyleMode === 'all' || bgSt.isActive) ? renderConfig.fontWeight : 'normal',
@@ -5015,8 +5439,8 @@ function App() {
                           let bgNode: React.ReactNode = bgCased;
                           if (bgSt.isActive && renderConfig.highlightEffect !== 'none') {
                             const hEffect = renderConfig.highlightEffect;
-                            if ((hEffect === 'karaoke' || hEffect?.startsWith('karaoke-')) && bg.words && bg.words.length > 0) {
-                              bgNode = buildKaraokeWordsNode(bg.words);
+                            if ((hEffect === 'karaoke' || hEffect?.startsWith('karaoke-')) && displayBg.words && displayBg.words.length > 0) {
+                              bgNode = buildKaraokeWordsNode(displayBg.words);
                             } else {
                               applyLineHighlightStyles(bgStyles);
                             }
@@ -5044,10 +5468,27 @@ function App() {
                     ))}
                   </div>
                 );
-              })
-              )}
+                };
+
+                if (renderConfig.lyricDisplayMode === 'static-all-2col') {
+                  if (preset === 'none' || preset === 'just_video') return null;
+                  const { left, right } = splitStaticLyricsIntoTwoColumns(adjustedLyrics, bgVocalMode);
+                  return (
+                    <div className="grid grid-cols-2 gap-x-5 md:gap-x-12 items-start w-full">
+                      <div className="lyrics-col min-w-0">
+                        {left.map(({ line, originalIndex }) => renderLyricLineItem(line, originalIndex))}
+                      </div>
+                      <div className="lyrics-col min-w-0">
+                        {right.map(({ line, originalIndex }) => renderLyricLineItem(line, originalIndex))}
+                      </div>
+                    </div>
+                  );
+                }
+
+                return adjustedLyrics.map((line, idx) => renderLyricLineItem(line, idx));
+              })()}
               {!isSubtitleOverlayMode && (
-                <div className={`transition-all duration-500 ${renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0'}`}></div>
+                <div className={`transition-all duration-500 ${renderConfig.lyricDisplayMode === 'static-all-2col' ? 'h-6' : (renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0')}`}></div>
               )}
             </div>
               );
@@ -5060,6 +5501,7 @@ function App() {
                   <p>Drag & drop files or load audio & lyrics to start</p>
                   <p className="text-xs opacity-50">Shortcuts: 1 (Load Audio/Video), 2 (Load Lyrics), 3 (Load Font), Space (Play), S / V (Stop)</p>
                   <p className="text-xs opacity-50">D (Render Settings), O (Minimal Mode), P (Playlist), K (Keyboard Shortcuts)</p>
+                  <p className="text-xs opacity-50">v2.4.2</p>
                 </div>
               )}
             </div>
@@ -5068,7 +5510,7 @@ function App() {
         )}
 
         {/* Bottom Controls (Player) */}
-        <div className={`relative ${openBottomDropdown ? 'z-40 overflow-visible' : 'z-20 overflow-hidden'} no-minimal-mode-toggle transition-[max-height,opacity,transform] duration-500 ease-in-out ${isFooterVisible ? 'max-h-60 opacity-100 translate-y-0' : 'max-h-0 opacity-0 translate-y-4 overflow-hidden pointer-events-none'}`}>
+        <div className={`relative ${openBottomDropdown ? 'z-40' : 'z-20'} no-minimal-mode-toggle transition-[max-height,opacity,transform] duration-500 ease-in-out ${isFooterVisible ? 'max-h-60 opacity-100 translate-y-0 overflow-visible' : 'max-h-0 opacity-0 translate-y-4 overflow-hidden pointer-events-none'}`}>
           <div className="bg-gradient-to-t from-black/60 via-black/30 to-transparent p-4 pb-6 lg:p-6 lg:pb-8">
             <div className="max-w-7xl mx-auto space-y-4">
               {/* Progress Bar */}
@@ -5076,21 +5518,85 @@ function App() {
                 <span className="text-xs text-zinc-400 font-mono w-10 text-right">{formatTime(currentTime)}</span>
                 <div
                   ref={progressBarRef}
-                  className="flex-1 h-1 bg-zinc-700/50 rounded-full relative cursor-pointer group-hover:h-2 transition-all touch-none"
+                  className="flex-1 h-1 bg-zinc-700/50 rounded-full relative cursor-pointer group/seek group-hover:h-2 transition-all touch-none before:content-[''] before:absolute before:-inset-y-2.5 before:inset-x-0"
+                  onPointerEnter={(e) => {
+                    updateSeekBarPreview(e.clientX, e.pointerType === 'touch');
+                  }}
                   onPointerDown={(e) => {
                     e.currentTarget.setPointerCapture(e.pointerId);
+                    updateSeekBarPreview(e.clientX, e.pointerType === 'touch');
                     seekToPosition(e.clientX);
                   }}
                   onPointerMove={(e) => {
-                    if (e.buttons === 1) {
-                      seekToPosition(e.clientX);
+                    updateSeekBarPreview(e.clientX, e.pointerType === 'touch');
+                    if (e.buttons === 1 || e.pointerType === 'touch') {
+                      if (e.buttons === 1 || e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        seekToPosition(e.clientX);
+                      }
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                    if (e.pointerType !== 'mouse') {
+                      setSeekBarPreview(null);
+                    } else if (progressBarRef.current) {
+                      const rect = progressBarRef.current.getBoundingClientRect();
+                      const insideX = e.clientX >= rect.left && e.clientX <= rect.right;
+                      const insideY = e.clientY >= rect.top - 12 && e.clientY <= rect.bottom + 12;
+                      if (insideX && insideY) {
+                        updateSeekBarPreview(e.clientX, false);
+                      } else {
+                        setSeekBarPreview(null);
+                      }
+                    }
+                  }}
+                  onPointerCancel={(e) => {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                    setSeekBarPreview(null);
+                  }}
+                  onPointerLeave={(e) => {
+                    if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      setSeekBarPreview(null);
+                    }
+                  }}
+                  onLostPointerCapture={(e) => {
+                    if (e.pointerType !== 'mouse') {
+                      setSeekBarPreview(null);
                     }
                   }}
                 >
+                  {/* Hover / Touch Ghost Fill */}
+                  {seekBarPreview && duration > 0 && !isRendering && (
+                    <div
+                      className="absolute top-0 left-0 h-full bg-white/20 rounded-full pointer-events-none"
+                      style={{ width: `${seekBarPreview.percent}%` }}
+                    />
+                  )}
                   <div
                     className="absolute top-0 left-0 h-full bg-purple-500 rounded-full pointer-events-none"
-                    style={{ width: `${(currentTime / duration) * 100}%` }}
+                    style={{ width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }}
                   ></div>
+                  {/* Hover / Touch Position Indicator & Time Tooltip */}
+                  {seekBarPreview && duration > 0 && !isRendering && (
+                    <>
+                      <div
+                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white ring-2 ring-purple-500 shadow pointer-events-none"
+                        style={{ left: `${seekBarPreview.percent}%` }}
+                      />
+                      <div
+                        role="tooltip"
+                        className={`absolute ${seekBarPreview.isTouch ? 'bottom-full mb-4' : 'bottom-full mb-2.5'} -translate-x-1/2 px-2 py-0.5 rounded-md bg-zinc-900/95 backdrop-blur-md border border-purple-500/40 text-white text-[11px] font-mono font-semibold shadow-lg shadow-black/50 whitespace-nowrap pointer-events-none z-50`}
+                        style={{ left: `${seekBarPreview.percent}%` }}
+                      >
+                        {formatSeekTooltipTime(seekBarPreview.time)}
+                        <span className="absolute left-1/2 top-full -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 bg-zinc-900 border-r border-b border-purple-500/40 rotate-45" />
+                      </div>
+                    </>
+                  )}
                   <input
                     type="range"
                     name="progress"
@@ -5451,6 +5957,17 @@ function App() {
                     <Video size={18} />
                   </button>
 
+                  {/* Capture Image Button */}
+                  <button
+                    onClick={handleCaptureImage}
+                    disabled={isRendering || isCapturingImage}
+                    className="p-2 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    title={`Capture Image at Current Seekbar Time (${aspectRatio} ${resolution})`}
+                    aria-label="Capture Image"
+                  >
+                    {isCapturingImage ? <Loader2 size={18} className="animate-spin" /> : <Camera size={18} />}
+                  </button>
+
 
                 </div>
               </div>
@@ -5707,6 +6224,7 @@ function App() {
 
                   <h3 className="text-sm font-bold text-zinc-500 uppercase tracking-wider mt-6">Mouse & Touch</h3>
                   <div className="space-y-2">
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Preview Seekbar Time</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Hover / Touch Seekbar</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Toggle Minimal Mode</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Double Click / Tap</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Seek to Lyric</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Click Line</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Copy Active Lyric</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Click Active Line</span></div>

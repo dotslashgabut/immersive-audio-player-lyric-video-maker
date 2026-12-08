@@ -67,7 +67,8 @@ import {
   Search,
   Folder,
   Activity,
-  Sliders
+  Sliders,
+  Camera
 } from 'lucide-react';
 
 export {
@@ -140,5 +141,6 @@ export {
   Search,
   Folder,
   Activity,
-  Sliders
+  Sliders,
+  Camera
 };

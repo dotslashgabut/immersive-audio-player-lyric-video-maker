@@ -4,6 +4,7 @@ import { drawCanvasFrame } from './canvasRenderer';
 import { computeFrequencyDataAtTime } from './visualizationRenderer';
 import { decodeTimelineAudioSlides, mixTimelineAudioIntoBuffer } from './timelineAudioMixer';
 import { resolveRenderRange, sliceAudioBuffer } from './timeRange';
+import { preloadFontsForRender } from './fonts';
 import {
     computePeaksFromAudioBuffer,
     computeWindowBarsFromAudioBuffer,
@@ -290,7 +291,10 @@ export async function renderWithWebCodecs(options: WebCodecsRenderOptions): Prom
     };
 
     onProgress(0, 'Initializing WebCodecs...');
-    await preloadSpecialPresetAssets(preset, renderConfig);
+    await Promise.all([
+        preloadSpecialPresetAssets(preset, renderConfig),
+        preloadFontsForRender({ preset, renderConfig, lyrics, metadata }),
+    ]);
 
     // 1. Prepare Audio
     onLog?.('Decoding audio...');
@@ -564,7 +568,14 @@ export async function renderPlaylistWithWebCodecs(
     };
 
     onProgress(0, 'Decoding first track...');
-    await preloadSpecialPresetAssets(preset, renderConfig);
+    await Promise.all([
+        preloadSpecialPresetAssets(preset, renderConfig),
+        preloadFontsForRender({
+            preset,
+            renderConfig,
+            extraTracks: tracks,
+        }),
+    ]);
 
     const decodedTimelineAudio = await decodeTimelineAudioSlides(visualSlides, 44100, onLog);
 
