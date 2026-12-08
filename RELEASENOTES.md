@@ -3,6 +3,10 @@
 # 2.4.2
 
 ## What's New
+- **Seekbar Hover & Touch Time Preview Tooltip** *(New Feature)*:
+  - **Live Timestamp Tooltip**: Hovering the mouse over or touching/scrubbing the player seekbar now displays a floating timestamp badge (`MM:SS` or `H:MM:SS` for long tracks) directly above the pointer position, accompanied by a position indicator dot and ghost progress fill.
+  - **Touch-Friendly Ergonomics**: Expands the vertical hit zone of the slim seekbar for easier mouse & finger targeting, automatically elevates the tooltip higher during touch scrubbing so fingers do not obscure the readout, and dismisses cleanly when the finger lifts or cursor leaves.
+
 - **Single-Frame Canvas Image Capture (`Capture Image`)** *(New Feature)*:
   - **Instant Frame Snapshot**: Added a **Capture Image** camera button (`Camera` icon) next to the Export Video button in the player footer (`App.tsx`) to export a high-resolution `.png` still frame (`720p` or `1080p` across all 12 aspect ratios) at the exact current seekbar timestamp.
   - **Full Render Parity**: Automatically preloads and seeks active/crossfading timeline video & image slides, metadata cover/video backgrounds, Channel Info watermarks & inline `<svg>` logos, Floating Notes media, Special Visual Preset assets, offline audio spectrum/waveform analysis (`computeFrequencyDataAtTime` & `computeWindowBarsFromAudioBuffer`), and required font subsets before drawing via `drawCanvasFrame`.

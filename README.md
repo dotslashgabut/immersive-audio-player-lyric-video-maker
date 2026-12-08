@@ -19,6 +19,7 @@
 - **Smart Playlist**: Drag & drop multiple files. Intelligently pairs audio/video files with lyric/subtitle files (`.lrc`, `.elrc`, `.lrcx`, `.srt`, `.vtt`, `.ttml`, `.dfxp`, `.xml`, `.applejson`, `.lyricsfile`, `.yaml`/`.yml`, `.srv1`–`.srv3`, `.json`/`.json3`, `.sub`/`.sbv`, `.ass`/`.ssa`, `.smi`/`.sami`, `.audacity`/`.labels`, `.txt`) — prioritizing exact and prefix filename matches first, then falling back to positional pairing for unmatched files.
 - **Broad Audio Format Support**: Handles **25+ audio & video formats** including **MP3**, **M4A/M4B/AAC/ALAC**, **FLAC / Ogg FLAC**, **OGG Vorbis / Opus / Speex**, **WAV / RF64**, **AIFF / AIFC**, **WMA / ASF**, **WavPack (`.wv`) / APE / Musepack (`.mpc`) / TTA**, **DSD (`.dsf` / `.dff`)**, and video files (`MP4`, `WebM`, `MKV`, `MOV`, `AVI`). Uses magic-byte binary container parsing to automatically extract metadata, **embedded cover art**, and **embedded lyrics**.
 - **Interactive Lyric Timeline**: Each playlist item shows a mini-timeline of lyrics. Click any line to play that specific track starting from that time.
+- **Seekbar Time Preview Tooltip (New)**: Hover your mouse or touch/scrub along the player seekbar to preview the exact target timestamp (`MM:SS` / `H:MM:SS`) in a floating tooltip with a live position marker.
 - **Sorting & Management**: Sort by Filename, Artist, Title, Album (Ascending/Descending), or Shuffle.
 - **Repeat Modes**: Cycle between **Off**, **Repeat One**, **Play All** (Play playlist once), and **Repeat All** (Loop playlist).
 - **Immersive Mode**: UI controls automatically fade out when idle for a distraction-free experience.
@@ -243,6 +244,7 @@ Check out our other AI-powered tools for music and visuals:
 ### Mouse & Touch Gestures
 | Action | Function |
 | :--- | :--- |
+| **Hover / Touch Seekbar** | Preview target timestamp tooltip on seekbar |
 | **Double Click / Tap** | Toggle Minimal Mode (O) |
 | **Click Lyric Line** | Seek to that timestamp |
 | **Click Active Lyric** | Copy lyric text to clipboard |
@@ -300,6 +302,7 @@ This application is built with React + Vite and requires **Node.js** to run.
 ## Panduan Pengguna (Bahasa Indonesia)
 
 ### Fitur Utama Baru
+- **Tooltip Waktu Seekbar (Hover & Sentuh) (Baru)**: Arahkan kursor mouse atau sentuh/geser pada seekbar player untuk menampilkan tooltip penunjuk waktu (`MM:SS` / `H:MM:SS`) secara real-time tepat di posisi kursor atau jari.
 - **Capture Image Frame (`PNG` Snapshot) (Baru)**: Tombol **Kamera** baru di sebelah tombol Export Video pada footer player untuk memotret dan mengunduh frame Canvas beresolusi penuh (`720p` / `1080p` sesuai rasio aspek aktif) tepat di posisi waktu seekbar saat ini — lengkap dengan Audio Visualizer, Special Visual Presets, background video/timeline, watermark SVG, dan Floating Notes.
 - **Mode Lirik Baru (`Current Word Only` & `Static 2 Columns`) (Baru)**: Mode **Current Word Only** untuk menampilkan lirik kata demi kata secara presisi (mendukung lirik per kata maupun interpolasi otomatis lirik per baris, serta prioritas otomatis terhadap vokal latar `x-bg`), ditambah mode **Static Full Text (2 Columns)** (pembagian 2 kolom kiri-kanan seimbang mengikuti jeda bait/bagian lagu) dan **Compact ( . line, . verse + newline )**.
 - **58 Font Lokal WOFF2 100% Offline & Font Preloader (Baru)**: Seluruh **58 keluarga Google Fonts bawaan** (termasuk `Noto Sans` CJK, Arab, dan Devanagari) kini dibundel secara lokal dalam format `.woff2` tanpa request CDN saat startup, dilengkapi `preloadFontsForRender` agar render frame pertama di Canvas, WebCodecs, dan FFmpeg bebas dari masalah font fallback saat offline.

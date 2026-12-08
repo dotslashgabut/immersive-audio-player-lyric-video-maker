@@ -352,6 +352,11 @@ function App() {
   const [repeatMode, setRepeatMode] = useState<'off' | 'one' | 'all' | 'all_repeat'>('off');
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [seekBarPreview, setSeekBarPreview] = useState<{
+    time: number;
+    percent: number;
+    isTouch: boolean;
+  } | null>(null);
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
 
@@ -1127,6 +1132,7 @@ function App() {
     // Stop current state to prevent animation loop issues during switch
     setIsPlaying(false);
     setCurrentTime(0);
+    setSeekBarPreview(null);
     setAudioElementKey(prev => prev + 1); // Force audio element remount for fresh state
 
     // Load Audio
@@ -1301,6 +1307,34 @@ function App() {
       audioRef.current.currentTime = time;
       setCurrentTime(time);
     }
+  };
+
+  const formatSeekTooltipTime = (seconds: number): string => {
+    if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
+    const totalSec = Math.floor(seconds);
+    if (totalSec >= 3600 || duration >= 3600) {
+      const hrs = Math.floor(totalSec / 3600);
+      const mins = Math.floor((totalSec % 3600) / 60);
+      const secs = totalSec % 60;
+      return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+    return formatTime(seconds);
+  };
+
+  const updateSeekBarPreview = (clientX: number, isTouch = false) => {
+    if (!progressBarRef.current || isRendering || !duration || duration <= 0) {
+      setSeekBarPreview(null);
+      return;
+    }
+    const rect = progressBarRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const x = Math.max(0, Math.min(clientX - rect.left, rect.width));
+    const ratio = x / rect.width;
+    setSeekBarPreview({
+      time: ratio * duration,
+      percent: ratio * 100,
+      isTouch,
+    });
   };
 
   const seekToPosition = (clientX: number) => {
@@ -5476,7 +5510,7 @@ function App() {
         )}
 
         {/* Bottom Controls (Player) */}
-        <div className={`relative ${openBottomDropdown ? 'z-40 overflow-visible' : 'z-20 overflow-hidden'} no-minimal-mode-toggle transition-[max-height,opacity,transform] duration-500 ease-in-out ${isFooterVisible ? 'max-h-60 opacity-100 translate-y-0' : 'max-h-0 opacity-0 translate-y-4 overflow-hidden pointer-events-none'}`}>
+        <div className={`relative ${openBottomDropdown ? 'z-40' : 'z-20'} no-minimal-mode-toggle transition-[max-height,opacity,transform] duration-500 ease-in-out ${isFooterVisible ? 'max-h-60 opacity-100 translate-y-0 overflow-visible' : 'max-h-0 opacity-0 translate-y-4 overflow-hidden pointer-events-none'}`}>
           <div className="bg-gradient-to-t from-black/60 via-black/30 to-transparent p-4 pb-6 lg:p-6 lg:pb-8">
             <div className="max-w-7xl mx-auto space-y-4">
               {/* Progress Bar */}
@@ -5484,21 +5518,85 @@ function App() {
                 <span className="text-xs text-zinc-400 font-mono w-10 text-right">{formatTime(currentTime)}</span>
                 <div
                   ref={progressBarRef}
-                  className="flex-1 h-1 bg-zinc-700/50 rounded-full relative cursor-pointer group-hover:h-2 transition-all touch-none"
+                  className="flex-1 h-1 bg-zinc-700/50 rounded-full relative cursor-pointer group/seek group-hover:h-2 transition-all touch-none before:content-[''] before:absolute before:-inset-y-2.5 before:inset-x-0"
+                  onPointerEnter={(e) => {
+                    updateSeekBarPreview(e.clientX, e.pointerType === 'touch');
+                  }}
                   onPointerDown={(e) => {
                     e.currentTarget.setPointerCapture(e.pointerId);
+                    updateSeekBarPreview(e.clientX, e.pointerType === 'touch');
                     seekToPosition(e.clientX);
                   }}
                   onPointerMove={(e) => {
-                    if (e.buttons === 1) {
-                      seekToPosition(e.clientX);
+                    updateSeekBarPreview(e.clientX, e.pointerType === 'touch');
+                    if (e.buttons === 1 || e.pointerType === 'touch') {
+                      if (e.buttons === 1 || e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        seekToPosition(e.clientX);
+                      }
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                    if (e.pointerType !== 'mouse') {
+                      setSeekBarPreview(null);
+                    } else if (progressBarRef.current) {
+                      const rect = progressBarRef.current.getBoundingClientRect();
+                      const insideX = e.clientX >= rect.left && e.clientX <= rect.right;
+                      const insideY = e.clientY >= rect.top - 12 && e.clientY <= rect.bottom + 12;
+                      if (insideX && insideY) {
+                        updateSeekBarPreview(e.clientX, false);
+                      } else {
+                        setSeekBarPreview(null);
+                      }
+                    }
+                  }}
+                  onPointerCancel={(e) => {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                    setSeekBarPreview(null);
+                  }}
+                  onPointerLeave={(e) => {
+                    if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      setSeekBarPreview(null);
+                    }
+                  }}
+                  onLostPointerCapture={(e) => {
+                    if (e.pointerType !== 'mouse') {
+                      setSeekBarPreview(null);
                     }
                   }}
                 >
+                  {/* Hover / Touch Ghost Fill */}
+                  {seekBarPreview && duration > 0 && !isRendering && (
+                    <div
+                      className="absolute top-0 left-0 h-full bg-white/20 rounded-full pointer-events-none"
+                      style={{ width: `${seekBarPreview.percent}%` }}
+                    />
+                  )}
                   <div
                     className="absolute top-0 left-0 h-full bg-purple-500 rounded-full pointer-events-none"
-                    style={{ width: `${(currentTime / duration) * 100}%` }}
+                    style={{ width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }}
                   ></div>
+                  {/* Hover / Touch Position Indicator & Time Tooltip */}
+                  {seekBarPreview && duration > 0 && !isRendering && (
+                    <>
+                      <div
+                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white ring-2 ring-purple-500 shadow pointer-events-none"
+                        style={{ left: `${seekBarPreview.percent}%` }}
+                      />
+                      <div
+                        role="tooltip"
+                        className={`absolute ${seekBarPreview.isTouch ? 'bottom-full mb-4' : 'bottom-full mb-2.5'} -translate-x-1/2 px-2 py-0.5 rounded-md bg-zinc-900/95 backdrop-blur-md border border-purple-500/40 text-white text-[11px] font-mono font-semibold shadow-lg shadow-black/50 whitespace-nowrap pointer-events-none z-50`}
+                        style={{ left: `${seekBarPreview.percent}%` }}
+                      >
+                        {formatSeekTooltipTime(seekBarPreview.time)}
+                        <span className="absolute left-1/2 top-full -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 bg-zinc-900 border-r border-b border-purple-500/40 rotate-45" />
+                      </div>
+                    </>
+                  )}
                   <input
                     type="range"
                     name="progress"
@@ -6126,6 +6224,7 @@ function App() {
 
                   <h3 className="text-sm font-bold text-zinc-500 uppercase tracking-wider mt-6">Mouse & Touch</h3>
                   <div className="space-y-2">
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Preview Seekbar Time</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Hover / Touch Seekbar</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Toggle Minimal Mode</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Double Click / Tap</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Seek to Lyric</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Click Line</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Copy Active Lyric</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Click Active Line</span></div>
