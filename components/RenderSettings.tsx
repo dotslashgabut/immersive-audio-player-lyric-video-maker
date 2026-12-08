@@ -1,7 +1,7 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { X, Video, Settings, ImageIcon, Type, Layout, Palette, Music, FileText, Check, ListMusic, Bold, Italic, Underline, Strikethrough, AlignVerticalJustifyCenter, AlignVerticalJustifyStart, AlignVerticalJustifyEnd, Upload, Trash2, ChevronDown, Maximize, RotateCcw, Download, Sparkles, Activity, Shuffle, Sliders, Scissors } from './Icons';
 import { RenderConfig, VideoPreset, RenderEngine, FFmpegCodec } from '../types';
-import { fontGroups, extractPrimaryFontName, isLocalBundledFont, loadSingleGoogleFont, preloadFontsForRender } from '../utils/fonts';
+import { fontGroups, extractPrimaryFontName, isLocalBundledFont, loadSingleGoogleFont, preloadFontsForRender, verifyBundledFontListWithFallback } from '../utils/fonts';
 import { PRESET_DEFINITIONS, videoPresetGroups, getPresetLeaveReset } from '../utils/presets';
 import { useUI } from '../contexts/UIContext';
 import {
@@ -776,6 +776,13 @@ const GroupedSelection: React.FC<{
         if (!isExpanded) setOriginalValue(value);
     }, [value, isExpanded]);
 
+    // Verify bundled preview fonts when dropdown opens & auto-fallback any missing local fonts to Google Fonts CDN
+    useEffect(() => {
+        if (!isExpanded) return;
+        const groupFamilies = groups.flatMap(g => g.options.map(o => o.value));
+        void verifyBundledFontListWithFallback(groupFamilies);
+    }, [isExpanded, groups]);
+
     const getLabel = (val: string) => {
         for (const g of groups) {
             const found = g.options.find(o => o.value === val);
@@ -857,6 +864,13 @@ const FontSelector: React.FC<{ value: string; onChange: (val: string) => void; c
     useEffect(() => {
         if (!isExpanded) setOriginalValue(value);
     }, [value, isExpanded]);
+
+    // Verify bundled preview fonts when dropdown opens & auto-fallback any missing local fonts to Google Fonts CDN
+    useEffect(() => {
+        if (!isExpanded) return;
+        const groupFamilies = groups.flatMap(g => g.options.map(o => o.value));
+        void verifyBundledFontListWithFallback(groupFamilies);
+    }, [isExpanded, groups]);
 
     const handleMouseEnter = (fontValue: string) => {
         onChange(fontValue);
