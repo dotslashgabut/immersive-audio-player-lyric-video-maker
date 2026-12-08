@@ -1,7 +1,7 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { X, Video, Settings, ImageIcon, Type, Layout, Palette, Music, FileText, Check, ListMusic, Bold, Italic, Underline, Strikethrough, AlignVerticalJustifyCenter, AlignVerticalJustifyStart, AlignVerticalJustifyEnd, Upload, Trash2, ChevronDown, Maximize, RotateCcw, Download, Sparkles, Activity, Shuffle, Sliders, Scissors } from './Icons';
 import { RenderConfig, VideoPreset, RenderEngine, FFmpegCodec } from '../types';
-import { fontGroups, loadSingleGoogleFont } from '../utils/fonts';
+import { fontGroups, extractPrimaryFontName, isLocalBundledFont, loadSingleGoogleFont, preloadFontsForRender, verifyBundledFontListWithFallback } from '../utils/fonts';
 import { PRESET_DEFINITIONS, videoPresetGroups, getPresetLeaveReset } from '../utils/presets';
 import { useUI } from '../contexts/UIContext';
 import {
@@ -31,9 +31,17 @@ const GoogleFontLoader: React.FC<{
         // Google Fonts handles spaces as '+' in URL, so we keep single spaces.
         const fontName = input.trim().replace(/['"]/g, '').replace(/\s+/g, ' ');
 
-        loadSingleGoogleFont(fontName);
-        onApply(fontName);
-        toast.success(`Loaded & Applied: ${fontName}`);
+        const result = loadSingleGoogleFont(fontName);
+        if (result.source === 'offline-unavailable') {
+            toast.error(`Offline: "${result.family}" tidak ada di bundel lokal. Pilih dari daftar font atau unggah file font.`);
+            return;
+        }
+        onApply(result.family);
+        toast.success(
+            result.source === 'local'
+                ? `Applied local font: ${result.family}`
+                : `Loaded & Applied: ${result.family}`
+        );
         setInput('');
     };
 
@@ -657,15 +665,18 @@ export const lyricDisplayGroups = [
             { label: "Show All (Default)", value: "all" },
             { label: "Prev & Next (Centered)", value: "previous-next" },
             { label: "Current & Next", value: "next-only" },
-            { label: "Current Line Only", value: "active-only" }
+            { label: "Current Line Only", value: "active-only" },
+            { label: "Current Word Only", value: "word-only" }
         ]
     },
     {
         label: "Unsynchronized / Static",
         options: [
             { label: "Static Full Text", value: "static-all" },
+            { label: "Static Full Text (2 Columns)", value: "static-all-2col" },
             { label: "Compact ( / line, // verse )", value: "static-compact" },
             { label: "Compact ( , line, . verse + newline )", value: "static-compact-comma" },
+            { label: "Compact ( . line, . verse + newline )", value: "static-compact-dot" },
             { label: "Compact ( no symbol, . verse + newline )", value: "static-compact-clean" }
         ]
     }
@@ -765,6 +776,13 @@ const GroupedSelection: React.FC<{
         if (!isExpanded) setOriginalValue(value);
     }, [value, isExpanded]);
 
+    // Verify bundled preview fonts when dropdown opens & auto-fallback any missing local fonts to Google Fonts CDN
+    useEffect(() => {
+        if (!isExpanded) return;
+        const groupFamilies = groups.flatMap(g => g.options.map(o => o.value));
+        void verifyBundledFontListWithFallback(groupFamilies);
+    }, [isExpanded, groups]);
+
     const getLabel = (val: string) => {
         for (const g of groups) {
             const found = g.options.find(o => o.value === val);
@@ -846,6 +864,13 @@ const FontSelector: React.FC<{ value: string; onChange: (val: string) => void; c
     useEffect(() => {
         if (!isExpanded) setOriginalValue(value);
     }, [value, isExpanded]);
+
+    // Verify bundled preview fonts when dropdown opens & auto-fallback any missing local fonts to Google Fonts CDN
+    useEffect(() => {
+        if (!isExpanded) return;
+        const groupFamilies = groups.flatMap(g => g.options.map(o => o.value));
+        void verifyBundledFontListWithFallback(groupFamilies);
+    }, [isExpanded, groups]);
 
     const handleMouseEnter = (fontValue: string) => {
         onChange(fontValue);
@@ -1669,9 +1694,11 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
             if (channelImageInputRef.current) channelImageInputRef.current.value = '';
             if (backgroundImageInputRef.current) backgroundImageInputRef.current.value = '';
             if (backgroundVideoInputRef.current) backgroundVideoInputRef.current.value = '';
+            if (floatingNotesMediaInputRef.current) floatingNotesMediaInputRef.current.value = '';
             if (settingsInputRef.current) settingsInputRef.current.value = '';
 
-            // Reset Custom Font
+            // Reset Custom & In-Session Loaded Google Fonts
+            setLoadedGoogleFonts([]);
             onClearCustomFont();
             if (onClearChannelCustomFont) onClearChannelCustomFont();
             if (onClearInfoCustomFont) onClearInfoCustomFont();
@@ -1686,12 +1713,40 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
         }
     };
 
+    const isGenericOrPlaceholderFontName = (fontName: string): boolean => {
+        const lower = fontName.trim().toLowerCase();
+        return (
+            !lower ||
+            [
+                'sans-serif',
+                'serif',
+                'monospace',
+                'cursive',
+                'fantasy',
+                'system-ui',
+                'ui-sans-serif',
+                'ui-serif',
+                'ui-monospace',
+                'ui-rounded',
+                '-apple-system',
+                'blinkmacsystemfont',
+                'georgia',
+                'inherit',
+                'initial',
+                'unset',
+                'customfont',
+                'channelfont',
+                'infofont',
+            ].includes(lower)
+        );
+    };
+
     const handleExportSettings = () => {
         const now = new Date();
         const timestamp = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
 
         const fix = (v: unknown, digits = 6) =>
-            typeof v === 'number' ? Number(v.toFixed(digits)) : v;
+            typeof v === 'number' && Number.isFinite(v) ? Number(v.toFixed(digits)) : v;
 
         // ── Resolve real font name + source type for each slot ───────────────
         // fontFamily / channelInfoFontFamily / infoFontFamily store a CSS
@@ -1699,8 +1754,8 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
         //   'CustomFont'  → uploaded file for lyrics     (real name = customFontName)
         //   'ChannelFont' → uploaded file for watermark  (real name = customChannelFontName)
         //   'InfoFont'    → uploaded file for song-info  (real name = customInfoFontName)
-        // For Google Fonts loaded in-session, fontFamily IS the real name but
-        // requires an internet connection on the target machine.
+        // Locally bundled WOFF2 fonts (58 built-in families) work 100% offline.
+        // External Google Fonts loaded via GoogleFontLoader require internet on the target machine.
         type FontNote = {
             slot: string;
             cssValue: string;
@@ -1714,23 +1769,32 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
             placeholder: string,
             slotLabel: string,
         ): FontNote => {
-            if (cssValue === placeholder && uploadedName) {
+            if (cssValue === placeholder) {
+                const displayUploadName = uploadedName || placeholder;
                 return {
                     slot: slotLabel,
                     cssValue: placeholder,
-                    realName: uploadedName,
+                    realName: displayUploadName,
                     source: 'uploaded-file',
-                    warning: `Re-upload font file "${uploadedName}" after importing this config.`,
+                    warning: uploadedName
+                        ? `Re-upload font file "${uploadedName}" after importing this config.`
+                        : `Re-upload custom font file for ${slotLabel} after importing this config.`,
                 };
             }
-            if (cssValue && loadedGoogleFonts.some(f => cssValue.includes(f))) {
-                const gName = cssValue.replace(/['"]/g, '').trim();
+            const primaryName = extractPrimaryFontName(cssValue);
+            if (
+                cssValue &&
+                primaryName &&
+                !isGenericOrPlaceholderFontName(primaryName) &&
+                !isLocalBundledFont(cssValue) &&
+                (loadedGoogleFonts.some(f => cssValue.includes(f)) || !cssValue.includes(','))
+            ) {
                 return {
                     slot: slotLabel,
                     cssValue: cssValue,
-                    realName: gName,
+                    realName: primaryName,
                     source: 'google-font',
-                    warning: `Google Font "${gName}" – internet connection required on target machine.`,
+                    warning: `Google Font "${primaryName}" – internet connection required on target machine.`,
                 };
             }
             return {
@@ -1745,23 +1809,24 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
         const fnLyrics = resolveFontNote(config.fontFamily, customFontName, 'CustomFont', 'lyrics');
         const fnChannel = resolveFontNote(config.channelInfoFontFamily, customChannelFontName, 'ChannelFont', 'channel-watermark');
         const fnInfo = resolveFontNote(config.infoFontFamily, customInfoFontName, 'InfoFont', 'song-info');
+        const fnFloatingNotes = resolveFontNote(config.floatingNotesFontFamily, null, 'FloatingNotesFont', 'floating-notes');
 
-        const fontNotes = [fnLyrics, fnChannel, fnInfo].filter(n => n.source !== 'built-in');
+        const fontNotes = [fnLyrics, fnChannel, fnInfo, fnFloatingNotes].filter(n => n.source !== 'built-in');
 
         const exportData: Record<string, unknown> = {
             // ── Meta block ────────────────────────────────────────────────────
             _meta: {
                 exportedAt: now.toISOString(),
-                appVersion: '1.0',
+                appVersion: '2.4.2',
                 schema: 'render-settings-v1',
                 // _fontNotes documents every non-built-in font in this config.
                 // It tells you the real font name and what to do after importing.
-                _fontNotes: fontNotes.length > 0 ? fontNotes : 'all fonts are built-in system fonts',
+                _fontNotes: fontNotes.length > 0 ? fontNotes : 'all fonts are built-in / locally bundled fonts',
             },
             // ── Visual config ─────────────────────────────────────────────────
             ...config,
             specialPresets: sanitizeSpecialPresetsConfig(config.specialPresets),
-            // Fix floating-point noise in scale fields
+            // Fix floating-point noise in scale & duration fields
             fontSizeScale: fix(config.fontSizeScale),
             secondaryFontSizeScale: fix(config.secondaryFontSizeScale ?? 1.0),
             autoSecondaryFontSize: Boolean(config.autoSecondaryFontSize),
@@ -1776,8 +1841,18 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
             channelInfoMarginScale: fix(config.channelInfoMarginScale),
             marginTopScale: fix(config.marginTopScale),
             marginBottomScale: fix(config.marginBottomScale),
+            visualTransitionDuration: fix(config.visualTransitionDuration),
+            ...(config.threejsSpeed !== undefined && { threejsSpeed: fix(config.threejsSpeed) }),
+            ...(config.floatingNotesOpacity !== undefined && { floatingNotesOpacity: fix(config.floatingNotesOpacity, 4) }),
+            ...(config.floatingNotesMarginScale !== undefined && { floatingNotesMarginScale: fix(config.floatingNotesMarginScale) }),
+            ...(config.floatingNotesMediaSizeScale !== undefined && { floatingNotesMediaSizeScale: fix(config.floatingNotesMediaSizeScale, 4) }),
+            ...(config.floatingNotesFontSizeScale !== undefined && { floatingNotesFontSizeScale: fix(config.floatingNotesFontSizeScale) }),
+            ...(config.floatingNotesFromStartDuration !== undefined && { floatingNotesFromStartDuration: fix(config.floatingNotesFromStartDuration, 3) }),
+            ...(config.floatingNotesFromEndDuration !== undefined && { floatingNotesFromEndDuration: fix(config.floatingNotesFromEndDuration, 3) }),
             visualizationOpacity: fix(config.visualizationOpacity, 4),
             visualizationSensitivity: fix(config.visualizationSensitivity, 4),
+            ...(config.renderRangeStart !== undefined && { renderRangeStart: fix(config.renderRangeStart, 3) }),
+            ...(config.renderRangeEnd !== undefined && { renderRangeEnd: fix(config.renderRangeEnd, 3) }),
             // ── Font family keys with inline "comment" companions ─────────────
             // __note_ fields are JSON pseudo-comments (stripped on import).
             // They make the file self-explanatory when opened in a text editor.
@@ -1795,6 +1870,10 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
             ...(fnInfo.source !== 'built-in' && config.infoFontFamily && {
                 __note_infoFontFamily: `Real name: "${fnInfo.realName}" [${fnInfo.source}]` +
                     (fnInfo.source === 'uploaded-file' ? ' – re-upload required after import' : ''),
+            }),
+            floatingNotesFontFamily: config.floatingNotesFontFamily,
+            ...(fnFloatingNotes.source !== 'built-in' && config.floatingNotesFontFamily && {
+                __note_floatingNotesFontFamily: `Real name: "${fnFloatingNotes.realName}" [${fnFloatingNotes.source}]`,
             }),
             // ── Output / render settings ──────────────────────────────────────
             preset,
@@ -1822,6 +1901,9 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
         if (exportData.backgroundSource !== 'image') delete exportData.backgroundImage;
         if (exportData.backgroundSource !== 'video') delete exportData.backgroundVideo;
         if (!exportData.showChannelInfo) delete exportData.channelInfoImage;
+        if (!exportData.showFloatingNotes || exportData.floatingNotesLayout === 'text-only') {
+            delete exportData.floatingNotesMedia;
+        }
         DEPRECATED_RANDOMIZE_KEYS.forEach((key) => {
             delete exportData[key];
         });
@@ -1857,10 +1939,11 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                     // Extract Output Settings and meta that are NOT part of RenderConfig
                     const {
                         // ── Top-level meta / pseudo-comment fields (strip on import) ──
-                        _meta: _metaIgnored,               // meta block added by export
-                        __note_fontFamily: _nf,            // pseudo-comment field
-                        __note_channelInfoFontFamily: _nc, // pseudo-comment field
-                        __note_infoFontFamily: _ni,        // pseudo-comment field
+                        _meta: _metaIgnored,                     // meta block added by export
+                        __note_fontFamily: _nf,                  // pseudo-comment field
+                        __note_channelInfoFontFamily: _nc,       // pseudo-comment field
+                        __note_infoFontFamily: _ni,              // pseudo-comment field
+                        __note_floatingNotesFontFamily: _nfn,    // pseudo-comment field
                         // ── Output settings (state outside RenderConfig) ──
                         resolution: importedResolution,
                         aspectRatio: importedAspectRatio,
@@ -1906,6 +1989,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                     // Ensure numeric values are numbers
                     const numericFields: (keyof RenderConfig)[] = [
                         'backgroundBlurStrength',
+                        'threejsSpeed',
                         'fontSizeScale',
                         'secondaryFontSizeScale',
                         'secondaryFontSizeRatio',
@@ -1913,6 +1997,15 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                         'infoSizeScale',
                         'channelInfoSizeScale',
                         'channelInfoMarginScale',
+                        'floatingNotesOutlineSize',
+                        'floatingNotesOpacity',
+                        'floatingNotesMarginScale',
+                        'floatingNotesWidth',
+                        'floatingNotesHeight',
+                        'floatingNotesMediaSizeScale',
+                        'floatingNotesFontSizeScale',
+                        'floatingNotesFromStartDuration',
+                        'floatingNotesFromEndDuration',
                         'visualTransitionDuration',
                         'lyricLineHeight',
                         'lyricLineSpacing',
@@ -1940,6 +2033,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                         newConfig.useRealColorMedia = Boolean(newConfig.useRealColorMedia);
                     }
                     if (newConfig.showChannelInfo !== undefined) newConfig.showChannelInfo = Boolean(newConfig.showChannelInfo);
+                    if (newConfig.showFloatingNotes !== undefined) newConfig.showFloatingNotes = Boolean(newConfig.showFloatingNotes);
                     if (newConfig.showIntro !== undefined) newConfig.showIntro = Boolean(newConfig.showIntro);
                     if (newConfig.showTitle !== undefined) newConfig.showTitle = Boolean(newConfig.showTitle);
                     if (newConfig.showArtist !== undefined) newConfig.showArtist = Boolean(newConfig.showArtist);
@@ -1969,10 +2063,18 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                     if (newConfig.textAnimation && !isValidGroupOption(newConfig.textAnimation, textAnimationGroups)) newConfig.textAnimation = 'none';
                     if (newConfig.transitionEffect && !isValidGroupOption(newConfig.transitionEffect, transitionGroups)) newConfig.transitionEffect = 'none';
                     if (newConfig.visualTransitionType && !isValidGroupOption(newConfig.visualTransitionType, visualTransitionGroups)) newConfig.visualTransitionType = 'none';
+                    if (newConfig.visualTransitionDuration === undefined || isNaN(newConfig.visualTransitionDuration)) newConfig.visualTransitionDuration = 1.0;
+                    else newConfig.visualTransitionDuration = Math.max(0.1, Math.min(5.0, newConfig.visualTransitionDuration));
                     if (newConfig.highlightEffect && !isValidGroupOption(newConfig.highlightEffect, highlightEffectGroups)) newConfig.highlightEffect = 'karaoke';
 
-                    // Validate Background
+                    // Validate Background & Three.js
                     if (newConfig.backgroundSource && !isValidGroupOption(newConfig.backgroundSource, backgroundSourceGroups)) newConfig.backgroundSource = 'custom';
+                    if (newConfig.backgroundBlurStrength === undefined || isNaN(newConfig.backgroundBlurStrength)) newConfig.backgroundBlurStrength = 0;
+                    else newConfig.backgroundBlurStrength = Math.max(0, Math.min(64, Math.round(newConfig.backgroundBlurStrength)));
+                    if (newConfig.threejsScene && !isValidGroupOption(newConfig.threejsScene, threejsSceneGroups)) newConfig.threejsScene = 'stars';
+                    if (newConfig.threejsSpeed !== undefined) {
+                        newConfig.threejsSpeed = isNaN(newConfig.threejsSpeed) ? 1.0 : Math.max(0.1, Math.min(5.0, newConfig.threejsSpeed));
+                    }
 
                     // Validate Layout & Typography
                     if (!['current', 'playlist'].includes(newConfig.renderMode)) newConfig.renderMode = 'current';
@@ -2020,20 +2122,61 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
 
                     if (newConfig.infoPosition && !validPositions.includes(newConfig.infoPosition)) newConfig.infoPosition = 'top-left';
                     if (newConfig.infoStyle && !isValidGroupOption(newConfig.infoStyle, infoStyleGroups)) newConfig.infoStyle = 'classic';
+                    if (newConfig.infoMarginScale === undefined || isNaN(newConfig.infoMarginScale)) newConfig.infoMarginScale = 1.0;
+                    else newConfig.infoMarginScale = Math.max(0, Math.min(5, newConfig.infoMarginScale));
+                    if (newConfig.infoSizeScale === undefined || isNaN(newConfig.infoSizeScale)) newConfig.infoSizeScale = 1.0;
+                    else newConfig.infoSizeScale = Math.max(0.5, Math.min(3.0, newConfig.infoSizeScale));
+                    if (newConfig.infoFontWeight && !['normal', 'bold'].includes(newConfig.infoFontWeight)) newConfig.infoFontWeight = 'bold';
+                    if (newConfig.infoFontStyle && !['normal', 'italic'].includes(newConfig.infoFontStyle)) newConfig.infoFontStyle = 'normal';
 
                     if (newConfig.channelInfoPosition && !validPositions.includes(newConfig.channelInfoPosition)) newConfig.channelInfoPosition = 'bottom-right';
                     if (newConfig.channelInfoStyle && !isValidGroupOption(newConfig.channelInfoStyle, channelInfoStyleGroups)) newConfig.channelInfoStyle = 'classic';
+                    if (newConfig.channelInfoMarginScale === undefined || isNaN(newConfig.channelInfoMarginScale)) newConfig.channelInfoMarginScale = 1.0;
+                    else newConfig.channelInfoMarginScale = Math.max(0, Math.min(5, newConfig.channelInfoMarginScale));
+                    if (newConfig.channelInfoSizeScale === undefined || isNaN(newConfig.channelInfoSizeScale)) newConfig.channelInfoSizeScale = 1.0;
+                    else newConfig.channelInfoSizeScale = Math.max(0.5, Math.min(3.0, newConfig.channelInfoSizeScale));
+                    if (newConfig.channelInfoFontWeight && !['normal', 'bold'].includes(newConfig.channelInfoFontWeight)) newConfig.channelInfoFontWeight = 'bold';
+                    if (newConfig.channelInfoFontStyle && !['normal', 'italic'].includes(newConfig.channelInfoFontStyle)) newConfig.channelInfoFontStyle = 'normal';
 
                     // Validate Floating Notes
                     if (newConfig.floatingNotesPosition && !validPositions.includes(newConfig.floatingNotesPosition)) newConfig.floatingNotesPosition = 'bottom-left';
                     if (newConfig.floatingNotesLayout && !['text-only', 'media-only', 'media-left-text', 'media-right-text', 'media-top-text', 'media-bottom-text'].includes(newConfig.floatingNotesLayout)) {
                         newConfig.floatingNotesLayout = 'text-only';
                     }
+                    if (newConfig.floatingNotesMediaType && !['image', 'video'].includes(newConfig.floatingNotesMediaType)) {
+                        newConfig.floatingNotesMediaType = 'image';
+                    }
                     if (newConfig.floatingNotesShape && !['none', 'sharp', 'rounded'].includes(newConfig.floatingNotesShape)) {
                         newConfig.floatingNotesShape = 'rounded';
                     }
                     if (newConfig.floatingNotesTextAlign && !['left', 'center', 'right'].includes(newConfig.floatingNotesTextAlign)) {
                         newConfig.floatingNotesTextAlign = 'left';
+                    }
+                    if (newConfig.floatingNotesFontWeight && !['normal', 'bold'].includes(newConfig.floatingNotesFontWeight)) {
+                        newConfig.floatingNotesFontWeight = 'normal';
+                    }
+                    if (newConfig.floatingNotesFontStyle && !['normal', 'italic'].includes(newConfig.floatingNotesFontStyle)) {
+                        newConfig.floatingNotesFontStyle = 'normal';
+                    }
+                    if (newConfig.floatingNotesOpacity !== undefined) {
+                        newConfig.floatingNotesOpacity = isNaN(newConfig.floatingNotesOpacity)
+                            ? 0.8
+                            : Math.min(1.0, Math.max(0.0, newConfig.floatingNotesOpacity));
+                    }
+                    if (newConfig.floatingNotesMarginScale !== undefined) {
+                        newConfig.floatingNotesMarginScale = isNaN(newConfig.floatingNotesMarginScale)
+                            ? 1.0
+                            : Math.min(5.0, Math.max(0.0, newConfig.floatingNotesMarginScale));
+                    }
+                    if (newConfig.floatingNotesWidth !== undefined) {
+                        newConfig.floatingNotesWidth = isNaN(newConfig.floatingNotesWidth)
+                            ? 300
+                            : Math.min(800, Math.max(100, Math.round(newConfig.floatingNotesWidth)));
+                    }
+                    if (newConfig.floatingNotesHeight !== undefined) {
+                        newConfig.floatingNotesHeight = isNaN(newConfig.floatingNotesHeight)
+                            ? 150
+                            : Math.min(600, Math.max(50, Math.round(newConfig.floatingNotesHeight)));
                     }
                     if (newConfig.floatingNotesMediaSizeScale !== undefined) {
                         newConfig.floatingNotesMediaSizeScale = Math.min(0.9, Math.max(0.1, Number(newConfig.floatingNotesMediaSizeScale) || 0.4));
@@ -2042,7 +2185,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                         newConfig.floatingNotesFontSizeScale = Math.min(3.0, Math.max(0.5, Number(newConfig.floatingNotesFontSizeScale) || 1.0));
                     }
                     if (newConfig.floatingNotesOutlineSize !== undefined) {
-                        newConfig.floatingNotesOutlineSize = Math.max(0, Number(newConfig.floatingNotesOutlineSize) || 0);
+                        newConfig.floatingNotesOutlineSize = Math.min(10, Math.max(0, Number(newConfig.floatingNotesOutlineSize) || 0));
                     }
                     const validFloatingNotesVisibility = ['all', 'follow-lyrics', 'from-start', 'from-end', 'from-start-and-end', 'specific'];
                     if (newConfig.floatingNotesVisibilityMode && !validFloatingNotesVisibility.includes(newConfig.floatingNotesVisibilityMode)) {
@@ -2062,9 +2205,15 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                     if (newConfig.visualizationColorMode && !validColorModes.includes(newConfig.visualizationColorMode)) newConfig.visualizationColorMode = 'gradient';
                     const validVizPositions = ['bottom', 'top', 'full', 'center'];
                     if (newConfig.visualizationPosition && !validVizPositions.includes(newConfig.visualizationPosition)) newConfig.visualizationPosition = 'bottom';
-                    if (newConfig.visualizationOpacity !== undefined) newConfig.visualizationOpacity = Math.max(0, Math.min(1, newConfig.visualizationOpacity));
-                    if (newConfig.visualizationSensitivity !== undefined) newConfig.visualizationSensitivity = Math.max(0.5, Math.min(3, newConfig.visualizationSensitivity));
-                    if (newConfig.visualizationBarCount !== undefined) newConfig.visualizationBarCount = Math.max(16, Math.min(128, Math.round(newConfig.visualizationBarCount)));
+                    if (newConfig.visualizationOpacity !== undefined) {
+                        newConfig.visualizationOpacity = isNaN(newConfig.visualizationOpacity) ? 0.6 : Math.max(0, Math.min(1, newConfig.visualizationOpacity));
+                    }
+                    if (newConfig.visualizationSensitivity !== undefined) {
+                        newConfig.visualizationSensitivity = isNaN(newConfig.visualizationSensitivity) ? 1.5 : Math.max(0.5, Math.min(3, newConfig.visualizationSensitivity));
+                    }
+                    if (newConfig.visualizationBarCount !== undefined) {
+                        newConfig.visualizationBarCount = isNaN(newConfig.visualizationBarCount) ? 48 : Math.max(16, Math.min(128, Math.round(newConfig.visualizationBarCount)));
+                    }
 
                     // Validate Render Time Range (A - B)
                     newConfig.renderRangeEnabled = Boolean(newConfig.renderRangeEnabled);
@@ -2084,16 +2233,51 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                         newConfig.renderRangeEnd = undefined;
                     }
 
+                    // Auto-activate any remote Google Fonts referenced in the imported config
+                    const importedRemoteGoogleFonts: string[] = [];
+                    for (const fontCss of [
+                        newConfig.fontFamily,
+                        newConfig.channelInfoFontFamily,
+                        newConfig.infoFontFamily,
+                        newConfig.floatingNotesFontFamily,
+                    ]) {
+                        const primary = extractPrimaryFontName(fontCss);
+                        if (primary && !isGenericOrPlaceholderFontName(primary) && !isLocalBundledFont(fontCss)) {
+                            const loadRes = loadSingleGoogleFont(primary);
+                            if (loadRes.source === 'remote' && !importedRemoteGoogleFonts.includes(loadRes.family)) {
+                                importedRemoteGoogleFonts.push(loadRes.family);
+                            }
+                        }
+                    }
+                    if (importedRemoteGoogleFonts.length > 0) {
+                        setLoadedGoogleFonts(prev => Array.from(new Set([...importedRemoteGoogleFonts, ...prev])));
+                    }
+
                     setConfig(newConfig);
 
-                    // Update Output Settings if present
-                    if (importedResolution) setResolution(importedResolution as any);
-                    if (importedAspectRatio) setAspectRatio(importedAspectRatio as any);
-                    if (importedRenderCodec) setRenderCodec(importedRenderCodec as string);
-                    if (importedRenderFps) setRenderFps(Number(importedRenderFps));
-                    if (importedRenderQuality) setRenderQuality(importedRenderQuality as any);
-                    if (importedRenderEngine) setRenderEngine(importedRenderEngine as any);
-                    if (importedFfmpegCodec) setFfmpegCodec(importedFfmpegCodec as any);
+                    // Update Output Settings if present and valid
+                    if (importedResolution && ['720p', '1080p'].includes(importedResolution)) {
+                        setResolution(importedResolution as '720p' | '1080p');
+                    }
+                    const validAspectRatios = ['16:9', '9:16', '3:4', '1:1', '1:2', '2:1', '2:3', '3:2', '20:9', '21:9', '4:5', '4:3'];
+                    if (importedAspectRatio && validAspectRatios.includes(importedAspectRatio)) {
+                        setAspectRatio(importedAspectRatio as any);
+                    }
+                    if (typeof importedRenderCodec === 'string' && importedRenderCodec.trim()) {
+                        setRenderCodec(importedRenderCodec);
+                    }
+                    if (importedRenderFps && [24, 30, 60].includes(Number(importedRenderFps))) {
+                        setRenderFps(Number(importedRenderFps));
+                    }
+                    if (importedRenderQuality && ['low', 'med', 'high'].includes(importedRenderQuality)) {
+                        setRenderQuality(importedRenderQuality as 'low' | 'med' | 'high');
+                    }
+                    if (importedRenderEngine && ['mediarecorder', 'webcodecs', 'ffmpeg'].includes(importedRenderEngine)) {
+                        setRenderEngine(importedRenderEngine as RenderEngine);
+                    }
+                    if (importedFfmpegCodec && ['h264', 'h265'].includes(importedFfmpegCodec)) {
+                        setFfmpegCodec(importedFfmpegCodec as FFmpegCodec);
+                    }
 
                     // Set Preset State (without overwriting config again)
                     const legacyPresets = ['custom', 'none', 'one_line', 'one_line_up'];
@@ -2104,6 +2288,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                             : 'custom';
                     setPreset(resolvedPreset);
                     void preloadSpecialPresetAssets(resolvedPreset, newConfig);
+                    void preloadFontsForRender({ preset: resolvedPreset, renderConfig: newConfig });
 
                     if (importedCustomFontName && importedCustomFontName !== customFontName) {
                         toast.success(`Settings loaded. Note: Config used font "${importedCustomFontName}".`, 4000);

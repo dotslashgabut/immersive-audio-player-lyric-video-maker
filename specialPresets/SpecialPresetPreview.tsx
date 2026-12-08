@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { AudioMetadata, LyricLine, RenderConfig, VideoPreset } from '../types';
+import { preloadFontsForRender } from '../utils/fonts';
 import {
   computeWindowBarsFromAudioBuffer,
   getOrAnalyzeTrackAudio,
@@ -380,17 +381,21 @@ export const SpecialPresetPreview: React.FC<SpecialPresetPreviewProps> = ({
     coverVideoReadyTick,
   ]);
 
-  // Redraw once Google/custom web fonts finish loading
+  // Preload local WOFF2 / custom web font subsets and redraw once ready
   useEffect(() => {
-    if (!document.fonts?.ready) return;
     let cancelled = false;
-    document.fonts.ready.then(() => {
+    preloadFontsForRender({
+      preset,
+      renderConfig,
+      lyrics: shiftedLyrics,
+      metadata,
+    }).then(() => {
       if (!cancelled) drawSingleFrame();
     });
     return () => {
       cancelled = true;
     };
-  }, [customFontName, renderConfig.fontFamily, renderConfig.specialPresets?.common?.fontPreset]);
+  }, [preset, customFontName, shiftedLyrics, metadata.title, metadata.artist, renderConfig.fontFamily, renderConfig.specialPresets?.common?.fontPreset]);
 
   const common = getCommonConfig(renderConfig);
   const useAppBg = common.backdropMode === 'app_background';

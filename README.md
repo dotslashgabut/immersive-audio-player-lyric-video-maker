@@ -1,7 +1,7 @@
 <div align="center">
   <img src="public/icon.svg" width="100" />
   <h1>Immersive Audio Player & Lyric Video Maker</h1>
-  <p><b>Version 2.4.0</b></p>
+  <p><b>Version 2.4.2</b></p>
 </div>
 
 **Immersive Audio Player & Lyric Video Maker** is a powerful all-in-one web tool designed for music lovers and content creators. It combines a distraction-free audio player with a professional-grade timeline editor, allowing you to create stunning, synchronized lyric videos directly in your browser. Whether you want to enjoy your local music library with beautiful visuals or create viral content for TikTok, Instagram, and YouTube, this app delivers high-quality results without watermarks or server uploads.
@@ -19,6 +19,7 @@
 - **Smart Playlist**: Drag & drop multiple files. Intelligently pairs audio/video files with lyric/subtitle files (`.lrc`, `.elrc`, `.lrcx`, `.srt`, `.vtt`, `.ttml`, `.dfxp`, `.xml`, `.applejson`, `.lyricsfile`, `.yaml`/`.yml`, `.srv1`–`.srv3`, `.json`/`.json3`, `.sub`/`.sbv`, `.ass`/`.ssa`, `.smi`/`.sami`, `.audacity`/`.labels`, `.txt`) — prioritizing exact and prefix filename matches first, then falling back to positional pairing for unmatched files.
 - **Broad Audio Format Support**: Handles **25+ audio & video formats** including **MP3**, **M4A/M4B/AAC/ALAC**, **FLAC / Ogg FLAC**, **OGG Vorbis / Opus / Speex**, **WAV / RF64**, **AIFF / AIFC**, **WMA / ASF**, **WavPack (`.wv`) / APE / Musepack (`.mpc`) / TTA**, **DSD (`.dsf` / `.dff`)**, and video files (`MP4`, `WebM`, `MKV`, `MOV`, `AVI`). Uses magic-byte binary container parsing to automatically extract metadata, **embedded cover art**, and **embedded lyrics**.
 - **Interactive Lyric Timeline**: Each playlist item shows a mini-timeline of lyrics. Click any line to play that specific track starting from that time.
+- **Seekbar Time Preview Tooltip (New)**: Hover your mouse or touch/scrub along the player seekbar to preview the exact target timestamp (`MM:SS` / `H:MM:SS`) in a floating tooltip with a live position marker.
 - **Sorting & Management**: Sort by Filename, Artist, Title, Album (Ascending/Descending), or Shuffle.
 - **Repeat Modes**: Cycle between **Off**, **Repeat One**, **Play All** (Play playlist once), and **Repeat All** (Loop playlist).
 - **Immersive Mode**: UI controls automatically fade out when idle for a distraction-free experience.
@@ -55,11 +56,13 @@
     - **None**: Hides everything (Lyrics, Titles, and Metadata).
   - **Karaoke Styles**: **Neon**, **Glow**, **Bounce**, **Wave**, and **Color/Shape** highlights (Pill, Box, Rounded) with **customizable colors**. Extended with 20+ new word-level effects: **Scale**, **Underline**, **Outline**, **Shadow**, **Gradient**, **Glass**, **Neon Multi**, **Soft Glow**, **3D**, **Emboss**, **Chrome**, **Gold**, **Fire**, **Frozen**, **Rainbow**, **Mirror**, **VHS**, **Retro**, **Cyberpunk**, **Hologram**, **Comic**, **Glitch Text**, **Pulse**, **Breathe**, and **Float**.
   - **Text Animations**: Bounce, Pulse, Wave, Glitch, Shake, Typewriter, Heartbeat, Tada, Jello, and more.
-  - **Display Modes**: Control lyric visibility context and **Style Target** (Apply styles to Active Line only or All Lines). Extended with **Static & Unsynchronized display modes** for unsynced or plain text lyrics:
-  - **Static Full Text**: Displays all lines of lyrics statically, auto-scaling font size to fit within the viewport height.
-  - **Compact ( / line, // verse )**: Groups lyrics into paragraphs, joining lines with slashes.
-  - **Compact ( , line, . verse + newline )**: Joins lines with commas and groups verses on newlines.
-  - **Compact ( no symbol, . verse + newline )**: Joins lines with spaces and separates verses with newlines.
+  - **Display Modes**: Control lyric visibility context and **Style Target** (Apply styles to Active Line only or All Lines), including **Current Word Only** (word-by-word focal display with smart syllable grouping, line-only timing interpolation, and non-overlapping `x-bg` call-and-response support). Extended with **Static & Unsynchronized display modes** for unsynced or plain text lyrics:
+    - **Static Full Text**: Displays all lines of lyrics statically, auto-scaling font size to fit within the viewport height.
+    - **Static Full Text (2 Columns) (New)**: Balances full-text lyrics across Left & Right columns, preferring natural verse or `[Song Part]` breaks near the midpoint.
+    - **Compact ( / line, // verse )**: Groups lyrics into paragraphs, joining lines with slashes.
+    - **Compact ( , line, . verse + newline )**: Joins lines with commas and groups verses on newlines.
+    - **Compact ( . line, . verse + newline ) (New)**: Joins lines with periods and separates verses onto newlines.
+    - **Compact ( no symbol, . verse + newline )**: Joins lines with spaces and separates verses with newlines.
 - **AI Transcription**: Built-in integration with **Google Gemini** (supports **Gemini 2.5 Flash** and **3.0 Flash Preview**) for automatic high-accuracy audio transcription.
   - **Mixed-Language Support**: Expertly handles code-switching (e.g., K-Pop, J-Pop with English) and preserves native scripts (No forced transliteration).
   - **Line/Word**: Use **Line** for standard formats, and **Word** for precise karaoke highlighting (Enhanced).
@@ -125,7 +128,8 @@
   - **1:2** (Vertical - Split Screen)
 - **Rendering Scope & A–B Time Range**:
   - **Full Song or Batch Playlist**: Export the current song or batch-render the entire playlist queue.
-  - **Render Time Range (`A - B`) (New)**: Trim and export a specific `[Point A, Point B]` clip segment in Current Song mode using an interactive draggable `A`–`B` timeline bar, **Set A** / **Set B** playhead capture buttons, click-to-seek badges, and millisecond-accurate timecode inputs (`MM:SS.mmm` / `HH:MM:SS.mmm`) — supported across **MediaRecorder**, **WebCodecs**, and **FFmpeg WASM**.
+  - **Render Time Range (`A - B`)**: Trim and export a specific `[Point A, Point B]` clip segment in Current Song mode using an interactive draggable `A`–`B` timeline bar, **Set A** / **Set B** playhead capture buttons, click-to-seek badges, and millisecond-accurate timecode inputs (`MM:SS.mmm` / `HH:MM:SS.mmm`) — supported across **MediaRecorder**, **WebCodecs**, and **FFmpeg WASM**.
+  - **Single-Frame Canvas Image Capture (New)**: Click the **Camera** icon next to the Export Video button in the player footer to instantly capture and download a full-resolution `.png` snapshot (`720p` / `1080p` in your selected aspect ratio) of the rendered Canvas frame at the current seekbar timestamp — complete with active visualizers, Special Visual Presets, 3D backgrounds, timeline video frames, and overlays.
 - **Settings Management**:
   - **Random Settings Generator**: Click "Randomize" in the Render Settings panel to instantly generate random styling combinations across backgrounds, typography, alignments, text effects, visualizations, transition effects, and layouts.
   - **JSON Import/Export**: Backup, share, or restore your exact render configurations (including custom fonts, colors, and layouts) with a single click.
@@ -144,12 +148,12 @@
   - **Real Color Media**: Toggle to disable the default dark dimming overlay, allowing background visual colors to pop.
   - **Three.js 3D Background (New)**: 15 fully animated, WebGL-powered 3D scenes — **Stars**, **Cubes**, **Waves**, **Particles**, **Galaxy**, **DNA Helix**, **Aurora**, **Matrix**, **Nebula**, **Rings**, **Tunnel**, **Warp**, **CyberGrid**, **Vortex**, and **Crystals** — with customizable color, speed, and cinematic auto-camera movement. Fully composited into video exports.
 - **Lyric Display Control**:
-  - **Modes**: Show All, Previous/Next, Next Only, or Active Line Only highlighting.
+  - **Modes**: Show All, Prev & Next (Centered), Current & Next, Current Line Only, **Current Word Only (New)**, or Static / Compact layouts (including **2-Column Static Full Text**).
   - **Visibility**: Toggle Lyrics, Title, Artist, Cover Art, and Intro overlays independently.
   - **Intro Overlay**: 
     - **Modes**: Toggle 'Auto' (MetaData triggers on every song) or 'Manual' (Custom text triggers only on first playlist song).
 - **Typography & Visual Effects**:
-  - **Font Freedom**: Huge library of built-in fonts (Sans, Serif, Display, Handwriting, etc.), **Custom Font Upload**, and **Individual Google Font** loading for separate elements.
+  - **Font Freedom (58 Bundled Offline Fonts)**: Huge self-hosted library of **58 locally bundled WOFF2 Google Font families** (Sans, Serif, Display, Handwritten, Playful, Tech, Decorative, and International CJK/Arabic/Devanagari — 100% offline-ready with zero startup CDN requests), **Custom Font Upload**, and **Individual Google Font** loading for separate elements.
   - **Text Styling**: Controls for alignment, vertical position (**adjustable Top/Bottom margins**), **Current Font Size**, dedicated **Prev / Next Font Size** (with optional **Auto** proportional sync toggle), **Current Line Height**, **Line Spacing (Prev / Curr / Next)** vertical gap control, and color — synchronized across both live Web View and Video Export.
   - **Text Transformations**: **Uppercase**, **Lowercase**, **Title Case**, **Sentence Case**, and **Invert Case** overrides.
   - **Effects Library**: 
@@ -182,7 +186,7 @@
   - **Offline Persistence**: Leverages PWA Service Workers with an expanded 50MB cache limit to ensure professional rendering is available anywhere.
   - **Smart Fallback**: Automatically switches between Multi-threaded (SharedArrayBuffer) and Single-threaded cores based on browser capabilities and server headers (COOP/COEP).
 - **Typography Engine**:
-  - **Google Fonts Offline**: Integrated Workbox runtime caching to ensure all typography presets and custom Google Fonts are preserved for offline content creation.
+  - **Self-Hosted WOFF2 Fonts, Unicode Preloader & Auto CDN Fallback**: All **58 built-in Google Font families** are bundled locally in `public/fonts/` with on-demand Workbox `CacheFirst` caching for CJK unicode-range slices, automatic character-aware preloading (`preloadFontsForRender`) before Canvas snapshots and video exports, and automatic per-family fallback to **Google Fonts CDN** whenever any local `.woff2` file is missing or deleted.
 - **Rendering Pipeline**: Highly optimized **Canvas 2D** pipeline. Text rendering is handled natively by the browser, ensuring perfect clarity. Advanced effects (Fire, VHS, etc.) are simulated in Canvas to match CSS visuals during export.
 - **OffscreenCanvas Ready**: The application structure decouples rendering logic from the UI thread (`utils/canvasRenderer.ts`). This architecture supports `OffscreenCanvas` and Web Workers.
 - **WebGPU Note**: While not currently used, the modular design allows for a hybrid approach in the future (e.g., using WebGPU for background visualizers while keeping Canvas 2D for crisp text overlays).
@@ -240,6 +244,7 @@ Check out our other AI-powered tools for music and visuals:
 ### Mouse & Touch Gestures
 | Action | Function |
 | :--- | :--- |
+| **Hover / Touch Seekbar** | Preview target timestamp tooltip on seekbar |
 | **Double Click / Tap** | Toggle Minimal Mode (O) |
 | **Click Lyric Line** | Seek to that timestamp |
 | **Click Active Lyric** | Copy lyric text to clipboard |
@@ -297,6 +302,10 @@ This application is built with React + Vite and requires **Node.js** to run.
 ## Panduan Pengguna (Bahasa Indonesia)
 
 ### Fitur Utama Baru
+- **Tooltip Waktu Seekbar (Hover & Sentuh) (Baru)**: Arahkan kursor mouse atau sentuh/geser pada seekbar player untuk menampilkan tooltip penunjuk waktu (`MM:SS` / `H:MM:SS`) secara real-time tepat di posisi kursor atau jari.
+- **Capture Image Frame (`PNG` Snapshot) (Baru)**: Tombol **Kamera** baru di sebelah tombol Export Video pada footer player untuk memotret dan mengunduh frame Canvas beresolusi penuh (`720p` / `1080p` sesuai rasio aspek aktif) tepat di posisi waktu seekbar saat ini — lengkap dengan Audio Visualizer, Special Visual Presets, background video/timeline, watermark SVG, dan Floating Notes.
+- **Mode Lirik Baru (`Current Word Only` & `Static 2 Columns`) (Baru)**: Mode **Current Word Only** untuk menampilkan lirik kata demi kata secara presisi (mendukung lirik per kata maupun interpolasi otomatis lirik per baris, serta prioritas otomatis terhadap vokal latar `x-bg`), ditambah mode **Static Full Text (2 Columns)** (pembagian 2 kolom kiri-kanan seimbang mengikuti jeda bait/bagian lagu) dan **Compact ( . line, . verse + newline )**.
+- **58 Font Lokal WOFF2 100% Offline, Font Preloader & Auto-Fallback CDN (Baru)**: Seluruh **58 keluarga Google Fonts bawaan** (termasuk `Noto Sans` CJK, Arab, dan Devanagari) kini dibundel secara lokal dalam format `.woff2` tanpa request CDN saat startup, dilengkapi `preloadFontsForRender` untuk mencegah *flash* font fallback di frame awal serta deteksi error otomatis yang langsung melakukan **auto-fallback ke Google Fonts CDN** (saat online) apabila ada sebagian file/folder font lokal di `public/fonts/` yang terhapus.
 - **Special Visual Presets ✨**: 3 preset visual modular kelas studio — **Classic Card ✨** (kartu cover art + info spek audio + waveform + lirik kompak), **Full Lyrics ✨** (lirik layar penuh dengan sapuan karaoke per kata, efek blur tepi, label bagian lagu, HUD atas & mini waveform bawah), dan **Bubble Game ✨** (gelembung lirik ala game ritme 60 FPS dengan mode kata/baris, 4 arah gerak, daftar Emoji kustom atau upload banyak ikon **PNG / SVG**, serta skor bintang) — lengkap dengan 6 tema warna + warna kustom serta dukungan komposisi **App Background** (Timeline / Video / Three.js 3D).
 - **Render Time Range (`A - B`)**: Fitur potong & ekspor rentang waktu spesifik (`Point A` ke `Point B`) untuk lagu aktif menggunakan bar timeline `A–B` interaktif, tombol **Set A** / **Set B** dari posisi playhead, serta input timecode presisi milidetik (`MM:SS.mmm` / `HH:MM:SS.mmm`) di semua engine render (**MediaRecorder**, **WebCodecs**, dan **FFmpeg**).
 - **Song Part, Background Vocals (`x-bg`), & Multi-Line Duet**: Deteksi otomatis penanda struktur lagu (`[Verse]`, `[Chorus]`, `[Bridge]`, dll.) dengan opsi **Show/Hide**, dukungan vokal latar **`x-bg`** (**Auto Show/Hide** dengan animasi fade halus tanpa menggeser lirik utama, **Always Show**, atau **Always Hide**), serta highlight simultan untuk baris lirik duet yang tumpang tindih.

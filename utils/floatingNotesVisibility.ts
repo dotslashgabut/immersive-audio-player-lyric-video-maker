@@ -1,6 +1,12 @@
 import { LyricLine, RenderConfig } from '../types';
 import { parseTimestamp } from './parsers';
-import { findActiveLyricIndex, isSingleActiveLineConfig, resolveAutoLyricVisibility } from './lyricVisibility';
+import {
+    expandLyricsToWordLines,
+    findActiveLyricIndex,
+    isSingleActiveLineConfig,
+    isStaticLyricDisplayMode,
+    resolveAutoLyricVisibility,
+} from './lyricVisibility';
 
 export type FloatingNotesVisibilityMode = 'all' | 'follow-lyrics' | 'from-start' | 'from-end' | 'from-start-and-end' | 'specific';
 
@@ -10,21 +16,21 @@ export interface FloatingNotesVisibilityOptions {
 }
 
 function isStaticLyricMode(renderConfig?: RenderConfig): boolean {
-    const mode = renderConfig?.lyricDisplayMode;
-    return mode === 'static-all' ||
-        mode === 'static-compact' ||
-        mode === 'static-compact-comma' ||
-        mode === 'static-compact-clean';
+    return isStaticLyricDisplayMode(renderConfig?.lyricDisplayMode);
 }
 
 function isLyricsOverlayVisible(
     time: number,
     duration: number,
     renderConfig: RenderConfig | undefined,
-    lyrics: LyricLine[],
+    rawLyrics: LyricLine[],
     options: FloatingNotesVisibilityOptions = {}
 ): boolean {
     if (!(renderConfig?.showLyrics ?? true)) return false;
+
+    const lyrics = renderConfig?.lyricDisplayMode === 'word-only'
+        ? expandLyricsToWordLines(rawLyrics, duration)
+        : rawLyrics;
 
     const isUnsyncedLyrics = lyrics.length > 0 &&
         lyrics.every(l => l.time === 0 && (l.endTime === undefined || l.endTime === 0));

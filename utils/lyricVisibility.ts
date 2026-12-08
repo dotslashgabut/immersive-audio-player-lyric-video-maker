@@ -1,4 +1,4 @@
-import { LyricLine } from '../types';
+import { LyricLine, LyricWord } from '../types';
 
 /** Empty LRC marker lines: hide sticky text after this gap duration */
 export const AUTO_LYRIC_GAP_THRESHOLD_SEC = 2;
@@ -20,6 +20,9 @@ export const AUTO_LRC_MIN_LINE_DISPLAY_SEC = 2;
 export const BG_VOCAL_FADE_IN_SEC = 0.25;
 /** Background vocal (x-bg) fade-out duration in 'auto' mode */
 export const BG_VOCAL_FADE_OUT_SEC = 0.3;
+
+const expandedWordLinesCache = new WeakMap<LyricLine[], Map<number, LyricLine[]>>();
+const expandedWordLinesSet = new WeakSet<LyricLine[]>();
 
 export type BgVocalMode = 'auto' | 'always-show' | 'always-hide';
 
@@ -172,8 +175,19 @@ export function getCompositeLineBounds(
     if (idx < 0 || idx >= lyrics.length) {
         return { start: 0, end: 0, hasExplicitEnd: false };
     }
+    const isExpandedWords = expandedWordLinesSet.has(lyrics);
     const line = lyrics[idx];
     if (line.isBg) {
+        if (isExpandedWords) {
+            const bgWordEnd = line.endTime !== undefined && line.endTime > line.time
+                ? line.endTime
+                : getBgLineEndTime(line);
+            return {
+                start: line.time,
+                end: bgWordEnd,
+                hasExplicitEnd: true,
+            };
+        }
         if (bgVocalMode === 'auto') {
             return {
                 start: line.time - BG_VOCAL_FADE_IN_SEC,
@@ -195,7 +209,12 @@ export function getCompositeLineBounds(
         ? Math.max(...line.words.map(w => w.endTime))
         : undefined;
 
-    const nextDistinctTime = findNextDistinctTimestamp(lyrics, idx, bgVocalMode, bgVocalMode === 'auto');
+    const nextDistinctTime = findNextDistinctTimestamp(
+        lyrics,
+        idx,
+        bgVocalMode,
+        !isExpandedWords && bgVocalMode === 'auto'
+    );
     let mainEnd: number | undefined;
     let hasExplicitEnd = false;
 
@@ -263,12 +282,24 @@ export function isMainLyricLineActive(
     return time >= line.time && (nextDistinctTime === undefined || time < nextDistinctTime);
 }
 
+export function isStaticLyricDisplayMode(mode?: string): boolean {
+    return (
+        mode === 'static-all' ||
+        mode === 'static-all-2col' ||
+        mode === 'static-compact' ||
+        mode === 'static-compact-comma' ||
+        mode === 'static-compact-dot' ||
+        mode === 'static-compact-clean'
+    );
+}
+
 export function isSingleActiveLineConfig(
     lyricDisplayMode?: string,
     preset?: string
 ): boolean {
     return (
         lyricDisplayMode === 'active-only' ||
+        lyricDisplayMode === 'word-only' ||
         preset === 'slideshow' ||
         preset === 'subtitle' ||
         preset === 'one_line' ||
@@ -281,13 +312,14 @@ function findNextContentStartTimestamp(
     fromIdx: number,
     bgVocalMode: BgVocalMode = 'auto'
 ): number | undefined {
+    const isExpandedWords = expandedWordLinesSet.has(lyrics);
     const fromLine = lyrics[fromIdx];
     const baseTime = fromLine?.time ?? 0;
     for (let j = fromIdx + 1; j < lyrics.length; j++) {
         const candidate = lyrics[j];
         if (isEmptyLyricLine(candidate) || isStandaloneBgHidden(candidate, bgVocalMode)) continue;
-        // In 'auto' bg mode, don't let a transient standalone x-bg line prematurely hide a main line
-        if (!fromLine?.isBg && candidate.isBg && bgVocalMode === 'auto') continue;
+        // In 'auto' bg mode (non-word-expanded), don't let a transient standalone x-bg line prematurely hide a main line
+        if (!isExpandedWords && !fromLine?.isBg && candidate.isBg && bgVocalMode === 'auto') continue;
         const candidateBounds = getCompositeLineBounds(lyrics, j, bgVocalMode);
         if (candidateBounds.start > baseTime + 0.02) {
             return candidateBounds.start;
@@ -600,9 +632,12 @@ function resolveTimedAutoVisibility(
     let latestEnd = -Infinity;
     let lastStandaloneBgEnd = -Infinity;
 
+    const isExpandedWords = expandedWordLinesSet.has(lyrics);
+    const bgFadeOut = !isExpandedWords && bgVocalMode === 'auto' ? BG_VOCAL_FADE_OUT_SEC : 0;
+
     for (let i = 0; i <= searchLimit; i++) {
         if (lyrics[i].isBg && bgVocalMode !== 'always-hide') {
-            const bgEnd = getBgLineEndTime(lyrics[i]) + (bgVocalMode === 'auto' ? BG_VOCAL_FADE_OUT_SEC : 0);
+            const bgEnd = getBgLineEndTime(lyrics[i]) + bgFadeOut;
             if (bgEnd > lastStandaloneBgEnd) lastStandaloneBgEnd = bgEnd;
         }
     }
@@ -611,7 +646,7 @@ function resolveTimedAutoVisibility(
         // In single-line mode, stick to the most recently started line (never snap back to an earlier overlapping line)
         for (let i = searchLimit; i >= 0; i--) {
             if (!isTraversableContentLine(lyrics[i], undefined, bgVocalMode)) continue;
-            if (lyrics[i].isBg && bgVocalMode === 'auto') continue;
+            if (lyrics[i].isBg && (bgVocalMode === 'auto' || isExpandedWords)) continue;
             stickyIdx = i;
             latestEnd = getLineEffectiveEndForGap(lyrics[i], bgVocalMode);
             break;
@@ -619,7 +654,7 @@ function resolveTimedAutoVisibility(
     } else {
         for (let i = 0; i <= searchLimit; i++) {
             if (!isTraversableContentLine(lyrics[i], undefined, bgVocalMode)) continue;
-            if (lyrics[i].isBg && bgVocalMode === 'auto') continue;
+            if (lyrics[i].isBg && (bgVocalMode === 'auto' || isExpandedWords)) continue;
             const end = getLineEffectiveEndForGap(lyrics[i], bgVocalMode);
             if (end >= latestEnd) {
                 latestEnd = end;
@@ -735,4 +770,731 @@ export function resolveAutoLyricVisibility(
     }
 
     return resolveLrcAutoVisibility(lyrics, time, duration, activeIndices, emptyMarkerIdx, bgVocalMode);
+}
+
+export interface StaticColumnLyricItem {
+    line: LyricLine;
+    originalIndex: number;
+    hasBreakBefore: boolean;
+}
+
+/**
+ * Splits visible lyrics into Left & Right columns (newspaper / songbook top-to-bottom flow),
+ * balancing visual height and preferring a natural verse/section break near the midpoint.
+ */
+export function splitStaticLyricsIntoTwoColumns(
+    lyrics: LyricLine[],
+    bgVocalMode: BgVocalMode = 'auto'
+): { left: StaticColumnLyricItem[]; right: StaticColumnLyricItem[] } {
+    const items: StaticColumnLyricItem[] = [];
+    let sawEmptyBreak = false;
+
+    for (let i = 0; i < lyrics.length; i++) {
+        const line = lyrics[i];
+        if (line.text.trim() === '') {
+            sawEmptyBreak = true;
+            continue;
+        }
+        if (isStandaloneBgHidden(line, bgVocalMode)) {
+            continue;
+        }
+        const hasSectionHeader = Boolean(line.part && !line.isBg);
+        items.push({
+            line,
+            originalIndex: i,
+            hasBreakBefore: items.length > 0 && (sawEmptyBreak || hasSectionHeader),
+        });
+        sawEmptyBreak = false;
+    }
+
+    if (items.length === 0) return { left: [], right: [] };
+    if (items.length === 1) return { left: items, right: [] };
+
+    const weights = items.map(({ line }) => {
+        let w = 1 + Math.floor(Math.max(0, line.text.trim().length - 1) / 40) * 0.65;
+        if (line.part && !line.isBg) w += 0.6;
+        if (bgVocalMode === 'always-show' && line.bgLines && line.bgLines.length > 0) {
+            w += line.bgLines.length * 0.75;
+        }
+        return w;
+    });
+
+    const totalWeight = weights.reduce((acc, v) => acc + v, 0);
+    const halfWeight = totalWeight / 2;
+
+    const cumBefore: number[] = new Array(items.length).fill(0);
+    let running = 0;
+    for (let i = 0; i < items.length; i++) {
+        cumBefore[i] = running;
+        running += weights[i];
+    }
+
+    let bestBalancedIdx = Math.ceil(items.length / 2);
+    let bestBalancedDiff = Infinity;
+    for (let k = 1; k < items.length; k++) {
+        const diff = Math.abs(cumBefore[k] - halfWeight);
+        if (diff < bestBalancedDiff - 0.001 || (Math.abs(diff - bestBalancedDiff) <= 0.001 && cumBefore[k] >= halfWeight && cumBefore[bestBalancedIdx] < halfWeight)) {
+            bestBalancedDiff = diff;
+            bestBalancedIdx = k;
+        }
+    }
+
+    // Prefer a natural verse / song-part boundary when one falls within 38%..62% of total visual weight
+    const minBreakWeight = totalWeight * 0.38;
+    const maxBreakWeight = totalWeight * 0.62;
+    let bestBreakIdx = -1;
+    let bestBreakDiff = Infinity;
+    for (let k = 1; k < items.length; k++) {
+        if (!items[k].hasBreakBefore) continue;
+        const wBefore = cumBefore[k];
+        if (wBefore >= minBreakWeight && wBefore <= maxBreakWeight) {
+            const diff = Math.abs(wBefore - halfWeight);
+            if (diff < bestBreakDiff) {
+                bestBreakDiff = diff;
+                bestBreakIdx = k;
+            }
+        }
+    }
+
+    const splitIdx = bestBreakIdx !== -1 ? bestBreakIdx : bestBalancedIdx;
+    return {
+        left: items.slice(0, splitIdx),
+        right: items.slice(splitIdx),
+    };
+}
+
+const WORD_CJK_CHAR_RE = /[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\uFF00-\uFFEF]/;
+const WORD_HYPHEN_END_RE = /[-‐‑‒–—―]$/;
+const WORD_HYPHEN_START_RE = /^[-‐‑‒–—―]/;
+
+interface ExtractedWordBlock {
+    text: string;
+    startTime: number;
+    endTime: number;
+    words: LyricWord[];
+}
+
+function stripOuterParensOnce(text: string): string {
+    return text.replace(/^\s*\(+/, '').replace(/\)+(\s*)$/, '$1');
+}
+
+function extractWordBlocksFromLine(
+    line: LyricLine,
+    fallbackLineEnd: number
+): ExtractedWordBlock[] {
+    const isBg = Boolean(line.isBg);
+    const rawWords = (line.words || []).filter(w => w.text !== '\n' && w.text.trim().length > 0);
+
+    if (rawWords.length > 0) {
+        // Normalize outer parens added by ensureBgLineFormatting so individual bg words can each wrap cleanly as `(word)`
+        const cleanedTokens = rawWords.map((w, idx) => {
+            if (!isBg) return w;
+            let t = w.text;
+            if (idx === 0) t = t.replace(/^(\s*)\(+/, '$1');
+            if (idx === rawWords.length - 1) t = t.replace(/\)+(\s*)$/, '$1');
+            return { ...w, text: t };
+        }).filter(w => w.text.trim().length > 0);
+
+        if (cleanedTokens.length > 0) {
+            const hasBoundarySpaces = cleanedTokens.some(w => /^\s|\s$/.test(w.text));
+
+            interface RawWordGroup {
+                tokens: LyricWord[];
+                joinedByHyphenOnly: boolean;
+            }
+
+            const groups: RawWordGroup[] = [];
+
+            for (let i = 0; i < cleanedTokens.length; i++) {
+                const curr = cleanedTokens[i];
+                if (groups.length === 0) {
+                    groups.push({ tokens: [curr], joinedByHyphenOnly: true });
+                    continue;
+                }
+
+                const prevGroup = groups[groups.length - 1];
+                const prev = prevGroup.tokens[prevGroup.tokens.length - 1];
+                const prevTrim = prev.text.trim();
+                const currTrim = curr.text.trim();
+
+                const isHyphenJoin =
+                    (prevTrim.length > 1 && WORD_HYPHEN_END_RE.test(prevTrim)) ||
+                    (currTrim.length > 1 && WORD_HYPHEN_START_RE.test(currTrim) && !/^\s/.test(curr.text) && !/\s$/.test(prev.text));
+
+                const isUnspacedSyllableJoin =
+                    !isHyphenJoin &&
+                    hasBoundarySpaces &&
+                    !/\s$/.test(prev.text) &&
+                    !/^\s/.test(curr.text) &&
+                    prevTrim.length > 0 &&
+                    currTrim.length > 0 &&
+                    !WORD_CJK_CHAR_RE.test(prevTrim[prevTrim.length - 1]) &&
+                    !WORD_CJK_CHAR_RE.test(currTrim[0]);
+
+                if (isHyphenJoin) {
+                    prevGroup.tokens.push(curr);
+                } else if (isUnspacedSyllableJoin) {
+                    prevGroup.tokens.push(curr);
+                    prevGroup.joinedByHyphenOnly = false;
+                } else {
+                    groups.push({ tokens: [curr], joinedByHyphenOnly: true });
+                }
+            }
+
+            return groups.map(group => {
+                const startTime = group.tokens[0].startTime;
+                const lastTok = group.tokens[group.tokens.length - 1];
+                const endTime = Math.max(startTime + 0.04, lastTok.endTime || (startTime + 0.35));
+
+                let combinedCore = group.tokens.map(t => t.text.trim()).join('');
+                if (!combinedCore) combinedCore = group.tokens[0].text.trim();
+                const displayText = isBg ? `(${stripOuterParensOnce(combinedCore).trim()})` : combinedCore;
+
+                let subWords: LyricWord[];
+                if (group.tokens.length === 1 || !group.joinedByHyphenOnly) {
+                    subWords = [{
+                        text: displayText,
+                        startTime,
+                        endTime,
+                        ...(isBg ? { isBg: true } : {}),
+                    }];
+                } else {
+                    subWords = group.tokens.map((tok, tIdx) => {
+                        let txt = tok.text.trim();
+                        if (isBg) {
+                            if (tIdx === 0 && !txt.startsWith('(')) txt = '(' + txt;
+                            if (tIdx === group.tokens.length - 1 && !txt.endsWith(')')) txt = txt + ')';
+                        }
+                        return {
+                            text: txt,
+                            startTime: tok.startTime,
+                            endTime: Math.max(tok.startTime + 0.04, tok.endTime || endTime),
+                            ...(isBg ? { isBg: true } : {}),
+                        };
+                    });
+                }
+
+                return {
+                    text: displayText,
+                    startTime,
+                    endTime,
+                    words: subWords,
+                };
+            });
+        }
+    }
+
+    // Fallback for line-only timed lyrics (plain LRC, SRT, VTT): split into word tokens and interpolate timing
+    const rawText = isBg ? stripOuterParensOnce(line.text.trim()).trim() : line.text.trim();
+    if (!rawText) return [];
+
+    const normalized = rawText.replace(/\s+/g, ' ').trim();
+    const hasSpaces = /\s/.test(normalized);
+    const tokens = (!hasSpaces && WORD_CJK_CHAR_RE.test(normalized) && normalized.length > 1)
+        ? Array.from(normalized)
+        : normalized.split(/\s+/).filter(Boolean);
+
+    if (tokens.length === 0) return [];
+
+    const lineStart = line.time;
+    const spanDur = Math.max(0.2, fallbackLineEnd - lineStart);
+    const totalChars = tokens.reduce((acc, tok) => acc + Math.max(1, tok.length), 0);
+    let cursor = lineStart;
+
+    return tokens.map((tok, idx) => {
+        const share = (Math.max(1, tok.length) / totalChars) * spanDur;
+        const wStart = cursor;
+        const wEnd = idx === tokens.length - 1
+            ? Math.max(wStart + 0.04, lineStart + spanDur)
+            : Math.max(wStart + 0.04, cursor + share);
+        cursor += share;
+        const displayText = isBg ? `(${tok})` : tok;
+        return {
+            text: displayText,
+            startTime: wStart,
+            endTime: wEnd,
+            words: [{
+                text: displayText,
+                startTime: wStart,
+                endTime: wEnd,
+                ...(isBg ? { isBg: true } : {}),
+            }],
+        };
+    });
+}
+
+interface TimeInterval {
+    start: number;
+    end: number;
+}
+
+/**
+ * Converts each lyric line's word blocks into standalone `LyricLine` items for "Current Word Only" mode.
+ *
+ * Background vocal (`x-bg`) handling in "Current Word Only" mode:
+ * - Main lyric text always takes priority: main word items never render stacked `bgLines` underneath.
+ * - If an `x-bg` phrase (attached `bgLines` or standalone `isBg`) overlaps in time with any main lyric text,
+ *   that `x-bg` is automatically hidden (omitted, equivalent to `always-hide`).
+ * - If an `x-bg` phrase does NOT overlap with any main lyric text, it automatically displays word-by-word
+ *   during its active timestamps (unless `bgVocalMode === 'always-hide'`).
+ *
+ * Cached by array reference & duration bucket, and idempotent if called on an already-expanded array.
+ */
+export function expandLyricsToWordLines(lyrics: LyricLine[], duration = 0): LyricLine[] {
+    if (!lyrics || lyrics.length === 0) return lyrics;
+    if (expandedWordLinesSet.has(lyrics)) return lyrics;
+
+    // Unsynced plain text lyrics (all timestamps 0): keep as-is
+    const isUnsynced = lyrics.every(l => l.time === 0 && (l.endTime === undefined || l.endTime === 0));
+    if (isUnsynced) return lyrics;
+
+    const durKey = Math.round((duration || 0) * 10);
+    let byDur = expandedWordLinesCache.get(lyrics);
+    if (byDur) {
+        const hit = byDur.get(durKey);
+        if (hit) return hit;
+    } else {
+        byDur = new Map<number, LyricLine[]>();
+        expandedWordLinesCache.set(lyrics, byDur);
+    }
+
+    // 1. Collect all x-bg candidates (both attached `line.bgLines` and standalone `line.isBg`)
+    const rawBgCandidates: LyricLine[] = [];
+    for (let i = 0; i < lyrics.length; i++) {
+        const line = lyrics[i];
+        if (isEmptyLyricLine(line)) continue;
+        if (line.isBg) {
+            rawBgCandidates.push(line);
+        } else if (line.bgLines && line.bgLines.length > 0) {
+            for (const bg of line.bgLines) {
+                if (!isEmptyLyricLine(bg)) {
+                    rawBgCandidates.push(bg.isBg ? bg : { ...bg, isBg: true });
+                }
+            }
+        }
+    }
+
+    // 2. Extract word blocks for all main lyric lines & compute merged active main-vocal time intervals
+    interface PreparedMainEntry {
+        lineIdx: number;
+        line: LyricLine;
+        blocks: ExtractedWordBlock[];
+        hasExplicitWords: boolean;
+        hasParentBgLines: boolean;
+        nextMainLineTime: number | undefined;
+    }
+
+    const preparedMains: PreparedMainEntry[] = [];
+    const rawMainIntervals: TimeInterval[] = [];
+
+    for (let i = 0; i < lyrics.length; i++) {
+        const line = lyrics[i];
+        if (isEmptyLyricLine(line) || line.isBg) continue;
+
+        const hasExplicitWords = Boolean(
+            line.words && line.words.some(w => w.text !== '\n' && w.text.trim().length > 0)
+        );
+        const hasParentBgLines = Boolean(line.bgLines && line.bgLines.length > 0);
+        const nextMainDistinct = findNextDistinctTimestamp(lyrics, i, 'always-show', true);
+
+        // Compute fallback span end for line-only lyrics (without stretching across huge instrumental breaks
+        // or sequential plain-LRC `[bg: ...]` response cues)
+        let fallbackEnd: number;
+        if (line.endTime !== undefined && line.endTime > line.time) {
+            fallbackEnd = line.endTime;
+        } else {
+            let nextDistinct = nextMainDistinct;
+            let earliestSeqBgStart: number | undefined;
+            if (!hasExplicitWords && rawBgCandidates.length > 0) {
+                const minMainVocalDur = Math.max(0.5, countLineWords(line.text) * 0.28);
+                for (const bg of rawBgCandidates) {
+                    if (
+                        bg.time >= line.time + minMainVocalDur &&
+                        (nextMainDistinct === undefined || bg.time < nextMainDistinct) &&
+                        (earliestSeqBgStart === undefined || bg.time < earliestSeqBgStart)
+                    ) {
+                        earliestSeqBgStart = bg.time;
+                    }
+                }
+                if (earliestSeqBgStart !== undefined) {
+                    nextDistinct = nextDistinct !== undefined
+                        ? Math.min(nextDistinct, earliestSeqBgStart)
+                        : earliestSeqBgStart;
+                }
+            }
+
+            const approxWords = Math.max(1, countLineWords(line.text));
+            const naturalDur = Math.max(1.6, approxWords * AUTO_LRC_SEC_PER_WORD);
+            if (nextDistinct !== undefined) {
+                const gap = nextDistinct - line.time;
+                if (gap <= Math.max(4.0, approxWords * 0.9)) {
+                    fallbackEnd = nextDistinct;
+                } else {
+                    fallbackEnd = Math.min(nextDistinct, line.time + Math.max(naturalDur, Math.min(6.0, approxWords * 0.75)));
+                }
+            } else {
+                const estEnd = line.time + Math.max(2.0, naturalDur);
+                fallbackEnd = duration > line.time ? Math.min(duration, estEnd) : estEnd;
+            }
+
+            if (earliestSeqBgStart !== undefined && fallbackEnd > earliestSeqBgStart) {
+                fallbackEnd = earliestSeqBgStart;
+            }
+        }
+
+        const blocks = extractWordBlocksFromLine(line, fallbackEnd);
+        preparedMains.push({
+            lineIdx: i,
+            line,
+            blocks,
+            hasExplicitWords,
+            hasParentBgLines,
+            nextMainLineTime: nextMainDistinct,
+        });
+
+        if (blocks.length === 0) continue;
+
+        // Build continuous main-vocal intervals for this line (bridging <= 0.35s intra-line word micro-gaps,
+        // while keeping genuine >= 0.36s mid-line call-and-response pauses open)
+        let segStart = blocks[0].startTime;
+        let segEnd = blocks[0].endTime;
+        if (hasExplicitWords && line.endTime === undefined && blocks.length === 1) {
+            // Un-ended eLRC last word had its endTime stretched up to +3s by normalizeLyricWordEndTimes
+            segEnd = Math.max(segStart + 0.04, Math.min(segEnd, segStart + 0.5));
+        }
+
+        for (let bIdx = 1; bIdx < blocks.length; bIdx++) {
+            const b = blocks[bIdx];
+            const isLast = bIdx === blocks.length - 1;
+            const effectiveBlockEnd = (hasExplicitWords && line.endTime === undefined && isLast)
+                ? Math.max(b.startTime + 0.04, Math.min(b.endTime, b.startTime + 0.5))
+                : b.endTime;
+
+            if (b.startTime - segEnd <= 0.35) {
+                segEnd = Math.max(segEnd, effectiveBlockEnd);
+            } else {
+                rawMainIntervals.push({ start: segStart, end: segEnd });
+                segStart = b.startTime;
+                segEnd = effectiveBlockEnd;
+            }
+        }
+        if (!hasParentBgLines && line.endTime !== undefined && line.endTime > segEnd) {
+            segEnd = line.endTime;
+        }
+        rawMainIntervals.push({ start: segStart, end: segEnd });
+    }
+
+    rawMainIntervals.sort((a, b) => a.start - b.start || a.end - b.end);
+    const mainIntervals: TimeInterval[] = [];
+    for (const iv of rawMainIntervals) {
+        if (mainIntervals.length === 0) {
+            mainIntervals.push({ ...iv });
+        } else {
+            const prev = mainIntervals[mainIntervals.length - 1];
+            if (iv.start <= prev.end + 0.02) {
+                prev.end = Math.max(prev.end, iv.end);
+            } else {
+                mainIntervals.push({ ...iv });
+            }
+        }
+    }
+
+    // 3. Filter x-bg candidates: hide any x-bg that overlaps main lyric text; keep non-overlapping x-bg
+    interface KeptBgEntry {
+        bg: LyricLine;
+        blocks: ExtractedWordBlock[];
+        startTime: number;
+        endTime: number;
+    }
+
+    const keptBgEntries: KeptBgEntry[] = [];
+
+    for (const bg of rawBgCandidates) {
+        const hasBgWords = Boolean(
+            bg.words && bg.words.some(w => w.text !== '\n' && w.text.trim().length > 0)
+        );
+        let nextMainStart: number | undefined;
+        for (const m of mainIntervals) {
+            if (m.start > bg.time + 0.02) {
+                nextMainStart = m.start;
+                break;
+            }
+        }
+
+        let bgBlocks: ExtractedWordBlock[];
+        if (hasBgWords) {
+            bgBlocks = extractWordBlocksFromLine({ ...bg, isBg: true }, getBgLineEndTime(bg));
+            if (bgBlocks.length === 0) continue;
+
+            // Clamp eLRC default +0.5s tail fallback if the next main vocal enters right after this word (>= 0.3s)
+            const lastIdx = bgBlocks.length - 1;
+            const lastBlk = bgBlocks[lastIdx];
+            const isDefaultHalfSecTail = Math.abs((lastBlk.endTime - lastBlk.startTime) - 0.5) < 0.015;
+            if (
+                isDefaultHalfSecTail &&
+                nextMainStart !== undefined &&
+                nextMainStart >= lastBlk.startTime + 0.3 &&
+                nextMainStart < lastBlk.endTime
+            ) {
+                bgBlocks[lastIdx] = {
+                    ...lastBlk,
+                    endTime: nextMainStart,
+                    words: lastBlk.words.map(w => ({
+                        ...w,
+                        endTime: Math.min(w.endTime, nextMainStart!),
+                    })),
+                };
+            }
+        } else {
+            let effectiveBgEnd: number;
+            if (bg.endTime !== undefined && bg.endTime > bg.time) {
+                effectiveBgEnd = bg.endTime;
+            } else {
+                const minBgDur = Math.max(0.45, countLineWords(stripOuterParensOnce(bg.text)) * 0.25);
+                if (nextMainStart !== undefined && nextMainStart >= bg.time + minBgDur) {
+                    effectiveBgEnd = Math.min(bg.time + 2.5, nextMainStart);
+                } else {
+                    effectiveBgEnd = getBgLineEndTime(bg);
+                }
+            }
+            bgBlocks = extractWordBlocksFromLine({ ...bg, isBg: true }, effectiveBgEnd);
+            if (bgBlocks.length === 0) continue;
+        }
+
+        const bgStart = bgBlocks[0].startTime;
+        const bgEnd = bgBlocks[bgBlocks.length - 1].endTime;
+
+        const overlapsMain = mainIntervals.some(m => {
+            const bgDur = Math.max(0.04, bgEnd - bgStart);
+            const mDur = Math.max(0.04, m.end - m.start);
+            const tol = Math.min(0.08, bgDur * 0.25, mDur * 0.25);
+            return bgStart < m.end - tol && bgEnd > m.start + tol;
+        });
+
+        if (overlapsMain) {
+            continue;
+        }
+
+        // Prioritize main lyric timing on any micro (<80ms) boundary touch
+        const clampedBlocks = bgBlocks.map(b => ({
+            ...b,
+            words: b.words.map(w => ({ ...w })),
+        }));
+        for (const m of mainIntervals) {
+            const first = clampedBlocks[0];
+            if (m.start <= first.startTime && m.end > first.startTime && m.end < first.endTime) {
+                first.startTime = m.end;
+                first.words = first.words.map((w, idx) =>
+                    idx === 0 ? { ...w, startTime: Math.max(w.startTime, m.end) } : w
+                );
+            }
+            const last = clampedBlocks[clampedBlocks.length - 1];
+            if (m.start > last.startTime && m.start < last.endTime && m.end >= last.endTime) {
+                last.endTime = m.start;
+                last.words = last.words.map((w, idx) =>
+                    idx === last.words.length - 1 ? { ...w, endTime: Math.min(w.endTime, m.start) } : w
+                );
+            }
+        }
+
+        keptBgEntries.push({
+            bg,
+            blocks: clampedBlocks,
+            startTime: clampedBlocks[0].startTime,
+            endTime: clampedBlocks[clampedBlocks.length - 1].endTime,
+        });
+    }
+
+    // 4. Emit chronologically ordered word lines (empty markers + main words + non-overlapping x-bg words)
+    interface OrderedOutItem {
+        line: LyricLine;
+        seq: number;
+    }
+    const orderedOut: OrderedOutItem[] = [];
+    let seqCounter = 0;
+    let mainCursor = 0;
+
+    for (let i = 0; i < lyrics.length; i++) {
+        const line = lyrics[i];
+        if (isEmptyLyricLine(line)) {
+            orderedOut.push({ line: { ...line }, seq: seqCounter++ });
+            continue;
+        }
+        if (line.isBg) {
+            // Standalone bg lines are handled via keptBgEntries below
+            continue;
+        }
+
+        const prepared = preparedMains[mainCursor++];
+        if (!prepared || prepared.blocks.length === 0) {
+            const clone = { ...line };
+            delete clone.bgLines;
+            orderedOut.push({ line: clone, seq: seqCounter++ });
+            continue;
+        }
+
+        const { blocks, hasExplicitWords, hasParentBgLines, nextMainLineTime } = prepared;
+        const lastMainStart = blocks[blocks.length - 1].startTime;
+
+        // Find the earliest kept non-overlapping x-bg starting after this main line's last word (before next main line)
+        let nextKeptBgStart: number | undefined;
+        for (const kb of keptBgEntries) {
+            if (
+                kb.startTime > lastMainStart + 0.02 &&
+                (nextMainLineTime === undefined || kb.startTime < nextMainLineTime) &&
+                (nextKeptBgStart === undefined || kb.startTime < nextKeptBgStart)
+            ) {
+                nextKeptBgStart = kb.startTime;
+            }
+        }
+
+        for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+            const block = blocks[bIdx];
+            const isLastBlock = bIdx === blocks.length - 1;
+            let wordLineEnd: number | undefined;
+
+            if (!isLastBlock) {
+                const nextStart = blocks[bIdx + 1].startTime;
+                if (nextStart <= block.endTime) {
+                    wordLineEnd = Math.max(block.startTime + 0.02, nextStart);
+                } else if (nextStart - block.endTime <= 0.35) {
+                    // Bridge tiny intra-line micro-gaps so consecutive words don't flicker blank for 1-2 frames
+                    wordLineEnd = nextStart;
+                } else {
+                    wordLineEnd = block.endTime;
+                }
+            } else {
+                if (line.endTime !== undefined && line.endTime > block.startTime) {
+                    // Avoid stretching main word end across composite line.endTime that included bgLines
+                    wordLineEnd = (hasExplicitWords && hasParentBgLines)
+                        ? block.endTime
+                        : Math.max(block.endTime, line.endTime);
+                } else if (nextKeptBgStart !== undefined) {
+                    // Ensure LRC/eLRC main line hands off cleanly to a following non-overlapping x-bg
+                    if (nextKeptBgStart <= block.endTime) {
+                        wordLineEnd = Math.max(block.startTime + 0.02, nextKeptBgStart);
+                    } else if (nextKeptBgStart - block.endTime <= 0.35) {
+                        wordLineEnd = nextKeptBgStart;
+                    } else {
+                        wordLineEnd = block.endTime;
+                    }
+                } else {
+                    // Preserve undefined line endTime for LRC/eLRC so 'default' vs 'auto' visibility matches line mode
+                    wordLineEnd = undefined;
+                }
+            }
+
+            if (wordLineEnd !== undefined && nextKeptBgStart !== undefined && isLastBlock && wordLineEnd > nextKeptBgStart) {
+                wordLineEnd = Math.max(block.startTime + 0.02, nextKeptBgStart);
+            }
+
+            orderedOut.push({
+                line: {
+                    time: block.startTime,
+                    text: block.text,
+                    ...(wordLineEnd !== undefined ? { endTime: wordLineEnd } : {}),
+                    words: block.words,
+                    ...(line.part ? { part: line.part } : {}),
+                    ...(line.agent ? { agent: line.agent } : {}),
+                },
+                seq: seqCounter++,
+            });
+        }
+    }
+
+    // Append kept non-overlapping x-bg word blocks
+    for (const kb of keptBgEntries) {
+        const { bg, blocks } = kb;
+        let nextMainAfterBg: number | undefined;
+        for (const m of mainIntervals) {
+            if (m.start >= blocks[blocks.length - 1].startTime + 0.02) {
+                nextMainAfterBg = m.start;
+                break;
+            }
+        }
+
+        for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+            const block = blocks[bIdx];
+            const isLastBlock = bIdx === blocks.length - 1;
+            let bgWordEnd: number;
+
+            if (!isLastBlock) {
+                const nextStart = blocks[bIdx + 1].startTime;
+                if (nextStart <= block.endTime) {
+                    bgWordEnd = Math.max(block.startTime + 0.02, nextStart);
+                } else if (nextStart - block.endTime <= 0.35) {
+                    bgWordEnd = nextStart;
+                } else {
+                    bgWordEnd = block.endTime;
+                }
+            } else {
+                bgWordEnd = block.endTime;
+                if (bg.endTime !== undefined && bg.endTime > bgWordEnd) {
+                    bgWordEnd = nextMainAfterBg !== undefined
+                        ? Math.min(bg.endTime, nextMainAfterBg)
+                        : bg.endTime;
+                }
+                if (nextMainAfterBg !== undefined && bgWordEnd > nextMainAfterBg) {
+                    bgWordEnd = Math.max(block.startTime + 0.02, nextMainAfterBg);
+                }
+            }
+
+            orderedOut.push({
+                line: {
+                    time: block.startTime,
+                    endTime: Math.max(block.startTime + 0.02, bgWordEnd),
+                    text: block.text,
+                    words: block.words,
+                    isBg: true,
+                    ...(bg.agent ? { agent: bg.agent } : {}),
+                },
+                seq: seqCounter++,
+            });
+        }
+    }
+
+    orderedOut.sort((a, b) => {
+        const dt = a.line.time - b.line.time;
+        if (Math.abs(dt) > 1e-4) return dt;
+        // At identical timestamps, keep empty markers/original sequence order and prioritize main words after bg
+        const bgDiff = (a.line.isBg ? 0 : 1) - (b.line.isBg ? 0 : 1);
+        if (bgDiff !== 0 && !isEmptyLyricLine(a.line) && !isEmptyLyricLine(b.line)) return bgDiff;
+        return a.seq - b.seq;
+    });
+
+    const out = orderedOut.map(item => item.line);
+    expandedWordLinesSet.add(out);
+    byDur.set(durKey, out);
+    return out;
+}
+
+/**
+ * Resolves the single active word (as a `LyricLine`) from a background vocal sub-line at `time`,
+ * so attached `x-bg` sub-lines also display word-by-word in "Current Word Only" mode.
+ */
+export function getActiveWordFromLine(line: LyricLine, time: number): LyricLine {
+    const fallbackEnd = getBgLineEndTime(line);
+    const blocks = extractWordBlocksFromLine(line, fallbackEnd);
+    if (blocks.length <= 1) return line;
+
+    let chosen = blocks[0];
+    for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        const nextStart = i < blocks.length - 1 ? blocks[i + 1].startTime : Infinity;
+        if (time >= b.startTime && time < nextStart) {
+            chosen = b;
+            break;
+        }
+        if (time >= b.startTime) {
+            chosen = b;
+        }
+    }
+
+    return {
+        ...line,
+        time: chosen.startTime,
+        endTime: chosen.endTime,
+        text: chosen.text,
+        words: chosen.words,
+    };
 }
