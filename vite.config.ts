@@ -35,11 +35,27 @@ export default defineConfig(({ mode }) => {
 
         registerType: 'autoUpdate',
         workbox: {
-          // Include WASM and Worker files in PWA caching
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm,worker.js}'],
+          // Include WASM, Worker, and core local WOFF2 fonts in PWA precaching
+          // (CJK 350+ font slices are excluded from initial precache to keep install fast and cached via CacheFirst below)
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm,worker.js,woff2}'],
+          globIgnores: ['**/fonts/noto-sans-sc/**', '**/fonts/noto-sans-jp/**', '**/fonts/noto-sans-kr/**'],
           // Increase limit to handle the 30MB+ FFmpeg WASM file
           maximumFileSizeToCacheInBytes: 50 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: /\/fonts\/.*\.(?:woff2|css)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'local-bundled-fonts-v1',
+                expiration: {
+                  maxEntries: 750,
+                  maxAgeSeconds: 60 * 60 * 24 * 365, // 1 year
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'StaleWhileRevalidate',
