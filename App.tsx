@@ -494,6 +494,30 @@ function App() {
     renderConfigRef.current = renderConfig;
   }, [renderConfig]);
 
+  // Verify active local bundled fonts & auto-fallback to Google Fonts CDN if any .woff2 slice is missing/deleted
+  useEffect(() => {
+    void preloadFontsForRender({
+      preset,
+      renderConfig,
+      lyrics,
+      metadata,
+    });
+  }, [
+    preset,
+    renderConfig.fontFamily,
+    renderConfig.infoFontFamily,
+    renderConfig.channelInfoFontFamily,
+    renderConfig.floatingNotesFontFamily,
+    renderConfig.textEffect,
+    renderConfig.highlightEffect,
+    renderConfig.introText,
+    renderConfig.channelInfoText,
+    renderConfig.floatingNotesText,
+    lyrics,
+    metadata.title,
+    metadata.artist,
+  ]);
+
   const progressBarRef = useRef<HTMLDivElement>(null);
   const volumeBarRef = useRef<HTMLDivElement>(null);
 
