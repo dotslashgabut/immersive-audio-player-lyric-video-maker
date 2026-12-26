@@ -1,5 +1,7 @@
 import { LyricLine, LyricWord } from '../types';
 import { LAST_WORD_MAX_DURATION_SEC } from './lyricVisibility';
+import { detectAndNormalizeRawJson, normalizedResultToLyricLines } from '../services/localTranscribeService';
+import { loadTranscriptionConfig } from '../services/transcriptionConfig';
 
 const fixCJKSpacing = (text: string): string => {
   const cjkRegex = /([\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF\uFF00-\uFFEF])\s+([\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF\uFF00-\uFFEF])/g;
@@ -1296,6 +1298,40 @@ export const parseJSON = (jsonContent: string): LyricLine[] => {
       const attached = attachStandaloneBgLines(lyrics);
       return normalizeLyricWordEndTimes(deduplicateConsecutiveSongParts(attached));
     }
+
+    // 4. Raw transcription JSON (Cohere Transcribe 2, WhisperX v1/v2, or Gemini)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const target = parsed.result && typeof parsed.result === 'object' && !Array.isArray(parsed.result)
+        ? parsed.result
+        : parsed;
+      const looksLikeTranscript =
+        (Array.isArray(target.segments) && target.segments.length > 0) ||
+        (Array.isArray(target.words) && target.words.length > 0) ||
+        (typeof target.text === 'string' && target.text.trim().length > 0);
+      if (looksLikeTranscript) {
+        const normalized = detectAndNormalizeRawJson(parsed);
+        const cfg = loadTranscriptionConfig();
+        const isGemini = normalized.raw?.provider === 'gemini' ||
+          (Array.isArray(target.segments) && target.segments[0]?.startTime !== undefined && target.segments[0]?.start === undefined);
+        const converted = isGemini
+          ? normalized.segments.map(s => ({
+              time: s.start,
+              endTime: s.end > s.start ? s.end : s.start + 0.5,
+              text: s.text,
+              words: s.words.length > 0
+                ? s.words.map(w => ({ text: w.word, startTime: w.start, endTime: Math.max(w.start + 0.02, w.end) }))
+                : undefined,
+            })).sort((a, b) => a.time - b.time)
+          : normalizedResultToLyricLines(
+              normalized,
+              cfg.lineBreak,
+              normalized.provider === 'whisperx' && cfg.whisperx.keepSegments
+            );
+        if (converted.length > 0) {
+          return normalizeLyricWordEndTimes(converted);
+        }
+      }
+    }
   } catch (e) {
     console.warn('Failed to parse JSON lyrics', e);
   }
@@ -2117,6 +2153,12 @@ export const parseLyricFileContent = (rawContent: string, fileName?: string): Ly
   if (trimmed.startsWith('{') && isAppleJSONContent(trimmed)) {
     const apple = parseAppleJSON(content);
     if (apple.length > 0) return apple;
+  }
+
+  // Auto-detect raw transcription JSON (Cohere / WhisperX / Gemini) even in .txt files
+  if (trimmed.startsWith('{') && ext !== 'json') {
+    const fromJson = parseJSON(content);
+    if (fromJson.length > 0) return fromJson;
   }
 
   if (/<(\w+:)?tt[\s>]/i.test(trimmed)) {

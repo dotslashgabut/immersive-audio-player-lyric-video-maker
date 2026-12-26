@@ -1,0 +1,366 @@
+import { useState, useEffect, useCallback } from 'react';
+
+export type TranscriptionProvider = 'gemini' | 'cohere' | 'whisperx';
+
+export interface GeminiTranscribeConfig {
+  apiKey: string;
+  model: string;
+  granularity: 'line' | 'word';
+}
+
+export interface CohereTranscribeConfig {
+  url: string;
+  apiKey: string;
+  model: string;
+  mode: 'transcribe' | 'align';
+  language: string;
+  resolution: '10ms' | '80ms';
+  transcriptMode: 'verbatim' | 'clean';
+  punctuation: boolean;
+  wordTimestamps: boolean;
+  maxTokens: number;
+  numBeams: number;
+  temperature: number;
+  repPenalty: number;
+}
+
+export interface WhisperXTranscribeConfig {
+  url: string;
+  apiMode: 'v2' | 'v1';
+  task: 'transcribe' | 'translate';
+  model: string;
+  device: 'auto' | 'cuda' | 'cpu';
+  computeType: 'auto' | 'int8' | 'float16' | 'float32';
+  language: string;
+  batchSize: number;
+  align: boolean;
+  autoFallback: boolean;
+  diarize: boolean;
+  minSpeakers: number;
+  maxSpeakers: number;
+  keepSegments: boolean;
+}
+
+export interface LineBreakOptions {
+  pauseGap: number;
+  maxWords: number;
+  breakDot: boolean;
+  breakComma: boolean;
+}
+
+export interface TranscriptionConfig {
+  provider: TranscriptionProvider;
+  gemini: GeminiTranscribeConfig;
+  cohere: CohereTranscribeConfig;
+  whisperx: WhisperXTranscribeConfig;
+  lineBreak: LineBreakOptions;
+  showLineTs: boolean;
+  showWordTs: boolean;
+  autoScroll: boolean;
+}
+
+export const TRANSCRIBE_CFG_KEY = 'iap_transcribe_cfg';
+export const GEMINI_API_KEY_STORAGE = 'gemini_api_key';
+export const TRANSCRIBE_CFG_EVENT = 'iap-transcribe-cfg-changed';
+export const TRANSCRIBE_MODELS_CACHE_KEY = 'iap_transcribe_models_cache';
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
+export const DEFAULT_COHERE_MODEL = 'CohereLabs/cohere-transcribe-2.0-nano';
+export const DEFAULT_WHISPERX_MODEL = 'small';
+
+export const DEFAULT_GEMINI_MODELS = [
+  { value: 'gemini-flash-latest', label: 'Gemini Flash (Latest)' },
+  { value: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
+  { value: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite' },
+  { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Legacy)' },
+];
+
+export const COHERE_MODELS = [
+  { value: 'CohereLabs/cohere-transcribe-2.0-nano', label: 'cohere-transcribe-2.0-nano (450M · Fast)' },
+  { value: 'CohereLabs/cohere-transcribe-2.0', label: 'cohere-transcribe-2.0 (2B · Accurate)' },
+];
+
+export const COHERE_LANGUAGES = [
+  { value: 'auto', label: 'Auto-detect (14)' },
+  { value: 'en', label: 'English (en)' },
+  { value: 'ja', label: 'Japanese (ja)' },
+  { value: 'ko', label: 'Korean (ko)' },
+  { value: 'zh', label: 'Mandarin (zh)' },
+  { value: 'vi', label: 'Vietnamese (vi)' },
+  { value: 'ar', label: 'Arabic (ar)' },
+  { value: 'de', label: 'German (de)' },
+  { value: 'fr', label: 'French (fr)' },
+  { value: 'es', label: 'Spanish (es)' },
+  { value: 'it', label: 'Italian (it)' },
+  { value: 'pt', label: 'Portuguese (pt)' },
+  { value: 'nl', label: 'Dutch (nl)' },
+  { value: 'pl', label: 'Polish (pl)' },
+  { value: 'el', label: 'Greek (el)' },
+];
+
+export const DEFAULT_WHISPERX_MODELS = [
+  'tiny',
+  'base',
+  'small',
+  'medium',
+  'large-v2',
+  'large-v3',
+  'turbo',
+];
+
+export const WHISPERX_LANGUAGES = [
+  { value: 'auto', label: 'Auto detect' },
+  { value: 'id', label: 'Indonesian (id)' },
+  { value: 'en', label: 'English (en)' },
+  { value: 'ja', label: 'Japanese (ja)' },
+  { value: 'zh', label: 'Chinese (zh)' },
+  { value: 'ko', label: 'Korean (ko)' },
+  { value: 'ms', label: 'Malay (ms)' },
+  { value: 'th', label: 'Thai (th)' },
+  { value: 'vi', label: 'Vietnamese (vi)' },
+  { value: 'ar', label: 'Arabic (ar)' },
+  { value: 'de', label: 'German (de)' },
+  { value: 'es', label: 'Spanish (es)' },
+  { value: 'fr', label: 'French (fr)' },
+  { value: 'pt', label: 'Portuguese (pt)' },
+  { value: 'ru', label: 'Russian (ru)' },
+  { value: 'it', label: 'Italian (it)' },
+  { value: 'hi', label: 'Hindi (hi)' },
+];
+
+export interface CachedModelsMap {
+  gemini?: { value: string; label: string }[];
+  whisperx?: { value: string; label: string; cached?: boolean }[];
+}
+
+export function createDefaultTranscriptionConfig(): TranscriptionConfig {
+  return {
+    provider: 'gemini',
+    gemini: {
+      apiKey: '',
+      model: DEFAULT_GEMINI_MODEL,
+      granularity: 'line',
+    },
+    cohere: {
+      url: 'http://127.0.0.1:8000',
+      apiKey: '',
+      model: DEFAULT_COHERE_MODEL,
+      mode: 'transcribe',
+      language: 'auto',
+      resolution: '10ms',
+      transcriptMode: 'verbatim',
+      punctuation: true,
+      wordTimestamps: true,
+      maxTokens: 512,
+      numBeams: 1,
+      temperature: 0,
+      repPenalty: 1.0,
+    },
+    whisperx: {
+      url: 'http://127.0.0.1:8765',
+      apiMode: 'v2',
+      task: 'transcribe',
+      model: DEFAULT_WHISPERX_MODEL,
+      device: 'auto',
+      computeType: 'auto',
+      language: 'auto',
+      batchSize: 4,
+      align: true,
+      autoFallback: true,
+      diarize: false,
+      minSpeakers: 0,
+      maxSpeakers: 0,
+      keepSegments: false,
+    },
+    lineBreak: {
+      pauseGap: 0.6,
+      maxWords: 10,
+      breakDot: false,
+      breakComma: false,
+    },
+    showLineTs: true,
+    showWordTs: false,
+    autoScroll: true,
+  };
+}
+
+export function clampNum(v: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(v)) return fallback;
+  return Math.min(max, Math.max(min, v));
+}
+
+export function loadTranscriptionConfig(): TranscriptionConfig {
+  const defaults = createDefaultTranscriptionConfig();
+  try {
+    const legacyGeminiKey = localStorage.getItem(GEMINI_API_KEY_STORAGE) || '';
+    const raw = JSON.parse(localStorage.getItem(TRANSCRIBE_CFG_KEY) || '{}') as Partial<TranscriptionConfig>;
+    const provider: TranscriptionProvider =
+      raw.provider === 'cohere' || raw.provider === 'whisperx' || raw.provider === 'gemini'
+        ? raw.provider
+        : defaults.provider;
+
+    const mergedGemini: GeminiTranscribeConfig = {
+      ...defaults.gemini,
+      ...(raw.gemini || {}),
+      apiKey: raw.gemini?.apiKey ?? legacyGeminiKey,
+    };
+
+    const mergedLineBreak: LineBreakOptions = {
+      pauseGap: clampNum(Number(raw.lineBreak?.pauseGap), 0.2, 2.0, defaults.lineBreak.pauseGap),
+      maxWords: Math.round(clampNum(Number(raw.lineBreak?.maxWords), 2, 40, defaults.lineBreak.maxWords)),
+      breakDot: Boolean(raw.lineBreak?.breakDot),
+      breakComma: Boolean(raw.lineBreak?.breakComma),
+    };
+
+    return {
+      provider,
+      gemini: mergedGemini,
+      cohere: { ...defaults.cohere, ...(raw.cohere || {}) },
+      whisperx: { ...defaults.whisperx, ...(raw.whisperx || {}) },
+      lineBreak: mergedLineBreak,
+      showLineTs: raw.showLineTs !== undefined ? Boolean(raw.showLineTs) : defaults.showLineTs,
+      showWordTs: raw.showWordTs !== undefined ? Boolean(raw.showWordTs) : defaults.showWordTs,
+      autoScroll: raw.autoScroll !== undefined ? Boolean(raw.autoScroll) : defaults.autoScroll,
+    };
+  } catch {
+    const legacyGeminiKey = (() => {
+      try {
+        return localStorage.getItem(GEMINI_API_KEY_STORAGE) || '';
+      } catch {
+        return '';
+      }
+    })();
+    defaults.gemini.apiKey = legacyGeminiKey;
+    return defaults;
+  }
+}
+
+export function saveTranscriptionConfig(cfg: TranscriptionConfig): void {
+  try {
+    localStorage.setItem(TRANSCRIBE_CFG_KEY, JSON.stringify(cfg));
+    if (cfg.gemini.apiKey) {
+      localStorage.setItem(GEMINI_API_KEY_STORAGE, cfg.gemini.apiKey);
+    } else {
+      localStorage.removeItem(GEMINI_API_KEY_STORAGE);
+    }
+    window.dispatchEvent(new CustomEvent(TRANSCRIBE_CFG_EVENT, { detail: cfg }));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+export function loadCachedModels(): CachedModelsMap {
+  try {
+    return JSON.parse(localStorage.getItem(TRANSCRIBE_MODELS_CACHE_KEY) || '{}') as CachedModelsMap;
+  } catch {
+    return {};
+  }
+}
+
+export function saveCachedModels(patch: Partial<CachedModelsMap>): CachedModelsMap {
+  const next: CachedModelsMap = { ...loadCachedModels(), ...patch };
+  try {
+    localStorage.setItem(TRANSCRIBE_MODELS_CACHE_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent(TRANSCRIBE_CFG_EVENT));
+  } catch {
+    // Ignore storage errors
+  }
+  return next;
+}
+
+export function resolveGeminiApiKey(configKey?: string): string {
+  const envKey =
+    (typeof process !== 'undefined' && (process.env?.GEMINI_API_KEY || process.env?.API_KEY)) ||
+    import.meta.env?.VITE_GEMINI_API_KEY ||
+    '';
+  return (configKey || envKey || '').trim();
+}
+
+export function getProviderLabel(provider: TranscriptionProvider): string {
+  if (provider === 'cohere') return 'Cohere Transcribe 2';
+  if (provider === 'whisperx') return 'WhisperX Local';
+  return 'Gemini AI';
+}
+
+export function getProviderShortLabel(provider: TranscriptionProvider): string {
+  if (provider === 'cohere') return 'Cohere 2';
+  if (provider === 'whisperx') return 'WhisperX';
+  return 'Gemini';
+}
+
+export function getGeminiModelOptions(
+  cached?: { value: string; label: string }[],
+  currentModel?: string
+): { value: string; label: string }[] {
+  const base = cached && cached.length > 0 ? cached : DEFAULT_GEMINI_MODELS;
+  const list = [...base];
+  if (currentModel && !list.some(m => m.value === currentModel)) {
+    list.unshift({ value: currentModel, label: `${currentModel} (Custom)` });
+  }
+  return list;
+}
+
+export function getWhisperXModelOptions(
+  cached?: { value: string; label: string; cached?: boolean }[],
+  currentModel?: string
+): { value: string; label: string }[] {
+  const base =
+    cached && cached.length > 0
+      ? cached.map(m => ({ value: m.value, label: m.cached ? `${m.value} (cached)` : m.label }))
+      : DEFAULT_WHISPERX_MODELS.map(m => ({ value: m, label: m }));
+  const list = [...base];
+  if (currentModel && !list.some(m => m.value === currentModel)) {
+    list.unshift({ value: currentModel, label: currentModel });
+  }
+  return list;
+}
+
+/**
+ * Shared React hook that stays synchronized across Header Settings popup,
+ * PlaylistEditor, and multiple tabs via localStorage + custom events.
+ */
+export function useTranscriptionConfig() {
+  const [config, setConfigState] = useState<TranscriptionConfig>(() => loadTranscriptionConfig());
+  const [cachedModels, setCachedModelsState] = useState<CachedModelsMap>(() => loadCachedModels());
+
+  useEffect(() => {
+    const sync = () => {
+      setConfigState(loadTranscriptionConfig());
+      setCachedModelsState(loadCachedModels());
+    };
+    window.addEventListener(TRANSCRIBE_CFG_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(TRANSCRIBE_CFG_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
+  const updateConfig = useCallback((updater: (prev: TranscriptionConfig) => TranscriptionConfig) => {
+    setConfigState(prev => {
+      const next = updater(prev);
+      saveTranscriptionConfig(next);
+      return next;
+    });
+  }, []);
+
+  const resetConfig = useCallback(() => {
+    const next = createDefaultTranscriptionConfig();
+    saveTranscriptionConfig(next);
+    setConfigState(next);
+    return next;
+  }, []);
+
+  const updateCachedModels = useCallback((patch: Partial<CachedModelsMap>) => {
+    const next = saveCachedModels(patch);
+    setCachedModelsState(next);
+  }, []);
+
+  return {
+    config,
+    updateConfig,
+    resetConfig,
+    cachedModels,
+    updateCachedModels,
+  };
+}

@@ -286,6 +286,7 @@ export function isStaticLyricDisplayMode(mode?: string): boolean {
     return (
         mode === 'static-all' ||
         mode === 'static-all-2col' ||
+        mode === 'static-all-3col' ||
         mode === 'static-compact' ||
         mode === 'static-compact-comma' ||
         mode === 'static-compact-dot' ||
@@ -778,14 +779,10 @@ export interface StaticColumnLyricItem {
     hasBreakBefore: boolean;
 }
 
-/**
- * Splits visible lyrics into Left & Right columns (newspaper / songbook top-to-bottom flow),
- * balancing visual height and preferring a natural verse/section break near the midpoint.
- */
-export function splitStaticLyricsIntoTwoColumns(
+function collectStaticColumnData(
     lyrics: LyricLine[],
     bgVocalMode: BgVocalMode = 'auto'
-): { left: StaticColumnLyricItem[]; right: StaticColumnLyricItem[] } {
+): { items: StaticColumnLyricItem[]; weights: number[]; cumBefore: number[]; totalWeight: number } {
     const items: StaticColumnLyricItem[] = [];
     let sawEmptyBreak = false;
 
@@ -807,9 +804,6 @@ export function splitStaticLyricsIntoTwoColumns(
         sawEmptyBreak = false;
     }
 
-    if (items.length === 0) return { left: [], right: [] };
-    if (items.length === 1) return { left: items, right: [] };
-
     const weights = items.map(({ line }) => {
         let w = 1 + Math.floor(Math.max(0, line.text.trim().length - 1) / 40) * 0.65;
         if (line.part && !line.isBg) w += 0.6;
@@ -819,15 +813,30 @@ export function splitStaticLyricsIntoTwoColumns(
         return w;
     });
 
-    const totalWeight = weights.reduce((acc, v) => acc + v, 0);
-    const halfWeight = totalWeight / 2;
-
     const cumBefore: number[] = new Array(items.length).fill(0);
     let running = 0;
     for (let i = 0; i < items.length; i++) {
         cumBefore[i] = running;
         running += weights[i];
     }
+
+    return { items, weights, cumBefore, totalWeight: running };
+}
+
+/**
+ * Splits visible lyrics into Left & Right columns (newspaper / songbook top-to-bottom flow),
+ * balancing visual height and preferring a natural verse/section break near the midpoint.
+ */
+export function splitStaticLyricsIntoTwoColumns(
+    lyrics: LyricLine[],
+    bgVocalMode: BgVocalMode = 'auto'
+): { left: StaticColumnLyricItem[]; right: StaticColumnLyricItem[] } {
+    const { items, cumBefore, totalWeight } = collectStaticColumnData(lyrics, bgVocalMode);
+
+    if (items.length === 0) return { left: [], right: [] };
+    if (items.length === 1) return { left: items, right: [] };
+
+    const halfWeight = totalWeight / 2;
 
     let bestBalancedIdx = Math.ceil(items.length / 2);
     let bestBalancedDiff = Infinity;
@@ -860,6 +869,92 @@ export function splitStaticLyricsIntoTwoColumns(
     return {
         left: items.slice(0, splitIdx),
         right: items.slice(splitIdx),
+    };
+}
+
+/**
+ * Splits visible lyrics into Left, Center & Right columns (top-to-bottom flow),
+ * balancing visual height and preferring natural verse/section breaks near the thirds.
+ */
+export function splitStaticLyricsIntoThreeColumns(
+    lyrics: LyricLine[],
+    bgVocalMode: BgVocalMode = 'auto'
+): { left: StaticColumnLyricItem[]; center: StaticColumnLyricItem[]; right: StaticColumnLyricItem[] } {
+    const { items, cumBefore, totalWeight } = collectStaticColumnData(lyrics, bgVocalMode);
+
+    if (items.length === 0) return { left: [], center: [], right: [] };
+    if (items.length === 1) return { left: items, center: [], right: [] };
+    if (items.length === 2) return { left: items.slice(0, 1), center: items.slice(1, 2), right: [] };
+
+    const target = totalWeight / 3;
+    const scoreTriple = (w1: number, w2: number, w3: number) =>
+        (w1 - target) ** 2 + (w2 - target) ** 2 + (w3 - target) ** 2;
+
+    // O(N) two-pointer search for the most balanced cut pair (i, j)
+    let bestI = 1;
+    let bestJ = 2;
+    let bestMax = Infinity;
+    let bestVar = Infinity;
+    let jPtr = 2;
+    for (let i = 1; i < items.length - 1; i++) {
+        if (jPtr <= i) jPtr = i + 1;
+        const w1 = cumBefore[i];
+        const halfRest = w1 + (totalWeight - w1) / 2;
+        while (jPtr + 1 < items.length && Math.abs(cumBefore[jPtr + 1] - halfRest) < Math.abs(cumBefore[jPtr] - halfRest)) {
+            jPtr++;
+        }
+        const candidates = jPtr + 1 < items.length ? [jPtr, jPtr + 1] : [jPtr];
+        for (const j of candidates) {
+            const w2 = cumBefore[j] - w1;
+            const w3 = totalWeight - cumBefore[j];
+            const maxW = Math.max(w1, w2, w3);
+            const variance = scoreTriple(w1, w2, w3);
+            if (maxW < bestMax - 0.001 || (Math.abs(maxW - bestMax) <= 0.001 && variance < bestVar)) {
+                bestMax = maxW;
+                bestVar = variance;
+                bestI = i;
+                bestJ = j;
+            }
+        }
+    }
+
+    // Prefer natural verse / song-part boundaries when each column holds 21%..45% of total visual weight
+    const minColWeight = totalWeight * 0.21;
+    const maxColWeight = totalWeight * 0.45;
+    const firstBreaks: number[] = [];
+    const secondBreaks: number[] = [];
+    for (let k = 1; k < items.length; k++) {
+        if (!items[k].hasBreakBefore) continue;
+        const wBefore = cumBefore[k];
+        if (wBefore >= minColWeight && wBefore <= maxColWeight) firstBreaks.push(k);
+        if (totalWeight - wBefore >= minColWeight && totalWeight - wBefore <= maxColWeight) secondBreaks.push(k);
+    }
+
+    let bestBreakI = -1;
+    let bestBreakJ = -1;
+    let bestBreakVar = Infinity;
+    for (const i of firstBreaks) {
+        const w1 = cumBefore[i];
+        for (const j of secondBreaks) {
+            if (j <= i) continue;
+            const w2 = cumBefore[j] - w1;
+            if (w2 < minColWeight || w2 > maxColWeight) continue;
+            const w3 = totalWeight - cumBefore[j];
+            const variance = scoreTriple(w1, w2, w3);
+            if (variance < bestBreakVar) {
+                bestBreakVar = variance;
+                bestBreakI = i;
+                bestBreakJ = j;
+            }
+        }
+    }
+
+    const splitI = bestBreakI !== -1 ? bestBreakI : bestI;
+    const splitJ = bestBreakJ !== -1 ? bestBreakJ : bestJ;
+    return {
+        left: items.slice(0, splitI),
+        center: items.slice(splitI, splitJ),
+        right: items.slice(splitJ),
     };
 }
 

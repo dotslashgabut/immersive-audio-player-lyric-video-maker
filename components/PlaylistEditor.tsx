@@ -1,6 +1,7 @@
 import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { PlaylistItem, LyricLine } from '../types';
-import { Plus, Trash2, Play, Pause, Volume2, FileText, ListMusic, Shuffle, User, Disc, Music, X, Sparkles, Loader2, FileJson, FileType, FileDown, Key, Upload, Square, Search, Folder, GripVertical, RotateCcw } from './Icons';
+import { Plus, Trash2, Play, Pause, Volume2, FileText, ListMusic, Shuffle, User, Disc, Music, X, Sparkles, Loader2, FileJson, FileType, FileDown, Key, Upload, Square, Search, Folder, GripVertical, RotateCcw, FileCode, RefreshCw } from './Icons';
 import {
     formatTime,
     LYRIC_FILE_ACCEPT,
@@ -16,7 +17,28 @@ import {
 } from '../utils/parsers';
 import { findActiveLyricIndex, findActiveLyricIndices } from '../utils/lyricVisibility';
 import { useUI } from '../contexts/UIContext';
-import { transcribeAudio } from '../services/geminiService';
+import { transcribeAudio as transcribeWithGemini, inferAudioMimeType, fetchGeminiModels } from '../services/geminiService';
+import {
+    COHERE_MODELS,
+    TranscriptionProvider,
+    getGeminiModelOptions,
+    getProviderLabel,
+    getProviderShortLabel,
+    getWhisperXModelOptions,
+    resolveGeminiApiKey,
+    useTranscriptionConfig,
+} from '../services/transcriptionConfig';
+import {
+    HealthCheckResult,
+    abortLocalJob,
+    checkCohereHealth,
+    checkWhisperXHealth,
+    detectAndNormalizeRawJson,
+    fileToBase64,
+    normalizedResultToLyricLines,
+    runCohereTranscription,
+    runWhisperXTranscription,
+} from '../services/localTranscribeService';
 import { extractEmbeddedLyrics } from '../utils/embeddedLyrics';
 import { extractAudioMetadataAndCover, AUDIO_VIDEO_EXTENSIONS, AUDIO_VIDEO_ACCEPT } from '../utils/embeddedCover';
 
@@ -40,6 +62,243 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
     const { confirm } = useUI();
     const containerRef = useRef<HTMLDivElement>(null);
     const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+    const localJobIdsRef = useRef<Map<string, { provider: 'cohere' | 'whisperx'; jobId: string }>>(new Map());
+
+    const { config: transcribeCfg, updateConfig: updateTranscribeCfg, cachedModels, updateCachedModels } = useTranscriptionConfig();
+    const geminiModelOptions = useMemo(
+        () => getGeminiModelOptions(cachedModels.gemini, transcribeCfg.gemini.model),
+        [cachedModels.gemini, transcribeCfg.gemini.model]
+    );
+    const whisperxModelOptions = useMemo(
+        () => getWhisperXModelOptions(cachedModels.whisperx, transcribeCfg.whisperx.model),
+        [cachedModels.whisperx, transcribeCfg.whisperx.model]
+    );
+
+    // API online/offline status check state
+    const [apiHealth, setApiHealth] = useState<HealthCheckResult | null>(null);
+    const [checkingApi, setCheckingApi] = useState(false);
+    const healthSeqRef = useRef(0);
+
+    const checkApiStatus = useCallback(async (providerOverride?: TranscriptionProvider) => {
+        const targetProvider = providerOverride || transcribeCfg.provider;
+        const seq = ++healthSeqRef.current;
+        setCheckingApi(true);
+        setApiHealth({ ok: false, status: 'busy', label: 'Checking...', detail: `Checking ${getProviderLabel(targetProvider)}...` });
+
+        try {
+            if (targetProvider === 'gemini') {
+                const key = resolveGeminiApiKey(transcribeCfg.gemini.apiKey);
+                if (!key) {
+                    if (seq !== healthSeqRef.current) return;
+                    setApiHealth({ ok: false, status: 'err', label: 'No Key', detail: 'Gemini API key not configured.' });
+                    return;
+                }
+                const models = await fetchGeminiModels(key);
+                if (seq !== healthSeqRef.current) return;
+                updateCachedModels({ gemini: models });
+                setApiHealth({
+                    ok: true,
+                    status: 'ok',
+                    label: 'Online',
+                    detail: `Gemini API online · ${models.length} models available`,
+                });
+            } else if (targetProvider === 'cohere') {
+                const res = await checkCohereHealth(transcribeCfg.cohere);
+                if (seq !== healthSeqRef.current) return;
+                setApiHealth(res);
+                if (res.resolvedUrl && res.resolvedUrl !== transcribeCfg.cohere.url) {
+                    updateTranscribeCfg(prev => ({ ...prev, cohere: { ...prev.cohere, url: res.resolvedUrl! } }));
+                }
+            } else {
+                const res = await checkWhisperXHealth(transcribeCfg.whisperx);
+                if (seq !== healthSeqRef.current) return;
+                setApiHealth(res);
+                if (res.whisperxModels && res.whisperxModels.length > 0) {
+                    updateCachedModels({ whisperx: res.whisperxModels });
+                }
+            }
+        } catch (err: any) {
+            if (seq !== healthSeqRef.current) return;
+            setApiHealth({
+                ok: false,
+                status: 'err',
+                label: 'Offline',
+                detail: err?.message || `Cannot reach ${getProviderLabel(targetProvider)}`,
+            });
+        } finally {
+            if (seq === healthSeqRef.current) {
+                setCheckingApi(false);
+            }
+        }
+    }, [transcribeCfg.provider, transcribeCfg.gemini.apiKey, transcribeCfg.cohere, transcribeCfg.whisperx, updateCachedModels, updateTranscribeCfg]);
+
+    // Auto-check local API status on provider change (and reset badge on Gemini switch)
+    useEffect(() => {
+        if (transcribeCfg.provider === 'cohere' || transcribeCfg.provider === 'whisperx') {
+            void checkApiStatus(transcribeCfg.provider);
+        } else {
+            setApiHealth(null);
+            setCheckingApi(false);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [transcribeCfg.provider]);
+
+    // Import Raw JSON modal state
+    const [rawJsonTargetId, setRawJsonTargetId] = useState<string | null>(null);
+    const [rawJsonText, setRawJsonText] = useState('');
+    const [rawJsonFileName, setRawJsonFileName] = useState('');
+    const [rawJsonKeepSegments, setRawJsonKeepSegments] = useState(false);
+    const [rawJsonError, setRawJsonError] = useState('');
+    const rawJsonFileInputRef = useRef<HTMLInputElement>(null);
+
+    const detectPastedFormatLabel = (text: string, fileName?: string): { label: string; ext: string; mime: string } => {
+        const lower = (fileName || '').toLowerCase();
+        const fExt = lower.includes('.') ? lower.split('.').pop() || '' : '';
+        if (fExt && ['lrc', 'elrc', 'srt', 'vtt', 'ttml', 'ass', 'ssa', 'sub', 'smi', 'sami', 'srv1', 'srv2', 'srv3', 'yaml', 'yml', 'lyricsfile', 'json', 'txt'].includes(fExt)) {
+            const labelMap: Record<string, string> = {
+                lrc: 'LRC', elrc: 'Enhanced LRC', srt: 'SRT', vtt: 'WebVTT', ttml: 'TTML',
+                ass: 'ASS', ssa: 'SSA', sub: 'SUB', smi: 'SAMI', sami: 'SAMI',
+                srv1: 'YouTube SRV1', srv2: 'YouTube SRV2', srv3: 'YouTube SRV3',
+                yaml: 'YAML', yml: 'YAML', lyricsfile: 'LyricsFile', json: 'JSON', txt: 'Plain Text',
+            };
+            return { label: labelMap[fExt] || fExt.toUpperCase(), ext: fExt, mime: fExt === 'json' ? 'application/json' : 'text/plain' };
+        }
+        if (/<(\w+:)?tt[\s>]/i.test(text)) return { label: 'TTML', ext: 'ttml', mime: 'application/xml' };
+        if (/<timedtext[\s>]/i.test(text)) return { label: /format\s*=\s*["']3["']/i.test(text) ? 'YouTube SRV3' : 'YouTube SRV2', ext: 'xml', mime: 'application/xml' };
+        if (/<transcript[\s>]/i.test(text)) return { label: 'YouTube SRV1', ext: 'xml', mime: 'application/xml' };
+        if (/<sami[\s>]/i.test(text)) return { label: 'SAMI', ext: 'smi', mime: 'text/plain' };
+        if (/^WEBVTT/i.test(text)) return { label: 'WebVTT', ext: 'vtt', mime: 'text/vtt' };
+        if (/\d{1,2}:\d{2}:\d{2},\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2},\d{3}/.test(text)) return { label: 'SRT', ext: 'srt', mime: 'text/plain' };
+        if (/\[Events\]/i.test(text) && /Dialogue:/i.test(text)) return { label: 'ASS/SSA', ext: 'ass', mime: 'text/plain' };
+        if (/^lines:\s*$/m.test(text)) return { label: 'LyricsFile YAML', ext: 'yaml', mime: 'text/yaml' };
+        if (/\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/.test(text)) {
+            return {
+                label: /<\d{1,2}:\d{2}(?:[.:]\d{1,3})?>/.test(text) ? 'Enhanced LRC' : 'LRC',
+                ext: 'lrc',
+                mime: 'text/plain',
+            };
+        }
+        return { label: 'Plain Text', ext: 'txt', mime: 'text/plain' };
+    };
+
+    const rawJsonPreviewStats = useMemo(() => {
+        const trimmed = rawJsonText.replace(/^\uFEFF/, '').trim();
+        if (!trimmed) return null;
+
+        // 1. JSON content (Cohere 2, WhisperX v1/v2, Gemini, Apple JSON, YouTube JSON3, LyricLine[], cues)
+        if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+            let parseErrMsg = '';
+            try {
+                const parsed = JSON.parse(trimmed);
+                try {
+                    const norm = detectAndNormalizeRawJson(parsed, rawJsonFileName);
+                    const isGemini =
+                        norm.raw?.provider === 'gemini' ||
+                        (Array.isArray(parsed?.segments) && parsed.segments[0]?.startTime !== undefined && parsed.segments[0]?.start === undefined);
+                    const lines = isGemini
+                        ? norm.segments.map(s => ({
+                            time: s.start,
+                            endTime: s.end > s.start ? s.end : s.start + 0.5,
+                            text: s.text,
+                            words: s.words.length > 0
+                                ? s.words.map(w => ({ text: w.word, startTime: w.start, endTime: Math.max(w.start + 0.02, w.end) }))
+                                : undefined,
+                        }))
+                        : normalizedResultToLyricLines(norm, transcribeCfg.lineBreak, rawJsonKeepSegments && norm.provider === 'whisperx');
+                    if (lines.length > 0) {
+                        return {
+                            providerLabel: isGemini ? 'Gemini JSON' : norm.provider === 'whisperx' ? 'WhisperX JSON' : 'Cohere 2 JSON',
+                            isWhisperX: !isGemini && norm.provider === 'whisperx',
+                            isTranscriptJson: true,
+                            ext: 'json',
+                            mime: 'application/json',
+                            lineCount: lines.length,
+                            wordCount: norm.words.length,
+                            duration: norm.duration,
+                            lines: lines.sort((a, b) => a.time - b.time),
+                        };
+                    }
+                } catch (normErr: any) {
+                    parseErrMsg = normErr?.message || '';
+                }
+
+                // Fallback to general JSON lyric parsers (Apple JSON, JSON3, LyricsEditor cues, LyricLine[])
+                const fallbackLines = parseLyricFileContent(trimmed, rawJsonFileName || 'pasted.json');
+                if (fallbackLines.length > 0) {
+                    const wordCount = fallbackLines.reduce((acc, l) => acc + (l.words?.length || 0), 0);
+                    return {
+                        providerLabel: 'JSON Lyrics',
+                        isWhisperX: false,
+                        isTranscriptJson: false,
+                        ext: 'json',
+                        mime: 'application/json',
+                        lineCount: fallbackLines.length,
+                        wordCount,
+                        duration: 0,
+                        lines: fallbackLines,
+                    };
+                }
+                return { error: parseErrMsg || 'JSON parsed successfully, but no lyric lines or segments were found.' };
+            } catch (err: any) {
+                return { error: err?.message || 'Invalid JSON' };
+            }
+        }
+
+        // 2. Common lyrics/subtitle formats (LRC, eLRC, SRT, VTT, TTML, ASS, SRV1-3, YAML, TXT, etc.)
+        try {
+            const parsedLines = parseLyricFileContent(trimmed, rawJsonFileName || undefined);
+            if (parsedLines.length > 0) {
+                const info = detectPastedFormatLabel(trimmed, rawJsonFileName);
+                const wordCount = parsedLines.reduce((acc, l) => acc + (l.words?.length || 0), 0);
+                return {
+                    providerLabel: info.label,
+                    isWhisperX: false,
+                    isTranscriptJson: false,
+                    ext: info.ext,
+                    mime: info.mime,
+                    lineCount: parsedLines.length,
+                    wordCount,
+                    duration: 0,
+                    lines: parsedLines,
+                };
+            }
+            return { error: 'Could not parse lyrics or subtitle lines from the pasted content.' };
+        } catch (err: any) {
+            return { error: err?.message || 'Could not parse content.' };
+        }
+    }, [rawJsonText, rawJsonFileName, rawJsonKeepSegments, transcribeCfg.lineBreak]);
+
+    const handleApplyRawJson = () => {
+        setRawJsonError('');
+        if (!rawJsonTargetId) return;
+        if (!rawJsonText.trim()) {
+            setRawJsonError('Paste raw JSON / lyrics / subtitles or load a file first.');
+            return;
+        }
+        if (!rawJsonPreviewStats || 'error' in rawJsonPreviewStats) {
+            setRawJsonError(rawJsonPreviewStats && 'error' in rawJsonPreviewStats ? rawJsonPreviewStats.error : 'Could not parse content.');
+            return;
+        }
+        if (rawJsonPreviewStats.lines.length === 0) {
+            setRawJsonError('Parsed successfully, but produced 0 lyric lines.');
+            return;
+        }
+        const baseName = (rawJsonFileName || rawJsonPreviewStats.providerLabel.toLowerCase().replace(/\s+/g, '-')).replace(/\.[^/.]+$/, '');
+        const virtualName = `${baseName}.${rawJsonPreviewStats.ext}`;
+        const virtualFile = new File([rawJsonText], virtualName, { type: rawJsonPreviewStats.mime });
+        setPlaylist(prev => prev.map(p =>
+            p.id === rawJsonTargetId ? {
+                ...p,
+                parsedLyrics: rawJsonPreviewStats.lines,
+                lyricFile: virtualFile,
+                duration: rawJsonPreviewStats.duration > 0 && !p.duration ? rawJsonPreviewStats.duration : p.duration,
+            } : p
+        ));
+        setRawJsonTargetId(null);
+        setRawJsonText('');
+        setRawJsonFileName('');
+        setRawJsonError('');
+    };
 
 
     const formatLrcTimeDisplay = (sec: number) => {
@@ -51,19 +310,10 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
     const [sortConfig, setSortConfig] = useState<{ key: string | null; direction: 'asc' | 'desc' }>({ key: null, direction: 'asc' });
     const [transcribingIds, setTranscribingIds] = useState<Set<string>>(new Set());
     const [searchingIds, setSearchingIds] = useState<Set<string>>(new Set());
-    const [apiKey, setApiKey] = useState<string>(localStorage.getItem('gemini_api_key') || '');
-    const [selectedModel, setSelectedModel] = useState<string>('gemini-2.5-flash');
-    const [transcriptionGranularity, setTranscriptionGranularity] = useState<'line' | 'word'>('line');
     const [showApiKeyInput, setShowApiKeyInput] = useState(false);
 
     const lyricFileInputRef = useRef<HTMLInputElement>(null);
     const [manualLyricTargetId, setManualLyricTargetId] = useState<string | null>(null);
-
-    useEffect(() => {
-        if (apiKey) {
-            localStorage.setItem('gemini_api_key', apiKey);
-        }
-    }, [apiKey]);
 
 
     const currentItem = currentTrackIndex >= 0 ? playlist[currentTrackIndex] : null;
@@ -432,69 +682,54 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
         }
     };
 
-    const fileToBase64 = (file: File): Promise<string> => {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.readAsDataURL(file);
-            reader.onload = () => {
-                const base64String = (reader.result as string).split(',')[1];
-                resolve(base64String);
-            };
-            reader.onerror = error => reject(error);
-        });
-    };
-
     const handleTranscribe = async (item: PlaylistItem) => {
-
-        if (!navigator.onLine) {
-            alert("Unable to transcribe: No internet connection.");
-            return;
-        }
-
-
         if (transcribingIds.has(item.id)) {
+            const localJob = localJobIdsRef.current.get(item.id);
             const controller = abortControllersRef.current.get(item.id);
-            if (controller) {
-                controller.abort();
+            if (localJob) {
+                void abortLocalJob(
+                    localJob.provider,
+                    localJob.provider === 'cohere' ? transcribeCfg.cohere.url : transcribeCfg.whisperx.url,
+                    localJob.jobId,
+                    localJob.provider === 'cohere' ? transcribeCfg.cohere.apiKey : undefined,
+                    transcribeCfg.whisperx.apiMode
+                );
             }
+            controller?.abort();
             return;
         }
 
-        // Validate API Key before starting to prevent "stuck loading" state
-        // Try to get key from state, or process.env (defined in vite.config.ts)
-        const keyToUse = apiKey || process.env.GEMINI_API_KEY || process.env.API_KEY || import.meta.env.VITE_GEMINI_API_KEY || '';
+        const provider = transcribeCfg.provider;
 
-        // Simple validation for API Key length (approx 39 chars for Gemini)
-        if (!keyToUse || keyToUse.trim().length < 39) {
-            if (!keyToUse) {
-                alert("Please set your Gemini API Key first!");
-            } else {
-                alert(`Invalid API Key length (${keyToUse.trim().length}). It must be at least 39 characters.`);
+        if (provider === 'gemini') {
+            if (!navigator.onLine) {
+                alert("Unable to transcribe: No internet connection.");
+                return;
             }
-            setShowApiKeyInput(true);
-            return;
+            const keyToUse = resolveGeminiApiKey(transcribeCfg.gemini.apiKey);
+            if (!keyToUse) {
+                alert("Please set your Gemini API Key first (Key icon or Header Config & Transcription Settings).");
+                setShowApiKeyInput(true);
+                return;
+            }
+            const MAX_SIZE_BYTES = 19.5 * 1024 * 1024;
+            if (item.audioFile.size > MAX_SIZE_BYTES) {
+                alert(`File is too large (${(item.audioFile.size / 1024 / 1024).toFixed(1)}MB). Gemini inline audio limit is ~20MB.\n\nPlease use a local API (Cohere 2 / WhisperX) or a smaller MP3/M4A file.`);
+                return;
+            }
+        } else if (provider === 'cohere' && transcribeCfg.cohere.mode === 'align') {
+            const refText = (item.parsedLyrics || []).map(l => l.text.trim()).filter(Boolean).join('\n');
+            if (!refText) {
+                alert("Cohere Forced Align requires existing lyrics on this track. Load lyrics first, switch mode to Transcribe, or use the Header Config & Transcription popup.");
+                return;
+            }
         }
 
         setTranscribingIds(prev => new Set(prev).add(item.id));
         const controller = new AbortController();
         abortControllersRef.current.set(item.id, controller);
 
-
-        const MAX_SIZE_BYTES = 19.5 * 1024 * 1024; // slightly under 20MB for safety
-        if (item.audioFile.size > MAX_SIZE_BYTES) {
-            alert(`File is too large (${(item.audioFile.size / 1024 / 1024).toFixed(1)}MB). Gemini inline audio limit is ~20MB.\n\nPlease convert to MP3/M4A or use a smaller file.`);
-            setTranscribingIds(prev => {
-                const next = new Set(prev);
-                next.delete(item.id);
-                return next;
-            });
-            abortControllersRef.current.delete(item.id);
-            return;
-        }
-
         try {
-            const base64Data = await fileToBase64(item.audioFile);
-
             // Get duration to validate timestamps if not already known
             let duration = item.duration || 0;
             if (duration === 0) {
@@ -506,7 +741,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                             URL.revokeObjectURL(audio.src);
                         };
                         audio.onerror = () => {
-                            URL.revokeObjectURL(audio.src); // cleanup
+                            URL.revokeObjectURL(audio.src);
                             resolve(0);
                         };
                     });
@@ -515,28 +750,57 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                 }
             }
 
-            // Use service
-            const segments = await transcribeAudio(
-                selectedModel,
-                base64Data,
-                item.audioFile.type,
-                keyToUse,
-                controller.signal,
-                transcriptionGranularity
-            );
+            let transcribedLyrics: LyricLine[] = [];
 
-            let transcribedLyrics: LyricLine[] = segments.map(s => ({
-                time: parseTimestamp(s.startTime),
-                text: s.text,
-                endTime: parseTimestamp(s.endTime),
-                words: s.words ? s.words.map(w => ({
-                    text: w.text,
-                    startTime: parseTimestamp(w.startTime),
-                    endTime: parseTimestamp(w.endTime)
-                })) : undefined
-            }));
+            if (provider === 'gemini') {
+                const keyToUse = resolveGeminiApiKey(transcribeCfg.gemini.apiKey);
+                const base64Data = await fileToBase64(item.audioFile);
+                const mimeType = inferAudioMimeType(item.audioFile.name, item.audioFile.type);
+                const segments = await transcribeWithGemini(
+                    transcribeCfg.gemini.model,
+                    base64Data,
+                    mimeType,
+                    keyToUse,
+                    controller.signal,
+                    transcribeCfg.gemini.granularity
+                );
 
-            // Filter out lyrics beyond duration
+                transcribedLyrics = segments.map(s => ({
+                    time: parseTimestamp(s.startTime),
+                    text: s.text,
+                    endTime: parseTimestamp(s.endTime),
+                    words: s.words ? s.words.map(w => ({
+                        text: w.text,
+                        startTime: parseTimestamp(w.startTime),
+                        endTime: parseTimestamp(w.endTime)
+                    })) : undefined
+                }));
+            } else if (provider === 'cohere') {
+                const alignText = transcribeCfg.cohere.mode === 'align'
+                    ? (item.parsedLyrics || []).map(l => l.text.trim()).filter(Boolean).join('\n')
+                    : undefined;
+                const result = await runCohereTranscription(item.audioFile, transcribeCfg.cohere, {
+                    alignText,
+                    signal: controller.signal,
+                    onJobId: (jobId) => {
+                        localJobIdsRef.current.set(item.id, { provider: 'cohere', jobId });
+                    },
+                });
+                if (!result) return;
+                if (result.duration > 0 && duration === 0) duration = result.duration;
+                transcribedLyrics = normalizedResultToLyricLines(result, transcribeCfg.lineBreak, false);
+            } else {
+                const result = await runWhisperXTranscription(item.audioFile, transcribeCfg.whisperx, {
+                    signal: controller.signal,
+                    onJobId: (jobId) => {
+                        localJobIdsRef.current.set(item.id, { provider: 'whisperx', jobId });
+                    },
+                });
+                if (!result) return;
+                if (result.duration > 0 && duration === 0) duration = result.duration;
+                transcribedLyrics = normalizedResultToLyricLines(result, transcribeCfg.lineBreak, transcribeCfg.whisperx.keepSegments);
+            }
+
             if (duration > 0) {
                 transcribedLyrics = transcribedLyrics.filter(l => l.time < duration && l.time >= 0);
             }
@@ -549,28 +813,16 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                 } : p
             ));
         } catch (err: any) {
-            if (err.name === 'AbortError') {
+            if (err?.name === 'AbortError') {
                 console.log("Transcription aborted via user action.");
             } else {
                 console.error("Transcription failed:", err);
-
-                let errorMsg = "Transcription failed. Please check your API key or file format.";
-
-                if (!navigator.onLine) {
-                    errorMsg = "Connection lost. Please check your internet connection.";
-                } else if (err.message) {
-                    const lowerMsg = err.message.toLowerCase();
-                    if (lowerMsg.includes('fetch') || lowerMsg.includes('network') || lowerMsg.includes('failed to connect')) {
-                        errorMsg = "Network error. Please check your connection.";
-                    } else if (lowerMsg.includes('api key') || err.message.includes('400') || err.message.includes('401') || err.message.includes('403')) {
-                        errorMsg = "API Key Error: Please check if your key is valid and has credits.";
-                    }
-                }
-
-                alert(errorMsg);
+                const label = getProviderShortLabel(provider);
+                alert(err?.message ? `${label} transcription failed:\n${err.message}` : `${label} transcription failed.`);
             }
         } finally {
             abortControllersRef.current.delete(item.id);
+            localJobIdsRef.current.delete(item.id);
             setTranscribingIds(prev => {
                 const next = new Set(prev);
                 next.delete(item.id);
@@ -1276,61 +1528,233 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                 </div>
 
                 <div className="flex gap-2 shrink-0 items-center">
-                    <div className="flex items-center gap-1 bg-zinc-800/50 rounded px-1">
-                        <button
-                            onClick={() => setShowApiKeyInput(!showApiKeyInput)}
-                            className={`p-1 rounded transition-colors ${showApiKeyInput ? 'text-orange-400' : 'text-zinc-500 hover:text-zinc-300'}`}
-                            title="Gemini API Key"
-                        >
-                            <Key size={14} />
-                        </button>
-                        {showApiKeyInput && (
-                            <input
-                                type={apiKey ? "password" : "text"}
-                                name="api-key"
-                                aria-label="Gemini API Key"
-                                value={apiKey}
-                                onChange={(e) => setApiKey(e.target.value)}
-                                placeholder="Paste API Key here"
-                                className="bg-transparent border-none outline-none text-xs text-zinc-200 w-32 placeholder:text-zinc-600"
-                                autoFocus
-                                autoComplete="off"
-                                spellCheck={false}
-                            />
-                        )}
-                    </div>
+                    {/* API Key Form (kept for Gemini & optional Cohere X-API-Key) */}
+                    {transcribeCfg.provider !== 'whisperx' && (
+                        <div className="flex items-center gap-1 bg-zinc-800/50 rounded px-1">
+                            <button
+                                onClick={() => setShowApiKeyInput(!showApiKeyInput)}
+                                className={`p-1 rounded transition-colors ${showApiKeyInput ? 'text-orange-400' : 'text-zinc-500 hover:text-zinc-300'}`}
+                                title={transcribeCfg.provider === 'cohere' ? 'Cohere X-API-Key (optional)' : 'Gemini API Key'}
+                            >
+                                <Key size={14} />
+                            </button>
+                            {showApiKeyInput && (
+                                <input
+                                    type={
+                                        (transcribeCfg.provider === 'cohere' ? transcribeCfg.cohere.apiKey : transcribeCfg.gemini.apiKey)
+                                            ? "password"
+                                            : "text"
+                                    }
+                                    name="api-key"
+                                    aria-label={transcribeCfg.provider === 'cohere' ? 'Cohere API Key' : 'Gemini API Key'}
+                                    value={transcribeCfg.provider === 'cohere' ? transcribeCfg.cohere.apiKey : transcribeCfg.gemini.apiKey}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        if (transcribeCfg.provider === 'cohere') {
+                                            updateTranscribeCfg(prev => ({ ...prev, cohere: { ...prev.cohere, apiKey: val } }));
+                                        } else {
+                                            updateTranscribeCfg(prev => ({ ...prev, gemini: { ...prev.gemini, apiKey: val } }));
+                                        }
+                                    }}
+                                    placeholder={transcribeCfg.provider === 'cohere' ? 'X-API-Key (opt)' : 'Paste API Key'}
+                                    className="bg-transparent border-none outline-none text-xs text-zinc-200 w-32 placeholder:text-zinc-600"
+                                    autoFocus
+                                    autoComplete="off"
+                                    spellCheck={false}
+                                />
+                            )}
+                        </div>
+                    )}
 
-                    {/* Model Dropdown */}
+                    {/* Provider Dropdown */}
                     <div className="relative group">
                         <select
-                            value={selectedModel}
-                            onChange={(e) => setSelectedModel(e.target.value)}
-                            className="bg-zinc-800 text-[10px] text-zinc-300 border border-zinc-700 rounded px-1 py-1 focus:outline-none focus:border-orange-500 appearance-none cursor-pointer hover:bg-zinc-700"
-                            title="Select Gemini Model"
-                            name="gemini-model"
-                            id="gemini-model"
-                            aria-label="Gemini Model"
+                            value={transcribeCfg.provider}
+                            onChange={(e) =>
+                                updateTranscribeCfg(prev => ({
+                                    ...prev,
+                                    provider: e.target.value as TranscriptionProvider,
+                                }))
+                            }
+                            className="bg-zinc-800 text-[10px] text-orange-300 font-medium border border-zinc-700 rounded px-1.5 py-1 focus:outline-none focus:border-orange-500 cursor-pointer hover:bg-zinc-700"
+                            title="Select Transcription Provider"
+                            name="transcribe-provider"
+                            id="transcribe-provider"
+                            aria-label="Transcription Provider"
                         >
-                            <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-                            <option value="gemini-3-flash-preview">Gemini 3.0 Flash Preview</option>
+                            <option value="gemini">Gemini</option>
+                            <option value="cohere">Cohere 2</option>
+                            <option value="whisperx">WhisperX</option>
                         </select>
+                    </div>
+
+                    {/* Model Dropdown (provider-specific supported models) */}
+                    <div className="relative group">
+                        {transcribeCfg.provider === 'gemini' && (
+                            <select
+                                value={transcribeCfg.gemini.model}
+                                onChange={(e) =>
+                                    updateTranscribeCfg(prev => ({
+                                        ...prev,
+                                        gemini: { ...prev.gemini, model: e.target.value },
+                                    }))
+                                }
+                                className="bg-zinc-800 text-[10px] text-zinc-300 border border-zinc-700 rounded px-1.5 py-1 focus:outline-none focus:border-orange-500 cursor-pointer hover:bg-zinc-700 max-w-[140px]"
+                                title="Select Gemini Model"
+                                name="gemini-model"
+                                id="gemini-model"
+                                aria-label="Gemini Model"
+                            >
+                                {geminiModelOptions.map(m => (
+                                    <option key={m.value} value={m.value}>
+                                        {m.label}
+                                    </option>
+                                ))}
+                            </select>
+                        )}
+                        {transcribeCfg.provider === 'cohere' && (
+                            <select
+                                value={transcribeCfg.cohere.model}
+                                onChange={(e) =>
+                                    updateTranscribeCfg(prev => ({
+                                        ...prev,
+                                        cohere: { ...prev.cohere, model: e.target.value },
+                                    }))
+                                }
+                                className="bg-zinc-800 text-[10px] text-zinc-300 border border-zinc-700 rounded px-1.5 py-1 focus:outline-none focus:border-orange-500 cursor-pointer hover:bg-zinc-700 max-w-[140px]"
+                                title="Select Cohere Transcribe 2 Model"
+                                name="cohere-model"
+                                id="cohere-model"
+                                aria-label="Cohere Model"
+                            >
+                                {COHERE_MODELS.map(m => (
+                                    <option key={m.value} value={m.value}>
+                                        {m.value.split('/').pop()}
+                                    </option>
+                                ))}
+                            </select>
+                        )}
+                        {transcribeCfg.provider === 'whisperx' && (
+                            <select
+                                value={transcribeCfg.whisperx.model}
+                                onChange={(e) =>
+                                    updateTranscribeCfg(prev => ({
+                                        ...prev,
+                                        whisperx: { ...prev.whisperx, model: e.target.value },
+                                    }))
+                                }
+                                className="bg-zinc-800 text-[10px] text-zinc-300 border border-zinc-700 rounded px-1.5 py-1 focus:outline-none focus:border-orange-500 cursor-pointer hover:bg-zinc-700 max-w-[120px]"
+                                title="Select WhisperX Model"
+                                name="whisperx-model"
+                                id="whisperx-model"
+                                aria-label="WhisperX Model"
+                            >
+                                {whisperxModelOptions.map(m => (
+                                    <option key={m.value} value={m.value}>
+                                        {m.label}
+                                    </option>
+                                ))}
+                            </select>
+                        )}
                     </div>
 
                     {/* Mode Dropdown */}
                     <div className="relative group">
-                        <select
-                            value={transcriptionGranularity}
-                            onChange={(e) => setTranscriptionGranularity(e.target.value as 'word' | 'line')}
-                            className="bg-zinc-800 text-[10px] text-zinc-300 border border-zinc-700 rounded px-1 py-1 focus:outline-none focus:border-orange-500 appearance-none cursor-pointer hover:bg-zinc-700 w-[60px]"
-                            title="Transcription Mode (Line or Word Level)"
-                            name="transcription-mode"
-                            id="transcription-mode"
-                            aria-label="Transcription Mode"
-                        >
-                            <option value="line">Line</option>
-                            <option value="word">Word</option>
-                        </select>
+                        {transcribeCfg.provider === 'gemini' && (
+                            <select
+                                value={transcribeCfg.gemini.granularity}
+                                onChange={(e) =>
+                                    updateTranscribeCfg(prev => ({
+                                        ...prev,
+                                        gemini: { ...prev.gemini, granularity: e.target.value as 'word' | 'line' },
+                                    }))
+                                }
+                                className="bg-zinc-800 text-[10px] text-zinc-300 border border-zinc-700 rounded px-1 py-1 focus:outline-none focus:border-orange-500 cursor-pointer hover:bg-zinc-700 w-[60px]"
+                                title="Transcription Mode (Line or Word Level)"
+                                name="transcription-mode"
+                                id="transcription-mode"
+                                aria-label="Transcription Mode"
+                            >
+                                <option value="line">Line</option>
+                                <option value="word">Word</option>
+                            </select>
+                        )}
+                        {transcribeCfg.provider === 'cohere' && (
+                            <select
+                                value={transcribeCfg.cohere.mode}
+                                onChange={(e) =>
+                                    updateTranscribeCfg(prev => ({
+                                        ...prev,
+                                        cohere: { ...prev.cohere, mode: e.target.value as 'transcribe' | 'align' },
+                                    }))
+                                }
+                                className="bg-zinc-800 text-[10px] text-zinc-300 border border-zinc-700 rounded px-1 py-1 focus:outline-none focus:border-orange-500 cursor-pointer hover:bg-zinc-700 w-[76px]"
+                                title="Cohere Mode (Transcribe or Forced Align)"
+                                name="cohere-mode"
+                                id="cohere-mode"
+                                aria-label="Cohere Mode"
+                            >
+                                <option value="transcribe">Transcribe</option>
+                                <option value="align">Align</option>
+                            </select>
+                        )}
+                        {transcribeCfg.provider === 'whisperx' && (
+                            <select
+                                value={transcribeCfg.whisperx.task}
+                                onChange={(e) =>
+                                    updateTranscribeCfg(prev => ({
+                                        ...prev,
+                                        whisperx: { ...prev.whisperx, task: e.target.value as 'transcribe' | 'translate' },
+                                    }))
+                                }
+                                className="bg-zinc-800 text-[10px] text-zinc-300 border border-zinc-700 rounded px-1 py-1 focus:outline-none focus:border-orange-500 cursor-pointer hover:bg-zinc-700 w-[76px]"
+                                title="WhisperX Task (Transcribe or Translate)"
+                                name="whisperx-task"
+                                id="whisperx-task"
+                                aria-label="WhisperX Task"
+                            >
+                                <option value="transcribe">Transcribe</option>
+                                <option value="translate">Translate</option>
+                            </select>
+                        )}
                     </div>
+
+                    {/* API Status Check Button */}
+                    <button
+                        type="button"
+                        onClick={() => void checkApiStatus()}
+                        disabled={checkingApi}
+                        className={`flex items-center gap-1 px-2 py-1 rounded border text-[10px] font-medium transition-colors whitespace-nowrap shrink-0 h-[24px] ${
+                            apiHealth?.status === 'ok'
+                                ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/20'
+                                : apiHealth?.status === 'err'
+                                    ? 'bg-red-500/10 border-red-500/40 text-red-300 hover:bg-red-500/20'
+                                    : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-white hover:bg-zinc-700'
+                        }`}
+                        title={
+                            apiHealth
+                                ? `${apiHealth.detail} (click to re-check ${getProviderShortLabel(transcribeCfg.provider)} status)`
+                                : `Check ${getProviderShortLabel(transcribeCfg.provider)} API status (online/offline)`
+                        }
+                        aria-label="Check Transcription API Status"
+                    >
+                        {checkingApi ? (
+                            <RefreshCw size={10} className="animate-spin text-amber-400" />
+                        ) : (
+                            <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                    apiHealth?.status === 'ok'
+                                        ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.7)]'
+                                        : apiHealth?.status === 'err'
+                                            ? 'bg-red-400'
+                                            : 'bg-zinc-500'
+                                }`}
+                            />
+                        )}
+                        <span className="hidden sm:inline">
+                            {checkingApi ? '...' : apiHealth?.status === 'ok' ? 'Online' : apiHealth?.status === 'err' ? 'Offline' : 'Status'}
+                        </span>
+                    </button>
 
                     <button
                         onClick={exportPlaylist}
@@ -1534,9 +1958,21 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                                             lyricFileInputRef.current?.click();
                                         }}
                                         className="p-1.5 rounded bg-blue-900/30 border border-blue-500/30 text-blue-400 hover:bg-blue-800/50 transition-colors"
-                                        title="Load Lyrics Manually"
+                                        title="Load Lyrics Manually (LRC, SRT, TTML, Raw JSON, etc.)"
                                     >
                                         <Upload size={14} />
+                                    </button>
+                                    <button
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setRawJsonTargetId(item.id);
+                                            setRawJsonError('');
+                                            setRawJsonKeepSegments(transcribeCfg.whisperx.keepSegments);
+                                        }}
+                                        className="p-1.5 rounded bg-amber-900/30 border border-amber-500/30 text-amber-400 hover:bg-amber-800/50 transition-colors"
+                                        title="Import / Paste Lyrics, Subtitles, or Raw Transcription JSON"
+                                    >
+                                        <FileCode size={14} />
                                     </button>
                                     <button
                                         onClick={(e) => { e.stopPropagation(); handleSearchLyrics(item); }}
@@ -1594,6 +2030,145 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                     })
                 )}
             </div>
+
+            {rawJsonTargetId && createPortal(
+                <div
+                    className="fixed inset-0 z-[140] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+                    onClick={() => setRawJsonTargetId(null)}
+                >
+                    <div
+                        className="no-minimal-mode-toggle w-full max-w-2xl bg-zinc-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+                        onClick={e => e.stopPropagation()}
+                        onKeyDown={e => {
+                            if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                setRawJsonTargetId(null);
+                            }
+                        }}
+                    >
+                        <div className="flex items-center justify-between px-4 py-3 border-b border-white/10 bg-zinc-900/95">
+                            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                                <FileCode size={16} className="text-amber-400" />
+                                Import Lyrics / Raw Transcription JSON
+                            </h3>
+                            <button
+                                onClick={() => setRawJsonTargetId(null)}
+                                className="p-1 text-zinc-400 hover:text-white rounded"
+                                title="Close"
+                            >
+                                <X size={16} />
+                            </button>
+                        </div>
+
+                        <div className="p-4 flex flex-col gap-3 overflow-y-auto">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] text-zinc-400">
+                                    Paste or drop raw JSON (<b className="text-zinc-200">Cohere 2</b>, <b className="text-zinc-200">WhisperX</b>, <b className="text-zinc-200">Gemini</b>) or common lyrics/subtitle formats (<b className="text-zinc-200">LRC, eLRC, SRT, VTT, TTML, Apple JSON, YAML, ASS, SRV, TXT</b>).
+                                </span>
+                                <div>
+                                    <input
+                                        ref={rawJsonFileInputRef}
+                                        type="file"
+                                        accept={`${LYRIC_FILE_ACCEPT},.json,.txt,application/json,text/plain`}
+                                        className="hidden"
+                                        onChange={e => {
+                                            const f = e.target.files?.[0];
+                                            if (!f) return;
+                                            setRawJsonFileName(f.name);
+                                            const reader = new FileReader();
+                                            reader.onload = () => setRawJsonText(String(reader.result || ''));
+                                            reader.readAsText(f);
+                                            e.target.value = '';
+                                        }}
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => rawJsonFileInputRef.current?.click()}
+                                        className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-xs text-zinc-200 whitespace-nowrap"
+                                    >
+                                        Load File
+                                    </button>
+                                </div>
+                            </div>
+
+                            <textarea
+                                value={rawJsonText}
+                                onChange={e => {
+                                    setRawJsonText(e.target.value);
+                                    setRawJsonError('');
+                                }}
+                                onDragOver={e => e.preventDefault()}
+                                onDrop={e => {
+                                    const f = e.dataTransfer.files?.[0];
+                                    if (!f) return;
+                                    e.preventDefault();
+                                    setRawJsonFileName(f.name);
+                                    const reader = new FileReader();
+                                    reader.onload = () => setRawJsonText(String(reader.result || ''));
+                                    reader.readAsText(f);
+                                }}
+                                rows={10}
+                                spellCheck={false}
+                                autoFocus
+                                placeholder={'Paste LRC ([00:12.34]...), SRT (1\\n00:00:12,340 --> ...), VTT, TTML, TXT, or Raw JSON ({"words":[...]} / {"segments":[...]})'}
+                                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-white/10 text-xs font-mono text-zinc-200 focus:outline-none focus:border-amber-500"
+                            />
+
+                            {rawJsonPreviewStats && !('error' in rawJsonPreviewStats) && (
+                                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
+                                    <span>
+                                        Detected <b>{rawJsonPreviewStats.providerLabel}</b> · <b>{rawJsonPreviewStats.lineCount}</b> lines
+                                        {rawJsonPreviewStats.wordCount > 0 ? <> · <b>{rawJsonPreviewStats.wordCount}</b> words</> : null}
+                                    </span>
+                                    {rawJsonPreviewStats.isWhisperX && (
+                                        <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-200 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={rawJsonKeepSegments}
+                                                onChange={e => setRawJsonKeepSegments(e.target.checked)}
+                                                className="accent-amber-500"
+                                            />
+                                            Keep WhisperX segments
+                                        </label>
+                                    )}
+                                </div>
+                            )}
+
+                            {((rawJsonPreviewStats && 'error' in rawJsonPreviewStats) || rawJsonError) && (
+                                <div className="px-3 py-2 rounded-lg border border-red-500/40 bg-red-500/10 text-red-300 text-xs">
+                                    {rawJsonError || (rawJsonPreviewStats && 'error' in rawJsonPreviewStats ? rawJsonPreviewStats.error : '')}
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-white/10 bg-zinc-950/60">
+                            <span className="text-[10.5px] text-zinc-500">
+                                {rawJsonPreviewStats && !('error' in rawJsonPreviewStats) && rawJsonPreviewStats.isTranscriptJson
+                                    ? 'Uses line formatting rules from Header Config & Transcription.'
+                                    : 'Auto-detects JSON transcription & common lyric/subtitle formats.'}
+                            </span>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setRawJsonTargetId(null)}
+                                    className="px-3 py-1.5 rounded-lg text-xs text-zinc-400 hover:text-white"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleApplyRawJson}
+                                    disabled={!rawJsonPreviewStats || 'error' in rawJsonPreviewStats || rawJsonPreviewStats.lines.length === 0}
+                                    className="px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-semibold text-white disabled:opacity-40 disabled:cursor-not-allowed"
+                                >
+                                    Import to Track
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>,
+                document.body
+            )}
         </div>
     );
 };
