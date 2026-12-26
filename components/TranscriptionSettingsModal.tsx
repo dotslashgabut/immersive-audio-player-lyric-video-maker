@@ -277,7 +277,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                 ok: false,
                 status: 'err',
                 label: 'API Key required',
-                detail: 'Paste your Gemini API Key or set GEMINI_API_KEY in .env.local.',
+                detail: 'Paste your Gemini API Key (kept in memory only) or set GEMINI_API_KEY in .env.local for local dev.',
               }
         );
         return;
@@ -993,6 +993,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                         {showGeminiKey ? <EyeOff size={14} /> : <Eye size={14} />}
                       </button>
                     </div>
+                    <p className="text-[10px] text-zinc-500">Key is kept in memory only (not saved to localStorage).</p>
                   </div>
 
                   <div className="flex flex-col gap-1">
@@ -1115,6 +1116,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                         {showCohereKey ? <EyeOff size={14} /> : <Eye size={14} />}
                       </button>
                     </div>
+                    <p className="text-[10px] text-zinc-500">Key is kept in memory only (not saved to localStorage).</p>
                   </div>
 
                   <div className="flex flex-col gap-1">

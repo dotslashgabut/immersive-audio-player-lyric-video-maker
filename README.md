@@ -280,11 +280,11 @@ This application is built with React + Vite and requires **Node.js** to run.
 
  **Option A — Google Gemini (Cloud)**:
  1.  Get a free API Key from [Google AI Studio](https://aistudio.google.com/app/apikey).
- 2.  Create a file named `.env.local` in the root directory and add:
+ 2.  Create a file named `.env.local` in the root directory and add (used for local `npm run dev` only; never bundled into production builds):
      ```env
      GEMINI_API_KEY=your_api_key_here
      ```
-     _Alternatively, enter your API Key directly in the **Mic** header popup or the **Key** icon in the Playlist Editor._
+     _Alternatively, enter your API Key directly in the **Mic** header popup or the **Key** icon in the Playlist Editor (kept in memory only; never saved to `localStorage`)._
  3.  Click **Refresh Models** in the popup to pull the latest active Gemini models available for your key.
 
  **Option B — Local API (No Internet / No 20MB Limit)**:
