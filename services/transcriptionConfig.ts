@@ -60,6 +60,7 @@ export interface TranscriptionConfig {
 }
 
 export const TRANSCRIBE_CFG_KEY = 'iap_transcribe_cfg';
+export const TRANSCRIBE_DEFAULTS_VERSION = 2;
 /** @deprecated Plaintext API key storage key; purged automatically on load/save. */
 export const GEMINI_API_KEY_STORAGE = 'gemini_api_key';
 export const TRANSCRIBE_CFG_EVENT = 'iap-transcribe-cfg-changed';
@@ -74,6 +75,7 @@ const memoryApiKeys: { gemini: string; cohere: string } = {
 type StoredTranscriptionConfig = Omit<TranscriptionConfig, 'gemini' | 'cohere'> & {
   gemini: Omit<GeminiTranscribeConfig, 'apiKey'>;
   cohere: Omit<CohereTranscribeConfig, 'apiKey'>;
+  defaultsVersion?: number;
 };
 
 function sanitizeConfigForStorage(cfg: TranscriptionConfig): StoredTranscriptionConfig {
@@ -83,6 +85,7 @@ function sanitizeConfigForStorage(cfg: TranscriptionConfig): StoredTranscription
     ...cfg,
     gemini: geminiRest,
     cohere: cohereRest,
+    defaultsVersion: TRANSCRIBE_DEFAULTS_VERSION,
   };
 }
 
@@ -130,11 +133,12 @@ if (typeof window !== 'undefined') {
   purgeLegacyApiKeysFromStorage();
 }
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
+export const DEFAULT_GEMINI_MODEL = 'gemini-flash-lite-latest';
 export const DEFAULT_COHERE_MODEL = 'CohereLabs/cohere-transcribe-2.0-nano';
 export const DEFAULT_WHISPERX_MODEL = 'small';
 
 export const DEFAULT_GEMINI_MODELS = [
+  { value: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite (Latest)' },
   { value: 'gemini-flash-latest', label: 'Gemini Flash (Latest)' },
   { value: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
   { value: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite' },
@@ -201,7 +205,7 @@ export interface CachedModelsMap {
 
 export function createDefaultTranscriptionConfig(): TranscriptionConfig {
   return {
-    provider: 'gemini',
+    provider: 'cohere',
     gemini: {
       apiKey: '',
       model: DEFAULT_GEMINI_MODEL,
@@ -263,8 +267,11 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
   purgeLegacyApiKeysFromStorage();
 
   try {
-    const raw = JSON.parse(localStorage.getItem(TRANSCRIBE_CFG_KEY) || '{}') as Partial<TranscriptionConfig>;
-    const provider: TranscriptionProvider =
+    const rawStr = localStorage.getItem(TRANSCRIBE_CFG_KEY);
+    const raw = JSON.parse(rawStr || '{}') as Partial<StoredTranscriptionConfig>;
+    const needsDefaultsMigration = Boolean(rawStr) && raw.defaultsVersion !== TRANSCRIBE_DEFAULTS_VERSION;
+
+    let provider: TranscriptionProvider =
       raw.provider === 'cohere' || raw.provider === 'whisperx' || raw.provider === 'gemini'
         ? raw.provider
         : defaults.provider;
@@ -274,6 +281,15 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
       ...(raw.gemini || {}),
       apiKey: memoryApiKeys.gemini,
     };
+
+    if (needsDefaultsMigration) {
+      if (mergedGemini.model === 'gemini-flash-latest') {
+        mergedGemini.model = DEFAULT_GEMINI_MODEL;
+      }
+      if (!raw.provider || raw.provider === 'gemini') {
+        provider = defaults.provider;
+      }
+    }
 
     const mergedCohere: CohereTranscribeConfig = {
       ...defaults.cohere,
@@ -288,7 +304,7 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
       breakComma: Boolean(raw.lineBreak?.breakComma),
     };
 
-    return {
+    const loaded: TranscriptionConfig = {
       provider,
       gemini: mergedGemini,
       cohere: mergedCohere,
@@ -298,6 +314,16 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
       showWordTs: raw.showWordTs !== undefined ? Boolean(raw.showWordTs) : defaults.showWordTs,
       autoScroll: raw.autoScroll !== undefined ? Boolean(raw.autoScroll) : defaults.autoScroll,
     };
+
+    if (needsDefaultsMigration) {
+      try {
+        localStorage.setItem(TRANSCRIBE_CFG_KEY, JSON.stringify(sanitizeConfigForStorage(loaded)));
+      } catch {
+        // Ignore storage quota / privacy mode errors
+      }
+    }
+
+    return loaded;
   } catch {
     return defaults;
   }
@@ -323,7 +349,18 @@ export function saveTranscriptionConfig(cfg: TranscriptionConfig): void {
 
 export function loadCachedModels(): CachedModelsMap {
   try {
-    return JSON.parse(localStorage.getItem(TRANSCRIBE_MODELS_CACHE_KEY) || '{}') as CachedModelsMap;
+    const cached = JSON.parse(localStorage.getItem(TRANSCRIBE_MODELS_CACHE_KEY) || '{}') as CachedModelsMap;
+    if (Array.isArray(cached.gemini) && cached.gemini.length > 1) {
+      const liteIdx = cached.gemini.findIndex(m => m.value === DEFAULT_GEMINI_MODEL);
+      const flashIdx = cached.gemini.findIndex(m => m.value === 'gemini-flash-latest');
+      if (liteIdx > 0 && (flashIdx === -1 || liteIdx > flashIdx)) {
+        const reordered = [...cached.gemini];
+        const [lite] = reordered.splice(liteIdx, 1);
+        reordered.unshift(lite);
+        cached.gemini = reordered;
+      }
+    }
+    return cached;
   } catch {
     return {};
   }

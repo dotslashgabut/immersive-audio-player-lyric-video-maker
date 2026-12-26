@@ -286,15 +286,16 @@ export async function fetchGeminiModels(
       };
     });
 
-  // Sort preferred flash/latest models first, then newest version strings
+  // Sort preferred flash-lite/flash latest models first, then newest version strings
   const rank = (id: string) => {
-    if (id === "gemini-flash-latest") return 0;
-    if (id.includes("flash-lite-latest")) return 1;
-    if (id.includes("flash") && !id.includes("preview") && !id.includes("lite")) return 2;
-    if (id.includes("flash-lite")) return 3;
-    if (id.includes("flash") && id.includes("preview")) return 4;
-    if (id.includes("pro") && !id.includes("preview")) return 5;
-    return 6;
+    if (id === "gemini-flash-lite-latest") return 0;
+    if (id === "gemini-flash-latest") return 1;
+    if (id.includes("flash-lite-latest")) return 2;
+    if (id.includes("flash") && !id.includes("preview") && !id.includes("lite")) return 3;
+    if (id.includes("flash-lite")) return 4;
+    if (id.includes("flash") && id.includes("preview")) return 5;
+    if (id.includes("pro") && !id.includes("preview")) return 6;
+    return 7;
   };
 
   filtered.sort((a, b) => {
@@ -318,7 +319,7 @@ export function formatGeminiError(err: any, modelName: string): string {
   const lower = raw.toLowerCase();
 
   if (lower.includes("not found") || lower.includes("404") || lower.includes("deprecated") || lower.includes("no longer available")) {
-    return `Model "${modelName}" is unavailable or deprecated. Open Settings → Gemini AI, click Refresh Models, and pick a newer model (e.g. gemini-flash-latest).`;
+    return `Model "${modelName}" is unavailable or deprecated. Open Settings → Gemini AI, click Refresh Models, and pick a newer model (e.g. gemini-flash-lite-latest).`;
   }
   if (lower.includes("api key") || lower.includes("401") || lower.includes("403") || lower.includes("permission_denied") || lower.includes("api_key_invalid")) {
     return "API Key Error: Please check that your Gemini API key is valid and has access to this model.";
