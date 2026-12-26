@@ -1,9 +1,9 @@
-
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { TranscriptionSegment } from "../types";
+import { DEFAULT_GEMINI_MODEL, resolveGeminiApiKey } from "./transcriptionConfig";
 
-// function to get AI instance
-const getAI = (apiKey?: string) => new GoogleGenAI({ apiKey: apiKey || process.env.API_KEY || '' });
+// Create AI client with explicit key or env fallback
+const getAI = (apiKey?: string) => new GoogleGenAI({ apiKey: resolveGeminiApiKey(apiKey) });
 
 const TRANSCRIPTION_SCHEMA = {
   type: Type.OBJECT,
@@ -51,11 +51,11 @@ const WORD_LEVEL_SCHEMA = {
               properties: {
                 text: { type: Type.STRING, description: "The single word, or character (for Chinese), or linguistic unit." },
                 startTime: { type: Type.STRING, description: "Start time of the word" },
-                endTime: { type: Type.STRING, description: "End time of the word" }
+                endTime: { type: Type.STRING, description: "End time of the word" },
               },
-              required: ["text", "startTime", "endTime"]
-            }
-          }
+              required: ["text", "startTime", "endTime"],
+            },
+          },
         },
         required: ["startTime", "endTime", "text", "words"],
       },
@@ -65,43 +65,62 @@ const WORD_LEVEL_SCHEMA = {
 };
 
 /**
- * Robustly normalizes timestamp strings to HH:MM:SS.mmm
+ * Infers a valid Gemini-supported audio MIME type when browsers leave file.type empty.
+ */
+export function inferAudioMimeType(fileName: string, rawMimeType?: string): string {
+  const mime = (rawMimeType || "").trim().toLowerCase();
+  if (mime && (mime.startsWith("audio/") || mime.startsWith("video/"))) {
+    // Normalize common non-standard browser MIME types
+    if (mime === "audio/x-m4a" || mime === "audio/m4a") return "audio/mp4";
+    if (mime === "audio/x-wav") return "audio/wav";
+    if (mime === "audio/mp3") return "audio/mpeg";
+    return mime;
+  }
+
+  const ext = (fileName.split(".").pop() || "").toLowerCase();
+  const map: Record<string, string> = {
+    mp3: "audio/mpeg",
+    wav: "audio/wav",
+    flac: "audio/flac",
+    ogg: "audio/ogg",
+    opus: "audio/ogg",
+    m4a: "audio/mp4",
+    aac: "audio/aac",
+    webm: "audio/webm",
+    mp4: "video/mp4",
+    mov: "video/quicktime",
+    mkv: "video/x-matroska",
+    aiff: "audio/aiff",
+    aif: "audio/aiff",
+  };
+  return map[ext] || "audio/mpeg";
+}
+
+/**
+ * Robustly normalizes timestamp strings to MM:SS.mmm
  */
 function normalizeTimestamp(ts: string): string {
   if (!ts) return "00:00.000";
 
-  let clean = ts.trim().replace(/[^\d:.]/g, '');
-
+  const clean = ts.trim().replace(/[^\d:.]/g, "");
   let totalSeconds = 0;
 
-  // Handle if model returns raw seconds (e.g. "65.5") despite instructions
-  if (!clean.includes(':') && /^[\d.]+$/.test(clean)) {
+  if (!clean.includes(":") && /^[\d.]+$/.test(clean)) {
     totalSeconds = parseFloat(clean);
   } else {
-    // Handle MM:SS.mmm or HH:MM:SS.mmm
-    const parts = clean.split(':');
-
+    const parts = clean.split(":");
     if (parts.length === 3) {
-      // HH:MM:SS
       const h = parseInt(parts[0], 10) || 0;
       const m = parseInt(parts[1], 10) || 0;
-      const secParts = parts[2].split('.');
+      const secParts = parts[2].split(".");
       const s = parseInt(secParts[0], 10) || 0;
-      let ms = 0;
-      if (secParts[1]) {
-        ms = parseFloat("0." + secParts[1]); // fractional part
-      }
+      const ms = secParts[1] ? parseFloat("0." + secParts[1]) : 0;
       totalSeconds = h * 3600 + m * 60 + s + ms;
-
     } else if (parts.length === 2) {
-      // MM:SS
       const m = parseInt(parts[0], 10) || 0;
-      const secParts = parts[1].split('.');
+      const secParts = parts[1].split(".");
       const s = parseInt(secParts[0], 10) || 0;
-      let ms = 0;
-      if (secParts[1]) {
-        ms = parseFloat("0." + secParts[1]);
-      }
+      const ms = secParts[1] ? parseFloat("0." + secParts[1]) : 0;
       totalSeconds = m * 60 + s + ms;
     }
   }
@@ -112,7 +131,7 @@ function normalizeTimestamp(ts: string): string {
   const s = Math.floor(totalSeconds % 60);
   const ms = Math.round((totalSeconds % 1) * 1000);
 
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(ms).padStart(3, "0")}`;
 }
 
 /**
@@ -129,46 +148,40 @@ function tryRepairJson(jsonString: string): any {
     if (Array.isArray(parsed)) {
       return { segments: parsed };
     }
-  } catch (e) {
-    // Continue
+  } catch {
+    // Continue to repair heuristics
   }
 
-  // Attempt to close truncated JSON
-  const lastObjectEnd = trimmed.lastIndexOf('}');
+  const lastObjectEnd = trimmed.lastIndexOf("}");
   if (lastObjectEnd !== -1) {
-    // Try to close array and object if they look open
-    // This is a naive heuristic but works for many truncated array cases
-    // We try adding ]} and if that fails, maybe we just need }
-    const sets = ["]}", "}", "]}"];
+    const sets = ["]}", "}", "]}]}"];
     for (const suffix of sets) {
       try {
-        const repaired = trimmed + suffix;
-        const parsed = JSON.parse(repaired);
-        if (parsed.segments) return parsed;
-      } catch (e) { }
+        const parsed = JSON.parse(trimmed + suffix);
+        if (parsed.segments && Array.isArray(parsed.segments)) return parsed;
+      } catch {
+        // try next suffix
+      }
     }
 
-    // As a fallback for simple line-based (not word-based) we can use regex
-    // but for word-based we rely on valid JSON structure mostly.
     const repaired = trimmed.substring(0, lastObjectEnd + 1) + "]}";
     try {
       const parsed = JSON.parse(repaired);
       if (parsed.segments && Array.isArray(parsed.segments)) {
         return parsed;
       }
-    } catch (e) {
-      // Continue
+    } catch {
+      // fall through
     }
   }
 
-  // Regex fallback (Only for simple schema, skipping if it looks like word-level to avoid corruption)
   if (trimmed.includes('"words"')) {
-    throw new Error("Complex nested JSON (word-level) could not be parsed. PLease try again.");
+    throw new Error("Complex nested JSON (word-level) could not be parsed. Please try again.");
   }
 
-  const segments = [];
-  // Updated Regex to capture standard HH:MM:SS format better if needed, though mostly relying on structure
-  const segmentRegex = /\{\s*"startTime"\s*:\s*"?([^",]+)"?\s*,\s*"endTime"\s*:\s*"?([^",]+)"?\s*,\s*"text"\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')/g;
+  const segments: Array<{ startTime: string; endTime: string; text: string }> = [];
+  const segmentRegex =
+    /\{\s*"startTime"\s*:\s*"?([^",]+)"?\s*,\s*"endTime"\s*:\s*"?([^",]+)"?\s*,\s*"text"\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')/g;
 
   let match;
   while ((match = segmentRegex.exec(trimmed)) !== null) {
@@ -176,14 +189,14 @@ function tryRepairJson(jsonString: string): any {
     let unescapedText = rawText;
     try {
       unescapedText = JSON.parse(`"${rawText.replace(/"/g, '\\"')}"`);
-    } catch (e) {
+    } catch {
       unescapedText = rawText.replace(/\\"/g, '"').replace(/\\'/g, "'").replace(/\\\\/g, "\\");
     }
 
     segments.push({
       startTime: match[1],
       endTime: match[2],
-      text: unescapedText
+      text: unescapedText,
     });
   }
 
@@ -194,17 +207,196 @@ function tryRepairJson(jsonString: string): any {
   throw new Error("Response structure invalid and could not be repaired.");
 }
 
+function stripMarkdownJsonFence(raw: string): string {
+  let text = raw.trim();
+  if (text.startsWith("```json")) {
+    text = text.replace(/^```json\s*/, "").replace(/\s*```$/, "");
+  } else if (text.startsWith("```")) {
+    text = text.replace(/^```\s*/, "").replace(/\s*```$/, "");
+  }
+  return text.trim();
+}
+
+function isThinkingConfigError(err: any): boolean {
+  const msg = String(err?.message || err || "").toLowerCase();
+  return (
+    msg.includes("thinking") &&
+    (msg.includes("not supported") ||
+      msg.includes("invalid") ||
+      msg.includes("unknown") ||
+      msg.includes("cannot be set") ||
+      msg.includes("budget") ||
+      msg.includes("level"))
+  );
+}
+
+/**
+ * Fetches live Gemini models supporting generateContent for the given API key.
+ */
+export async function fetchGeminiModels(
+  apiKey?: string,
+  signal?: AbortSignal
+): Promise<{ value: string; label: string }[]> {
+  const key = resolveGeminiApiKey(apiKey);
+  if (!key) {
+    throw new Error("Gemini API Key is required to fetch available models.");
+  }
+
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(key)}`,
+    { signal }
+  );
+
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const errBody = await res.json();
+      detail = errBody?.error?.message || detail;
+    } catch {
+      // ignore parse failure
+    }
+    throw new Error(`Failed to fetch Gemini models: ${detail}`);
+  }
+
+  const data = await res.json();
+  const rawModels: any[] = Array.isArray(data?.models) ? data.models : [];
+
+  const filtered = rawModels
+    .filter((m) => {
+      const name = String(m?.name || "");
+      const methods: string[] = Array.isArray(m?.supportedGenerationMethods)
+        ? m.supportedGenerationMethods
+        : [];
+      const id = name.replace(/^models\//, "");
+      if (!id.startsWith("gemini-")) return false;
+      if (!methods.includes("generateContent")) return false;
+      // Exclude non-transcription specialized variants
+      if (/(embedding|imagen|veo|tts|aqa|robotics|computer-use|nano-banana)/i.test(id)) return false;
+      return true;
+    })
+    .map((m) => {
+      const id = String(m.name).replace(/^models\//, "");
+      const displayName = String(m.displayName || id).trim();
+      return {
+        value: id,
+        label: displayName !== id ? `${displayName} (${id})` : id,
+      };
+    });
+
+  // Sort preferred flash/latest models first, then newest version strings
+  const rank = (id: string) => {
+    if (id === "gemini-flash-latest") return 0;
+    if (id.includes("flash-lite-latest")) return 1;
+    if (id.includes("flash") && !id.includes("preview") && !id.includes("lite")) return 2;
+    if (id.includes("flash-lite")) return 3;
+    if (id.includes("flash") && id.includes("preview")) return 4;
+    if (id.includes("pro") && !id.includes("preview")) return 5;
+    return 6;
+  };
+
+  filtered.sort((a, b) => {
+    const rDiff = rank(a.value) - rank(b.value);
+    if (rDiff !== 0) return rDiff;
+    return b.value.localeCompare(a.value);
+  });
+
+  if (filtered.length === 0) {
+    throw new Error("No compatible Gemini generateContent models were returned for this API key.");
+  }
+
+  return filtered;
+}
+
+/**
+ * Formats user-friendly error messages for Gemini API failures.
+ */
+export function formatGeminiError(err: any, modelName: string): string {
+  const raw = String(err?.message || err || "Transcription failed.");
+  const lower = raw.toLowerCase();
+
+  if (lower.includes("not found") || lower.includes("404") || lower.includes("deprecated") || lower.includes("no longer available")) {
+    return `Model "${modelName}" is unavailable or deprecated. Open Settings → Gemini AI, click Refresh Models, and pick a newer model (e.g. gemini-flash-latest).`;
+  }
+  if (lower.includes("api key") || lower.includes("401") || lower.includes("403") || lower.includes("permission_denied") || lower.includes("api_key_invalid")) {
+    return "API Key Error: Please check that your Gemini API key is valid and has access to this model.";
+  }
+  if (lower.includes("429") || lower.includes("quota") || lower.includes("rate limit") || lower.includes("resource_exhausted")) {
+    return `Quota / Rate limit exceeded for "${modelName}". Wait a moment or try a Flash-Lite model.`;
+  }
+  if (lower.includes("fetch") || lower.includes("network") || lower.includes("failed to connect")) {
+    return "Network error. Please check your internet connection.";
+  }
+  return raw;
+}
+
+function buildThinkingConfig(modelName: string): { thinkingLevel?: ThinkingLevel; thinkingBudget?: number } | undefined {
+  const lower = modelName.toLowerCase();
+  // Dedicated transcribe or lite models work best without explicit thinking overrides
+  if (lower.includes("transcribe") || lower.includes("-lite") || lower.includes("latest")) {
+    return undefined;
+  }
+  // Gemini 3+ and Gemini 4 models use thinkingLevel (NOT thinkingBudget)
+  if (/gemini-(3|4)/.test(lower)) {
+    return { thinkingLevel: ThinkingLevel.LOW };
+  }
+  // Legacy Gemini 2.5 models use thinkingBudget
+  if (lower.includes("gemini-2.5")) {
+    return { thinkingBudget: 0 };
+  }
+  return undefined;
+}
+
+async function generateWithThinkingFallback(
+  ai: GoogleGenAI,
+  params: { model: string; contents: any; config: any },
+  signal?: AbortSignal
+): Promise<any> {
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
+  try {
+    try {
+      return await Promise.race([ai.models.generateContent(params), abortPromise]);
+    } catch (err: any) {
+      if (err?.name === "AbortError") throw err;
+      // Retry once without thinkingConfig if the selected model rejects the field
+      if (params.config?.thinkingConfig && isThinkingConfigError(err)) {
+        const retryConfig = { ...params.config };
+        delete retryConfig.thinkingConfig;
+        return await Promise.race([
+          ai.models.generateContent({ ...params, config: retryConfig }),
+          abortPromise,
+        ]);
+      }
+      throw err;
+    }
+  } finally {
+    if (onAbort && signal) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
 export async function transcribeAudio(
   modelName: string,
   audioBase64: string,
   mimeType: string,
   apiKey?: string,
   signal?: AbortSignal,
-  granularity: 'word' | 'line' = 'line'
+  granularity: "word" | "line" = "line"
 ): Promise<TranscriptionSegment[]> {
+  const effectiveModel = (modelName || DEFAULT_GEMINI_MODEL).trim();
+  const safeMime = inferAudioMimeType("audio.mp3", mimeType);
+
   try {
     const ai = getAI(apiKey);
-    const isGemini3 = modelName.includes('gemini-3');
 
     const timingPolicy = `
     TIMING RULES:
@@ -216,12 +408,12 @@ export async function transcribeAudio(
 
     let segmentationPolicy = "";
 
-    if (granularity === 'word') {
+    if (granularity === "word") {
       segmentationPolicy = `
     SEGMENTATION: HIERARCHICAL WORD-LEVEL (TTML/KARAOKE/Enhanced LRC)
     ---------------------------------------------------
     CRITICAL: You are generating data for rich TTML or Karaoke display.
-    
+
     1. STRUCTURE: Group words into short, natural lines/phrases (this is the parent object).
     2. LINE LENGTH: **CRITICAL** Keep lines SHORT (approx 3-8 words). Split long sentences into multiple lines.
        - Example: "I will love you forever and ever" -> Line 1: "I will love you", Line 2: "forever and ever".
@@ -254,12 +446,12 @@ export async function transcribeAudio(
 
     const systemInstructions = `
     You are an expert Audio Transcription AI specialized in generating precise timed lyrics and subtitled conversations.
-    
+
     TASK: Transcribe the audio file into JSON segments.
     MODE: ${granularity.toUpperCase()} LEVEL.
-    
+
     ${timingPolicy}
-    
+
     ${segmentationPolicy}
 
     LANGUAGE HANDLING (CRITICAL):
@@ -277,7 +469,7 @@ export async function transcribeAudio(
        - DO NOT translate.
        - DO NOT romanize (unless explicitly spelled out).
        - DO NOT force English if it is not spoken.
-    
+
     GENERAL RULES:
     - Verbatim: Transcribe exactly what is heard. Include fillers (um, ah) if sung.
     - Completeness: Transcribe from 00:00 to the very end. Do not summarize.
@@ -286,29 +478,26 @@ export async function transcribeAudio(
 
     const requestConfig: any = {
       responseMimeType: "application/json",
-      responseSchema: granularity === 'word' ? WORD_LEVEL_SCHEMA : TRANSCRIPTION_SCHEMA,
+      responseSchema: granularity === "word" ? WORD_LEVEL_SCHEMA : TRANSCRIPTION_SCHEMA,
       temperature: 0.1,
     };
 
-    if (isGemini3) {
-      requestConfig.thinkingConfig = { thinkingBudget: 1024 };
+    const thinkingConfig = buildThinkingConfig(effectiveModel);
+    if (thinkingConfig) {
+      requestConfig.thinkingConfig = thinkingConfig;
     }
 
-    const abortPromise = new Promise<never>((_, reject) => {
-      if (signal?.aborted) reject(new DOMException("Aborted", "AbortError"));
-      signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
-    });
-
-    const response: any = await Promise.race([
-      ai.models.generateContent({
-        model: modelName,
+    const response: any = await generateWithThinkingFallback(
+      ai,
+      {
+        model: effectiveModel,
         contents: [
           {
             parts: [
               {
                 inlineData: {
                   data: audioBase64,
-                  mimeType: mimeType,
+                  mimeType: safeMime,
                 },
               },
               {
@@ -318,96 +507,91 @@ export async function transcribeAudio(
           },
         ],
         config: requestConfig,
-      }),
-      abortPromise
-    ]);
+      },
+      signal
+    );
 
-    let text = response.text;
-    if (!text) throw new Error("Empty response from model");
+    const rawText = response?.text;
+    if (!rawText) throw new Error("Empty response from model.");
 
-    text = text.trim();
-    if (text.startsWith('```json')) {
-      text = text.replace(/^```json\s*/, '').replace(/\s*```$/, '');
-    } else if (text.startsWith('```')) {
-      text = text.replace(/^```\s*/, '').replace(/\s*```$/, '');
-    }
-
-    const parsed = tryRepairJson(text);
+    const parsed = tryRepairJson(stripMarkdownJsonFence(rawText));
     const segments = parsed.segments || [];
 
     return segments.map((s: any) => ({
       startTime: normalizeTimestamp(String(s.startTime)),
       endTime: normalizeTimestamp(String(s.endTime)),
       text: String(s.text),
-      words: s.words ? s.words.map((w: any) => ({
-        text: String(w.text),
-        startTime: normalizeTimestamp(String(w.startTime)),
-        endTime: normalizeTimestamp(String(w.endTime))
-      })) : undefined
+      words: s.words
+        ? s.words.map((w: any) => ({
+            text: String(w.text),
+            startTime: normalizeTimestamp(String(w.startTime)),
+            endTime: normalizeTimestamp(String(w.endTime)),
+          }))
+        : undefined,
     }));
   } catch (error: any) {
-    if (error.name === 'AbortError') throw error;
-    console.error(`Error with ${modelName}:`, error);
-    throw new Error(error.message || "Transcription failed");
+    if (error?.name === "AbortError") throw error;
+    console.error(`Error with ${effectiveModel}:`, error);
+    throw new Error(formatGeminiError(error, effectiveModel));
   }
 }
 
 export async function translateSegments(
   segments: TranscriptionSegment[],
   targetLanguage: string,
-  apiKey?: string
+  apiKey?: string,
+  modelName: string = DEFAULT_GEMINI_MODEL
 ): Promise<TranscriptionSegment[]> {
   try {
     const ai = getAI(apiKey);
-    const response = await ai.models.generateContent({
-      model: "gemini-3-flash-preview",
+    const effectiveModel = (modelName || DEFAULT_GEMINI_MODEL).trim();
+    const config: any = {
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          segments: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                startTime: { type: Type.STRING },
+                endTime: { type: Type.STRING },
+                text: { type: Type.STRING },
+                translatedText: { type: Type.STRING },
+              },
+              required: ["startTime", "endTime", "text", "translatedText"],
+            },
+          },
+        },
+      },
+    };
+
+    const thinkingConfig = buildThinkingConfig(effectiveModel);
+    if (thinkingConfig) {
+      config.thinkingConfig = thinkingConfig;
+    }
+
+    const response = await generateWithThinkingFallback(ai, {
+      model: effectiveModel,
       contents: [
         {
           parts: [
             {
-              text: `Translate these segments into ${targetLanguage}. 
+              text: `Translate these segments into ${targetLanguage}.
               IMPORTANT: DO NOT CHANGE the timestamps at all. Keep the MM:SS.mmm format exactly as is.
               Data: ${JSON.stringify(segments)}`,
             },
           ],
         },
       ],
-      config: {
-        thinkingConfig: { thinkingBudget: 0 },
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            segments: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  startTime: { type: Type.STRING },
-                  endTime: { type: Type.STRING },
-                  text: { type: Type.STRING },
-                  translatedText: { type: Type.STRING },
-                },
-                required: ["startTime", "endTime", "text", "translatedText"],
-              },
-            },
-          },
-        },
-      },
+      config,
     });
 
-    let text = response.text;
-    if (!text) throw new Error("Empty response from translation model");
+    const rawText = response?.text;
+    if (!rawText) throw new Error("Empty response from translation model");
 
-    // Clean markdown for translation as well
-    text = text.trim();
-    if (text.startsWith('```json')) {
-      text = text.replace(/^```json\s*/, '').replace(/\s*```$/, '');
-    } else if (text.startsWith('```')) {
-      text = text.replace(/^```\s*/, '').replace(/\s*```$/, '');
-    }
-
-    const parsed = JSON.parse(text);
+    const parsed = JSON.parse(stripMarkdownJsonFence(rawText));
     return parsed.segments || [];
   } catch (error: any) {
     console.error("Translation error:", error);
@@ -420,12 +604,12 @@ export async function generateSpeech(text: string, apiKey?: string): Promise<str
     const ai = getAI(apiKey);
     const response = await ai.models.generateContent({
       model: "gemini-2.5-flash-preview-tts",
-      contents: [{ parts: [{ text: text }] }],
+      contents: [{ parts: [{ text }] }],
       config: {
         responseModalities: ["AUDIO"],
         speechConfig: {
           voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: 'Zephyr' },
+            prebuiltVoiceConfig: { voiceName: "Zephyr" },
           },
         },
       },

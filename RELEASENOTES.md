@@ -1,5 +1,35 @@
 # Release Notes
 
+# 2.4.3
+
+## What's New
+- **Local API Transcription (`Cohere Transcribe 2` & `WhisperX Local`)** *(New Feature)*:
+  - Added full client integration in `services/localTranscribeService.ts` modeled after `sample-code-lyricseditor`:
+    - **Cohere Transcribe 2**: Supports `/v2/audio/transcriptions` (Transcribe), `/align` (Forced Alignment preserving manual line breaks), `POST /models/switch`, `/health` (with automatic `/api` suffix fallback), `/abort`, optional `X-API-Key`, 14 languages + auto-detect, `10ms`/`80ms` resolution, `verbatim`/`clean` transcript mode, `word_timestamps`, `punctuation`, and advanced generation parameters (`max_new_tokens`, `num_beams`, `temperature`, `repetition_penalty`).
+    - **WhisperX Local**: Supports `v2` async job creation with live progress polling and `/abort`, `v1` sync OpenAI-compatible `verbose_json`, `/api/health`, `/api/models` (with cached model indicators), transcribe/translate tasks, 16 languages + auto-detect, device/precision/batch size controls, word-level alignment, auto fallback, and optional speaker diarization (Hugging Face token kept in memory only, never persisted to `localStorage`).
+  - **Shared Line-Break Rules & Sync**: Persisted configuration (`services/transcriptionConfig.ts` & `useTranscriptionConfig`) shared in real time between the header popup and `PlaylistEditor`, including `Line Pause` (`0.2s–2.0s`), `Max Words / Line` (`2–40` with spinner controls), `Break at "."`, `Break at ","`, and `Keep WhisperX segments`.
+
+- **Header Config & Transcription Popup (`Mic` Icon Button)** *(New Feature)*:
+  - Added a dedicated **`Mic`** icon button in the header (`App.tsx`) opening `components/TranscriptionSettingsModal.tsx` with tabbed configuration for **Gemini AI**, **Cohere 2**, and **WhisperX**.
+  - Moved Gemini transcription controls into the popup alongside local API settings, with live API status health pill, custom model ID override, **Refresh Models**, audio input override (drop/browse or **microphone recording** converted to mono PCM WAV), synced click-to-seek preview with word/line timestamps & filter search, isolated per-provider results, `Raw JSON` viewer/copy/import, `Ctrl+Enter` run shortcut, `Abort`, `Reset Defaults`, `Apply Lyrics to Player`, and `Load Audio + Lyrics`.
+  - Global single-key shortcuts are safely ignored while the modal is open (`Esc` closes only the topmost popup).
+
+- **Gemini Service Fixes & Live Model Discovery (`services/geminiService.ts`)** *(Bug Fix / Enhancement)*:
+  - Replaced deprecated/older default models (`gemini-2.5-flash` / `gemini-3-flash-preview`) with **`gemini-flash-latest`**, updating preset options to `gemini-flash-latest`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`, and `gemini-2.5-flash (Legacy)`.
+  - Fixed `thinkingConfig` compatibility: uses `thinkingLevel: ThinkingLevel.LOW` for Gemini 3+/4 models (instead of `thinkingBudget`, which caused `400` errors), removes hardcoded `thinkingBudget: 0` in `translateSegments()`, and adds automatic single-retry fallback without `thinkingConfig` if a model rejects the field.
+  - Added `fetchGeminiModels()` to retrieve live `generateContent`-capable models directly from Google's API, `inferAudioMimeType()` for reliable `.m4a`/`.flac`/`.ogg`/`.opus` handling, improved user-facing error messages for deprecated/404/quota/API key failures, cleaned up `abort` event listeners, and fixed duplicate JSON repair suffixes in `tryRepairJson()`.
+
+- **Playlist Editor Transcription Controls, Online/Offline Status & Multi-Format Import (`components/PlaylistEditor.tsx`)** *(Enhancement)*:
+  - Kept the inline **API Key** form (for Gemini API Key or optional Cohere `X-API-Key`, hidden for WhisperX) and added synced **Provider**, **Model**, and **Mode** dropdowns (`Line`/`Word`, `Transcribe`/`Align`, `Transcribe`/`Translate`).
+  - Added a live **Status (`Online` / `Offline` / `Checking...`)** button with colored indicator dot and auto-check on local provider switch.
+  - Fixed toolbar layout overlap caused by an unclosed dropdown wrapper div so the **Status** button aligns cleanly beside the transcription controls.
+  - Added a per-track **`FileCode` Import** popup (rendered via `createPortal`) supporting copy-paste, drag & drop, and file browsing for **both** raw transcription JSON (**Cohere 2**, **WhisperX v1/v2**, **Gemini**) and common lyrics/subtitle formats (**LRC**, **eLRC**, **SRT**, **WebVTT**, **TTML**, **Apple JSON**, **LyricsFile YAML**, **ASS/SSA**, **YouTube SRV1–3 / JSON3**, **SAMI**, **TXT**) with live format/line/word count detection and optional **Keep WhisperX segments** toggle.
+  - Updated `utils/parsers.ts` (`parseJSON` & `parseLyricFileContent`) to auto-detect and parse raw transcription JSON from Cohere Transcribe 2, WhisperX, and Gemini across all file uploads and drag-and-drop flows (including `.json` and `.txt` files).
+
+- **Multi-File Load Shortcut (`` ` `` / `~`)** *(New Feature)*:
+  - Added keyboard shortcut `` ` `` or **`~`** in `App.tsx` to open a multi-select file picker for loading **audio/video + lyrics/subtitles together** via the shared `processIncomingFiles()` / `pairMediaAndLyricFiles()` pipeline (same smart matching logic as drag & drop).
+  - Updated the in-app **Keyboard Shortcuts** modal under **File Loading**.
+
 # 2.4.2
 
 ## What's New

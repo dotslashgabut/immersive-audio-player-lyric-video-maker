@@ -53,7 +53,7 @@ const ToastItem: React.FC<{ toast: ToastMessage; onRemove: () => void }> = ({ to
         flex items-center gap-3 bg-zinc-900/60 backdrop-blur-xl border ${getBorderColor()} 
         text-zinc-100 px-4 py-3 rounded-xl shadow-2xl min-w-[300px] max-w-md
         transition-all duration-300 transform
-        ${isExiting ? 'opacity-0 translate-x-full' : 'opacity-100 translate-x-0'}
+        ${isExiting ? 'opacity-0 translate-x-full pointer-events-none' : 'opacity-100 translate-x-0 pointer-events-auto'}
         animate-in slide-in-from-right fade-in
       `}
       role="alert"
@@ -74,9 +74,9 @@ const ToastItem: React.FC<{ toast: ToastMessage; onRemove: () => void }> = ({ to
 
 export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, removeToast }) => {
   return (
-    <div className="fixed top-4 right-4 z-[9999] flex flex-col gap-3 pointer-events-none">
+    <div className="fixed top-20 right-4 z-[9999] flex flex-col gap-3 pointer-events-none">
       {toasts.map(toast => (
-        <div key={toast.id} className="pointer-events-auto">
+        <div key={toast.id}>
           <ToastItem toast={toast} onRemove={() => removeToast(toast.id)} />
         </div>
       ))}

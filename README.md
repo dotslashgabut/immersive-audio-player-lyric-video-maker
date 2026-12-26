@@ -1,7 +1,7 @@
 <div align="center">
   <img src="public/icon.svg" width="100" />
   <h1>Immersive Audio Player & Lyric Video Maker</h1>
-  <p><b>Version 2.4.2</b></p>
+  <p><b>Version 2.4.3</b></p>
 </div>
 
 **Immersive Audio Player & Lyric Video Maker** is a powerful all-in-one web tool designed for music lovers and content creators. It combines a distraction-free audio player with a professional-grade timeline editor, allowing you to create stunning, synchronized lyric videos directly in your browser. Whether you want to enjoy your local music library with beautiful visuals or create viral content for TikTok, Instagram, and YouTube, this app delivers high-quality results without watermarks or server uploads.
@@ -63,9 +63,14 @@
     - **Compact ( , line, . verse + newline )**: Joins lines with commas and groups verses on newlines.
     - **Compact ( . line, . verse + newline ) (New)**: Joins lines with periods and separates verses onto newlines.
     - **Compact ( no symbol, . verse + newline )**: Joins lines with spaces and separates verses with newlines.
-- **AI Transcription**: Built-in integration with **Google Gemini** (supports **Gemini 2.5 Flash** and **3.0 Flash Preview**) for automatic high-accuracy audio transcription.
+- **AI & Local API Transcription (Updated)**:
+  - **Config & Transcription Popup (`Mic` Header Button)**: Dedicated modal to configure and run **Google Gemini AI**, **Cohere Transcribe 2** (local API), and **WhisperX Local** (`v2` async progress polling & `v1` sync OpenAI-compatible) — complete with API health indicator, **microphone recording** (mono PCM WAV), file drop override, synced word/line click-to-seek preview, `Raw JSON` tab, line-break rules (`Line Pause`, `Max Words`, `Break at "."`, `Break at ","`), and `Apply Lyrics to Player` / `Load Audio + Lyrics`.
+  - **Google Gemini Fixes & Live Models**: Switched default from deprecated models to **`gemini-flash-latest`** (with `gemini-3.8-flash`, `gemini-3.5-flash-lite`, custom model ID override, and live **Refresh Models**), fixed `thinkingLevel` compatibility for Gemini 3+/4 with automatic retry fallback, and added audio MIME type inference.
+  - **Cohere Transcribe 2 & WhisperX Local**: Supports Cohere Transcribe & Forced Align (`POST /models/switch`, 14 languages, `10ms`/`80ms`, `X-API-Key`, abort) and WhisperX Transcribe/Translate (model cache detection, device/precision/batch size, word alignment, auto-fallback, and optional speaker diarization with in-memory HF token).
+  - **Playlist Editor Controls**: Keeps the quick **API Key** form alongside synced **Provider**, **Model**, **Mode**, and live **Online / Offline** status check button — with zero 20MB limit or internet requirement when using local APIs.
   - **Mixed-Language Support**: Expertly handles code-switching (e.g., K-Pop, J-Pop with English) and preserves native scripts (No forced transliteration).
   - **Line/Word**: Use **Line** for standard formats, and **Word** for precise karaoke highlighting (Enhanced).
+- **Import Lyrics / Raw Transcription JSON**: Paste, drag & drop, or browse files in the **Playlist Editor** or **Transcription Popup** to auto-detect and import raw transcription JSON (**Cohere Transcribe 2**, **WhisperX v1/v2**, **Gemini**) as well as common lyrics/subtitle formats (**LRC**, **eLRC**, **SRT**, **WebVTT**, **TTML**, **Apple JSON**, **LyricsFile YAML**, **ASS/SSA**, **YouTube SRV1–3 / JSON3**, **SAMI**, **TXT**). Also supported automatically when uploading or dropping `.json`/`.txt` files.
 - **Export Lyrics**: Save your transcribed or edited lyrics as `.lrc` (Standard or **Enhanced/Karaoke**), `.srt`, `.vtt` (Standard or **Karaoke**), `.json`, or `.txt` files.
 - **Online Lyric Search**: Built-in search engine to find and download synchronized lyrics from **LRCLIB** with a single click. **Netease** and **Musixmatch** (maybe not working).
 - **Manual Management**: Manually load external `.lrc` / `.srt` files or clear existing lyrics for any track.
@@ -230,6 +235,7 @@ Check out our other AI-powered tools for music and visuals:
 | **F** | Toggle Fullscreen *(Note: may be blocked if a browser dialog is open — use **F11** or **Fn+F** for native browser fullscreen instead)* |
 | **1** | Load Audio / Video File |
 | **2** | Load Lyrics / Subtitle File |
+| **\` / ~** | Load Audio/Video + Lyrics / Subtitles Together (Multi-select) |
 | **3** | Load Font File |
 | **8** | Decrease UI Scale (Zoom UI) |
 | **9** | Increase UI Scale (Zoom UI) |
@@ -270,16 +276,21 @@ This application is built with React + Vite and requires **Node.js** to run.
 
 ## Configuration (Optional)
 
- To use the **AI Transcription** feature, you need a Google Gemini API Key.
+ To use the **AI Transcription** feature, you can use **Google Gemini** (cloud) or a local API (**Cohere Transcribe 2** / **WhisperX Local**).
 
+ **Option A — Google Gemini (Cloud)**:
  1.  Get a free API Key from [Google AI Studio](https://aistudio.google.com/app/apikey).
- 2.  Create a file named `.env.local` in the root directory.
- 3.  Add your API key:
+ 2.  Create a file named `.env.local` in the root directory and add:
      ```env
      GEMINI_API_KEY=your_api_key_here
      ```
-     _Alternatively, you can enter the API Key directly in the application UI (Config Icon)._
- 4.  **Restart Server**: If the server is running, restart it (`Ctrl+C` then `npm run dev`) to load the new environment variables.
+     _Alternatively, enter your API Key directly in the **Mic** header popup or the **Key** icon in the Playlist Editor._
+ 3.  Click **Refresh Models** in the popup to pull the latest active Gemini models available for your key.
+
+ **Option B — Local API (No Internet / No 20MB Limit)**:
+ - **Cohere Transcribe 2**: Start your local server (default `http://127.0.0.1:8000`, optional `X-API-Key`).
+ - **WhisperX Local**: Start your local server (default `http://127.0.0.1:8765`, supports `v2` async progress & `v1` sync).
+ - Select the provider in the **Mic** header popup or **Playlist Editor**, and click **Status** to verify Online/Offline connectivity.
 
 
 ## How to Use
@@ -302,7 +313,10 @@ This application is built with React + Vite and requires **Node.js** to run.
 ## Panduan Pengguna (Bahasa Indonesia)
 
 ### Fitur Utama Baru
-- **Tooltip Waktu Seekbar (Hover & Sentuh) (Baru)**: Arahkan kursor mouse atau sentuh/geser pada seekbar player untuk menampilkan tooltip penunjuk waktu (`MM:SS` / `H:MM:SS`) secara real-time tepat di posisi kursor atau jari.
+- **Local API Transcribe (Cohere Transcribe 2 & WhisperX) + Popup Konfigurasi (`Mic`) (Baru)**: Tombol ikon **`Mic`** di header membuka popup terpadu untuk **Google Gemini AI**, **Cohere Transcribe 2** (transcribe & forced align, `POST /models/switch`, optional `X-API-Key`), dan **WhisperX Local** (`v2` async progress polling & `v1` sync, auto-cache daftar model, opsional speaker diarization). Dilengkapi indikator status Online/Offline, rekam audio langsung dari mikrofon (WAV mono), preview interaktif click-to-seek, aturan pemenggalan baris (`Line Pause`, `Max Words`, `Break at "."`, `Break at ","`), dan sinkronisasi otomatis dengan `Playlist Editor` (tetap mempertahankan form API Key + dropdown Provider/Model/Mode + tombol cek status **Online/Offline**).
+- **Perbaikan Gemini Service (Baru)**: Model default diperbarui ke `gemini-flash-latest` (dengan `gemini-3.8-flash`, `gemini-3.5-flash-lite`, custom model ID, dan tombol **Refresh Models** live dari API), perbaikan parameter `thinkingLevel` untuk Gemini 3+/4 dengan retry fallback otomatis, serta deteksi MIME type audio otomatis.
+- **Import Raw Transcription JSON & Paste Lirik/Subtitle (Baru)**: Mendukung paste, drag & drop, atau load file untuk raw JSON hasil transkripsi (**Cohere 2**, **WhisperX v1/v2**, **Gemini**) sekaligus format lirik/subtitle umum (**LRC**, **eLRC**, **SRT**, **VTT**, **TTML**, **Apple JSON**, **LyricsFile YAML**, **ASS**, **SRV1–3**, **TXT**) lewat tombol `FileCode` di setiap track `Playlist Editor`, popup `Config & Transcription`, maupun parser otomatis `parseJSON` / `parseLyricFileContent`.
+- **Tooltip Waktu Seekbar (Hover & Sentuh)**: Arahkan kursor mouse atau sentuh/geser pada seekbar player untuk menampilkan tooltip penunjuk waktu (`MM:SS` / `H:MM:SS`) secara real-time tepat di posisi kursor atau jari.
 - **Capture Image Frame (`PNG` Snapshot) (Baru)**: Tombol **Kamera** baru di sebelah tombol Export Video pada footer player untuk memotret dan mengunduh frame Canvas beresolusi penuh (`720p` / `1080p` sesuai rasio aspek aktif) tepat di posisi waktu seekbar saat ini — lengkap dengan Audio Visualizer, Special Visual Presets, background video/timeline, watermark SVG, dan Floating Notes.
 - **Mode Lirik Baru (`Current Word Only` & `Static 2 Columns`) (Baru)**: Mode **Current Word Only** untuk menampilkan lirik kata demi kata secara presisi (mendukung lirik per kata maupun interpolasi otomatis lirik per baris, serta prioritas otomatis terhadap vokal latar `x-bg`), ditambah mode **Static Full Text (2 Columns)** (pembagian 2 kolom kiri-kanan seimbang mengikuti jeda bait/bagian lagu) dan **Compact ( . line, . verse + newline )**.
 - **58 Font Lokal WOFF2 100% Offline, Font Preloader & Auto-Fallback CDN (Baru)**: Seluruh **58 keluarga Google Fonts bawaan** (termasuk `Noto Sans` CJK, Arab, dan Devanagari) kini dibundel secara lokal dalam format `.woff2` tanpa request CDN saat startup, dilengkapi `preloadFontsForRender` untuk mencegah *flash* font fallback di frame awal serta deteksi error otomatis yang langsung melakukan **auto-fallback ke Google Fonts CDN** (saat online) apabila ada sebagian file/folder font lokal di `public/fonts/` yang terhapus.
@@ -322,11 +336,11 @@ This application is built with React + Vite and requires **Node.js** to run.
 - **Karaoke Kustom**: Pilihan efek highlight baru (**Neon, Glow, Box, Pill**) dengan **Pewarnaan Kustom** (Text & Background Color).
 - **Visual Efek**: Fitur **Background Blur** (dengan **Slider Kekuatan Blur**), **Smart Gradient**, dan **Text Animation** (Bounce, Pulse, Glitch, dll).
 - **Kustomisasi Info Lagu**: Atur posisi, gaya tampilan, jarak tepi (padding), serta **Intro** teks (Auto/Manual).
-- **AI Transkripsi**: Dukungan model **Gemini 2.5 Flash** dan **3.0 Flash Preview** untuk transkripsi audio otomatis yang presisi.
+- **AI Transkripsi**: Dukungan **Google Gemini AI** (default `gemini-flash-latest` + **Refresh Models** live), **Cohere Transcribe 2** (local API), dan **WhisperX Local** (`v1`/`v2`) melalui popup ikon **`Mic`** di header atau langsung dari `Playlist Editor`.
 - **Ekspor Lirik**: Simpan hasil transkripsi dalam format `.lrc`, `.srt`, `.vtt`, `.json`, atau `.txt`.
 - **Timeline Canggih**: Dukungan **Multi-Layer** (2 Visual + 2 Audio), **Undo/Redo**, **Cut/Copy/Paste**, **Drag Selection**, dan **Snapping** otomatis.
 - **Kontrol Skala & Zoom UI**: Tombol `-` dan `+` di samping ikon eye pada control footer untuk memperbesar/memperkecil seluruh tampilan antarmuka (UI zoom) secara langsung, klik persentase untuk mereset skala ke 100%, atau gunakan shortcut tombol **8** (kecilkan) dan **9** (besarkan). Pintasan keyboard (hotkey) global juga dilindungi agar tidak memblokir shortcut bawaan browser/OS saat tombol modifier (`Ctrl`/`Cmd`/`Alt`) sedang ditekan.
-- **Shortcut Baru**: Tekan **1** (Muat Audio/Video), **2** (Muat Lirik), **3** (Muat Font), **4**/**5** (Jarak Vertikal Baris Lirik / Line Spacing), **6**/**7** (Ukuran Font Prev/Next), **8**/**9**/**0** (Skala UI / Reset - tanpa tombol modifier), **+/-** (Ukuran Font Current - tanpa tombol modifier), **D** (Render Settings), **O** (Minimal Mode), **K** (Info Shortcut), **Y** (Toggle Player), **N**/**B** (Next/Prev), **M** (Mute), **R** (Repeat), **P** (Playlist), **L** (Random Settings), **Q** (Lyric Visibility: Default/Auto), dan **Ctrl/Cmd+Shift+E** (Export). Ditambah pencegahan bubbling pintasan saat mengetik di form input.
+- **Shortcut Baru**: Tekan **1** (Muat Audio/Video), **2** (Muat Lirik), **\` / ~** (Muat Audio/Video + Lirik sekaligus), **3** (Muat Font), **4**/**5** (Jarak Vertikal Baris Lirik / Line Spacing), **6**/**7** (Ukuran Font Prev/Next), **8**/**9**/**0** (Skala UI / Reset - tanpa tombol modifier), **+/-** (Ukuran Font Current - tanpa tombol modifier), **D** (Render Settings), **O** (Minimal Mode), **K** (Info Shortcut), **Y** (Toggle Player), **N**/**B** (Next/Prev), **M** (Mute), **R** (Repeat), **P** (Playlist), **L** (Random Settings), **Q** (Lyric Visibility: Default/Auto), dan **Ctrl/Cmd+Shift+E** (Export). Ditambah pencegahan bubbling pintasan saat mengetik di form input.
 
 ### Cara Install & Jalankan
 Aplikasi ini berbasis web modern (React + Vite).

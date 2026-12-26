@@ -68,7 +68,13 @@ import {
   Folder,
   Activity,
   Sliders,
-  Camera
+  Camera,
+  Mic,
+  RefreshCw,
+  CheckCircle2,
+  Server,
+  Globe,
+  FileCode
 } from 'lucide-react';
 
 export {
@@ -142,5 +148,11 @@ export {
   Folder,
   Activity,
   Sliders,
-  Camera
+  Camera,
+  Mic,
+  RefreshCw,
+  CheckCircle2,
+  Server,
+  Globe,
+  FileCode
 };
