@@ -674,6 +674,7 @@ export const lyricDisplayGroups = [
         options: [
             { label: "Static Full Text", value: "static-all" },
             { label: "Static Full Text (2 Columns)", value: "static-all-2col" },
+            { label: "Static Full Text (3 Columns)", value: "static-all-3col" },
             { label: "Compact ( / line, // verse )", value: "static-compact" },
             { label: "Compact ( , line, . verse + newline )", value: "static-compact-comma" },
             { label: "Compact ( . line, . verse + newline )", value: "static-compact-dot" },

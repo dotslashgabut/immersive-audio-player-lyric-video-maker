@@ -3,7 +3,7 @@ import {
   Play, Pause, SkipBack, SkipForward, Volume2, VolumeX,
   Maximize, Minimize, Upload, Music, FileText, Settings, ImageIcon,
   Repeat, Repeat1, Square, Eye, EyeOff, Video, Download, Film, Type, X, ListMusic, Rewind, FastForward,
-  ChevronUp, ChevronDown, Keyboard, Camera, Loader2
+  ChevronUp, ChevronDown, Keyboard, Camera, Loader2, Mic
 } from './components/Icons';
 import { AudioMetadata, LyricLine, TabView, VisualSlide, VideoPreset, PlaylistItem, RenderConfig, RenderEngine, FFmpegCodec } from './types';
 import {
@@ -15,6 +15,7 @@ import {
 } from './utils/parsers';
 import VisualEditor from './components/VisualEditor';
 import PlaylistEditor from './components/PlaylistEditor';
+import TranscriptionSettingsModal from './components/TranscriptionSettingsModal';
 import RenderSettings, { highlightEffectGroups, deriveHighlightColors, applyFontSizeScaleChange, lyricDisplayGroups, textCaseOptions } from './components/RenderSettings';
 import AudioVisualizer, { disconnectVisualizerAudio } from './components/AudioVisualizer';
 import { getSharedAudioContext, getOrCreateMediaElementSource } from './utils/audioContext';
@@ -44,6 +45,7 @@ import {
   isStandaloneBgHidden,
   packBgSubLineSlots,
   splitStaticLyricsIntoTwoColumns,
+  splitStaticLyricsIntoThreeColumns,
 } from './utils/lyricVisibility';
 import { loadGoogleFonts, preloadFontsForRender } from './utils/fonts';
 import { PRESET_CYCLE_LIST, PRESET_DEFINITIONS, videoPresetGroups, getPresetLeaveReset } from './utils/presets';
@@ -390,6 +392,7 @@ function App() {
 
   const [showRenderSettings, setShowRenderSettings] = useState(false);
   const [showShortcutInfo, setShowShortcutInfo] = useState(false);
+  const [showTranscribeSettings, setShowTranscribeSettings] = useState(false);
   const [openBottomDropdown, setOpenBottomDropdown] = useState<'preset' | 'engine' | null>(null);
   const [uiScale, setUiScale] = useState(1.0);
 
@@ -693,7 +696,7 @@ function App() {
     if (isEmptyLyricLine(line)) return false;
 
     const mode = renderConfig.lyricDisplayMode;
-    const isStaticFullMode = mode === 'static-all' || mode === 'static-all-2col';
+    const isStaticFullMode = mode === 'static-all' || mode === 'static-all-2col' || mode === 'static-all-3col';
     if (line.isBg) {
       if (bgVocalMode === 'always-hide') return false;
       if (bgVocalMode === 'auto' && !isStaticFullMode) {
@@ -1024,14 +1027,7 @@ function App() {
     e.stopPropagation();
   };
 
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (isPlaylistMode) return;
-    setIsDragging(false);
-    dragCounter.current = 0;
-
-    const files = Array.from(e.dataTransfer.files) as File[];
+  const processIncomingFiles = async (files: File[]) => {
     if (files.length === 0) return;
 
     const mediaFiles: File[] = [];
@@ -1047,7 +1043,7 @@ function App() {
       const ext = file.name.split('.').pop()?.toLowerCase() || '';
       const mime = file.type || '';
 
-      if (lyricsExts.includes(ext)) {
+      if (lyricsExts.includes(ext) || ext === 'json') {
         lyricFiles.push(file);
       } else if (fontExts.includes(ext)) {
         fontFiles.push(file);
@@ -1080,6 +1076,23 @@ function App() {
         toast.error(`Unsupported file type: ${file.name}`);
       });
     }
+  };
+
+  const handleMediaAndLyricsUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) as File[] : [];
+    await processIncomingFiles(files);
+    e.target.value = '';
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (isPlaylistMode) return;
+    setIsDragging(false);
+    dragCounter.current = 0;
+
+    const files = Array.from(e.dataTransfer.files) as File[];
+    await processIncomingFiles(files);
   };
 
   // Reset drag and drop state when playlist mode is opened or closed
@@ -1334,15 +1347,8 @@ function App() {
   };
 
   const formatSeekTooltipTime = (seconds: number): string => {
-    if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
-    const totalSec = Math.floor(seconds);
-    if (totalSec >= 3600 || duration >= 3600) {
-      const hrs = Math.floor(totalSec / 3600);
-      const mins = Math.floor((totalSec % 3600) / 60);
-      const secs = totalSec % 60;
-      return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-    }
-    return formatTime(seconds);
+    if (!Number.isFinite(seconds) || seconds < 0) return duration >= 3600 ? '00:00:00.000' : '00:00.000';
+    return formatFlexibleTimecode(seconds, duration);
   };
 
   const updateSeekBarPreview = (clientX: number, isTouch = false) => {
@@ -3155,8 +3161,15 @@ function App() {
         resetIdleTimer();
       }
 
-      // Ignore if typing in an input
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      // Ignore if typing in an input, textarea, or select
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) return;
+
+      // Ignore global shortcuts while Transcription Settings modal is open
+      if (showTranscribeSettings) return;
 
       // If a modifier key is pressed (Ctrl/Meta/Alt), ignore all simple shortcuts.
       // The only shortcut that allows modifiers is 'Ctrl/Cmd + Shift + E' for export.
@@ -3178,6 +3191,8 @@ function App() {
         e.preventDefault();
         if (openBottomDropdown) {
           setOpenBottomDropdown(null);
+        } else if (showTranscribeSettings) {
+          setShowTranscribeSettings(false);
         } else if (showShortcutInfo) {
           setShowShortcutInfo(false);
         } else if (showRenderSettings) {
@@ -3476,6 +3491,12 @@ function App() {
             exportVideoRef.current();
           }
           break;
+        case '`':
+        case '~':
+          if (e.ctrlKey || e.metaKey || e.altKey) break;
+          e.preventDefault();
+          document.getElementById('media-and-lyrics-file')?.click();
+          break;
         case '1':
           if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) break;
           e.preventDefault();
@@ -3577,7 +3598,7 @@ function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isPlaying, repeatMode, activeTab, isRendering, resetIdleTimer, handleAbortRender, isPlaylistMode, playNextSong, playPreviousSong, toast, isMinimalMode, preset, bypassAutoHide, isMuted, showRenderSettings, showShortcutInfo, openBottomDropdown]);
+  }, [isPlaying, repeatMode, activeTab, isRendering, resetIdleTimer, handleAbortRender, isPlaylistMode, playNextSong, playPreviousSong, toast, isMinimalMode, preset, bypassAutoHide, isMuted, showRenderSettings, showShortcutInfo, showTranscribeSettings, openBottomDropdown]);
 
   // Smooth Playback Animation Loop (Throttled to ~30fps)
   useEffect(() => {
@@ -4292,7 +4313,7 @@ function App() {
           >
             {/* Inner Content Wrapper to handle layout styles */}
             <div className={`
-              flex items-center gap-4 pointer-events-auto
+              flex items-center gap-4 ${isHeaderVisible ? 'pointer-events-auto' : 'pointer-events-none'}
               ${renderConfig.infoPosition?.includes('center') ? 'flex-col justify-center' : ''}
               ${renderConfig.infoPosition?.includes('right') ? 'flex-row-reverse' : 'flex-row'}
               ${renderConfig.infoStyle === 'box' ? 'bg-black/40 backdrop-blur-md p-4 rounded-xl border border-white/10' : ''}
@@ -4483,6 +4504,17 @@ function App() {
               <button
                 onMouseDown={(e) => {
                   e.stopPropagation();
+                  setShowTranscribeSettings(!showTranscribeSettings);
+                }}
+                className={`p-2 rounded-full transition-colors ${showTranscribeSettings ? 'bg-orange-600 text-white' : 'bg-black/30 text-zinc-300 hover:bg-white/10'}`}
+                title="Config & Transcription Settings (Gemini / Cohere 2 / WhisperX)"
+                aria-label="Config and Transcription Settings"
+              >
+                <Mic size={20} />
+              </button>
+              <button
+                onMouseDown={(e) => {
+                  e.stopPropagation();
                   setShowRenderSettings(!showRenderSettings);
                 }}
                 className={`p-2 rounded-full transition-colors ${showRenderSettings ? 'bg-purple-600 text-white' : 'bg-black/30 text-zinc-300 hover:bg-white/10'}`}
@@ -4547,7 +4579,7 @@ function App() {
               ref={lyricsContainerRef}
               className={`${isSubtitleOverlayMode
                 ? `fixed ${subtitleBottomClass} left-1/2 -translate-x-1/2 w-full px-8 ${openBottomDropdown ? 'z-30' : 'z-[100]'} pointer-events-none flex flex-col items-center gap-2`
-                : `w-full ${renderConfig.lyricDisplayMode === 'static-all-2col' ? 'max-w-6xl' : 'max-w-5xl'} max-h-full overflow-y-auto no-scrollbar px-4 md:px-6`
+                : `w-full ${renderConfig.lyricDisplayMode === 'static-all-3col' ? 'max-w-7xl' : renderConfig.lyricDisplayMode === 'static-all-2col' ? 'max-w-6xl' : 'max-w-5xl'} max-h-full overflow-y-auto no-scrollbar px-4 md:px-6`
               } ${isSubtitleOverlayMode ? 'transition-[bottom,opacity,transform]' : 'transition-all'} duration-500 lyrics-root ${renderConfig.textAlign === 'left' ? 'text-left' : renderConfig.textAlign === 'right' ? 'text-right' : 'text-center'
                 } ${!renderConfig.showLyrics || autoHideLyricsPreview ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
               style={{
@@ -4561,7 +4593,7 @@ function App() {
               }}
             >
               {!isSubtitleOverlayMode && (
-                <div className={`transition-all duration-500 ${renderConfig.lyricDisplayMode === 'static-all-2col' ? 'h-6' : (renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0')}`}></div>
+                <div className={`transition-all duration-500 ${renderConfig.lyricDisplayMode === 'static-all-2col' || renderConfig.lyricDisplayMode === 'static-all-3col' ? 'h-6' : (renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0')}`}></div>
               )}
               {preset !== 'none' && preset !== 'just_video' && ['static-compact', 'static-compact-comma', 'static-compact-dot', 'static-compact-clean'].includes(renderConfig.lyricDisplayMode) ? (
                 (() => {
@@ -4647,7 +4679,7 @@ function App() {
                   );
                 })()
               ) : (() => {
-                const isStaticFullTextMode = renderConfig.lyricDisplayMode === 'static-all' || renderConfig.lyricDisplayMode === 'static-all-2col';
+                const isStaticFullTextMode = renderConfig.lyricDisplayMode === 'static-all' || renderConfig.lyricDisplayMode === 'static-all-2col' || renderConfig.lyricDisplayMode === 'static-all-3col';
                 const renderLyricLineItem = (line: LyricLine, idx: number) => {
                   const isActive = isStaticFullTextMode
                     ? false
@@ -5509,10 +5541,28 @@ function App() {
                   );
                 }
 
+                if (renderConfig.lyricDisplayMode === 'static-all-3col') {
+                  if (preset === 'none' || preset === 'just_video') return null;
+                  const { left, center, right } = splitStaticLyricsIntoThreeColumns(adjustedLyrics, bgVocalMode);
+                  return (
+                    <div className="grid grid-cols-3 gap-x-4 md:gap-x-8 items-start w-full">
+                      <div className="lyrics-col min-w-0">
+                        {left.map(({ line, originalIndex }) => renderLyricLineItem(line, originalIndex))}
+                      </div>
+                      <div className="lyrics-col min-w-0">
+                        {center.map(({ line, originalIndex }) => renderLyricLineItem(line, originalIndex))}
+                      </div>
+                      <div className="lyrics-col min-w-0">
+                        {right.map(({ line, originalIndex }) => renderLyricLineItem(line, originalIndex))}
+                      </div>
+                    </div>
+                  );
+                }
+
                 return adjustedLyrics.map((line, idx) => renderLyricLineItem(line, idx));
               })()}
               {!isSubtitleOverlayMode && (
-                <div className={`transition-all duration-500 ${renderConfig.lyricDisplayMode === 'static-all-2col' ? 'h-6' : (renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0')}`}></div>
+                <div className={`transition-all duration-500 ${renderConfig.lyricDisplayMode === 'static-all-2col' || renderConfig.lyricDisplayMode === 'static-all-3col' ? 'h-6' : (renderConfig.contentPosition === 'center' ? ((activeTab === TabView.EDITOR || isPlaylistMode) ? 'h-[25vh]' : (!isHeaderVisible && !isFooterVisible) ? 'h-[50vh]' : 'h-[40vh]') : 'h-0')}`}></div>
               )}
             </div>
               );
@@ -5525,7 +5575,7 @@ function App() {
                   <p>Drag & drop files or load audio & lyrics to start</p>
                   <p className="text-xs opacity-50">Shortcuts: 1 (Load Audio/Video), 2 (Load Lyrics), 3 (Load Font), Space (Play), S / V (Stop)</p>
                   <p className="text-xs opacity-50">D (Render Settings), O (Minimal Mode), P (Playlist), K (Keyboard Shortcuts)</p>
-                  <p className="text-xs opacity-50">v2.4.2</p>
+                  <p className="text-xs opacity-50">v2.4.3</p>
                 </div>
               )}
             </div>
@@ -5681,6 +5731,16 @@ function App() {
                     <Music size={18} />
                     <input type="file" name="audio-file" id="audio-file" accept={AUDIO_VIDEO_ACCEPT} className="hidden" onChange={handleAudioUpload} disabled={isRendering} />
                   </label>
+                  <input
+                    type="file"
+                    name="media-and-lyrics-file"
+                    id="media-and-lyrics-file"
+                    accept={`${AUDIO_VIDEO_ACCEPT},${LYRIC_FILE_ACCEPT},.json,.txt`}
+                    multiple
+                    className="hidden"
+                    onChange={handleMediaAndLyricsUpload}
+                    disabled={isRendering}
+                  />
                   <div className="flex items-center gap-1">
                     <label className={`p-2 rounded-lg hover:bg-white/10 cursor-pointer transition-colors ${lyrics.length > 0 ? 'text-purple-400' : 'text-zinc-400 hover:text-white'}`} title="Load Lyrics (.lrc, .elrc, .srt, .vtt, .ttml, .applejson, .lyricsfile, .srv1-3, .ass, .sub, .smi, .txt) (2)">
                       <FileText size={18} />
@@ -6171,6 +6231,48 @@ function App() {
         )
       }
 
+      <TranscriptionSettingsModal
+        isOpen={showTranscribeSettings}
+        onClose={() => setShowTranscribeSettings(false)}
+        currentAudioFile={currentAudioFile}
+        currentLyrics={lyrics}
+        currentTrackTitle={metadata.title !== 'No Audio Loaded' ? metadata.title : undefined}
+        onApplyLyrics={(newLyrics, label, newDuration) => {
+          setLyrics(newLyrics);
+          if (newLyrics.some(l => l.words && l.words.length > 0)) {
+            setRenderConfig(prev => ({ ...prev, highlightEffect: 'karaoke' }));
+          }
+          const jsonLabel = label.replace(/\.[^/.]+$/, '') + '.json';
+          const virtualFile = new File([JSON.stringify(newLyrics, null, 2)], jsonLabel, { type: 'application/json' });
+          setPlaylist(prev => {
+            if (prev.length === 0) return prev;
+            return prev.map((item, idx) => {
+              const isMatch =
+                (activeTrackIdRef.current && item.id === activeTrackIdRef.current) ||
+                (currentTrackIndex >= 0 && idx === currentTrackIndex);
+              if (!isMatch) return item;
+              return {
+                ...item,
+                parsedLyrics: newLyrics,
+                lyricFile: virtualFile,
+                duration: newDuration && newDuration > 0 && !item.duration ? newDuration : item.duration,
+              };
+            });
+          });
+        }}
+        onLoadAudioOnly={(file) => {
+          void loadAudioFile(file, undefined, true);
+        }}
+        onLoadAudioAndLyrics={(file, newLyrics, label) => {
+          const jsonLabel = label.replace(/\.[^/.]+$/, '') + '.json';
+          const virtualFile = new File([JSON.stringify(newLyrics, null, 2)], jsonLabel, { type: 'application/json' });
+          void loadAudioFile(file, virtualFile, true);
+          if (newLyrics.some(l => l.words && l.words.length > 0)) {
+            setRenderConfig(prev => ({ ...prev, highlightEffect: 'karaoke' }));
+          }
+        }}
+      />
+
       {/* Shortcut Info Overlay */}
       {
         showShortcutInfo && (
@@ -6211,6 +6313,7 @@ function App() {
                   <div className="space-y-2">
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Load Audio / Video</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">1</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Load Lyrics / Sub-file</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">2</span></div>
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Load Audio/Video + Lyrics</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">` / ~</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Load Font File</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">3</span></div>
                   </div>
 

@@ -15,6 +15,7 @@ import {
     isStandaloneBgHidden,
     packBgSubLineSlots,
     splitStaticLyricsIntoTwoColumns,
+    splitStaticLyricsIntoThreeColumns,
 } from './lyricVisibility';
 import { isFloatingNotesVisible } from './floatingNotesVisibility';
 import {
@@ -1443,7 +1444,7 @@ export const drawCanvasFrame = (
                 });
 
             } else {
-                // --- STATIC-ALL & STATIC-ALL-2COL: Show all lines (1 column or 2 left-right columns), auto-fit ---
+                // --- STATIC-ALL, STATIC-ALL-2COL & STATIC-ALL-3COL: Show all lines (1, 2, or 3 columns), auto-fit ---
                 const gap = 8 * scale * lyricSpacingScale;
                 const partColor = renderConfig?.highlightColor || '#fb923c';
 
@@ -1522,28 +1523,33 @@ export const drawCanvasFrame = (
                     }
                 };
 
-                if (mode === 'static-all-2col') {
-                    const { left, right } = splitStaticLyricsIntoTwoColumns(lyrics, bgVocalMode);
-                    const leftLines = left.map(item => item.line);
-                    const rightLines = right.map(item => item.line);
+                if (mode === 'static-all-2col' || mode === 'static-all-3col') {
+                    const isThreeCol = mode === 'static-all-3col';
+                    const columnLines = isThreeCol
+                        ? (() => {
+                            const { left, center, right } = splitStaticLyricsIntoThreeColumns(lyrics, bgVocalMode);
+                            return [left, center, right].map(col => col.map(item => item.line));
+                        })()
+                        : (() => {
+                            const { left, right } = splitStaticLyricsIntoTwoColumns(lyrics, bgVocalMode);
+                            return [left, right].map(col => col.map(item => item.line));
+                        })();
+                    const colCount = columnLines.length;
 
-                    const outerPad = Math.max(36 * scale, width * 0.055);
-                    const colGap = Math.max(28 * scale, width * 0.04);
-                    const colW = Math.max(80 * scale, (width - outerPad * 2 - colGap) / 2);
+                    const outerPad = Math.max((isThreeCol ? 28 : 36) * scale, width * (isThreeCol ? 0.04 : 0.055));
+                    const colGap = Math.max((isThreeCol ? 20 : 28) * scale, width * (isThreeCol ? 0.028 : 0.04));
+                    const colW = Math.max(80 * scale, (width - outerPad * 2 - colGap * (colCount - 1)) / colCount);
 
                     let fontSize = introArtistFontSize;
-                    const minFontSize = 11 * scale;
+                    const minFontSize = (isThreeCol ? 10 : 11) * scale;
 
                     for (; fontSize >= minFontSize; fontSize -= 1 * scale) {
-                        const lH = measureStaticColumnHeight(leftLines, fontSize, colW);
-                        const rH = measureStaticColumnHeight(rightLines, fontSize, colW);
-                        if (Math.max(lH, rH) <= availableHeight) break;
+                        const maxH = Math.max(...columnLines.map(col => measureStaticColumnHeight(col, fontSize, colW)));
+                        if (maxH <= availableHeight) break;
                     }
                     fontSize = Math.max(fontSize, minFontSize);
 
-                    const leftH = measureStaticColumnHeight(leftLines, fontSize, colW);
-                    const rightH = measureStaticColumnHeight(rightLines, fontSize, colW);
-                    const totalH = Math.max(leftH, rightH);
+                    const totalH = Math.max(...columnLines.map(col => measureStaticColumnHeight(col, fontSize, colW)));
                     const startTopY = centerY - totalH / 2;
 
                     const resolveColumnAnchorX = (colLeft: number) => {
@@ -1552,12 +1558,12 @@ export const drawCanvasFrame = (
                         return colLeft + colW / 2;
                     };
 
-                    if (leftLines.length > 0) {
-                        drawStaticColumn(leftLines, resolveColumnAnchorX(outerPad), startTopY, fontSize, colW);
-                    }
-                    if (rightLines.length > 0) {
-                        drawStaticColumn(rightLines, resolveColumnAnchorX(outerPad + colW + colGap), startTopY, fontSize, colW);
-                    }
+                    columnLines.forEach((colLyrics, colIdx) => {
+                        if (colLyrics.length > 0) {
+                            const colLeft = outerPad + colIdx * (colW + colGap);
+                            drawStaticColumn(colLyrics, resolveColumnAnchorX(colLeft), startTopY, fontSize, colW);
+                        }
+                    });
                 } else {
                     const displayLyrics = lyrics.filter(l => l.text.trim() !== '' && !isStandaloneBgHidden(l, bgVocalMode));
 
