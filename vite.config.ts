@@ -5,8 +5,9 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, '.', '');
+  const isDevServer = command === 'serve';
   return {
     base: '/audioplayer/',
     server: {
@@ -103,8 +104,9 @@ export default defineConfig(({ mode }) => {
     ],
     assetsInclude: ['**/*.wasm', '**/*.worker.js'],
     define: {
-      'process.env.API_KEY': JSON.stringify(env.GEMINI_API_KEY),
-      'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY)
+      // Only expose GEMINI_API_KEY in local dev server; never bake secret keys into production builds.
+      'process.env.API_KEY': JSON.stringify(isDevServer ? (env.GEMINI_API_KEY || '') : ''),
+      'process.env.GEMINI_API_KEY': JSON.stringify(isDevServer ? (env.GEMINI_API_KEY || '') : '')
     },
     resolve: {
       alias: {

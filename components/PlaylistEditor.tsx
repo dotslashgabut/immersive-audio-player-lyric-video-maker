@@ -1540,13 +1540,10 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                             </button>
                             {showApiKeyInput && (
                                 <input
-                                    type={
-                                        (transcribeCfg.provider === 'cohere' ? transcribeCfg.cohere.apiKey : transcribeCfg.gemini.apiKey)
-                                            ? "password"
-                                            : "text"
-                                    }
+                                    type="password"
                                     name="api-key"
                                     aria-label={transcribeCfg.provider === 'cohere' ? 'Cohere API Key' : 'Gemini API Key'}
+                                    title="Kept in memory only (not saved to localStorage)"
                                     value={transcribeCfg.provider === 'cohere' ? transcribeCfg.cohere.apiKey : transcribeCfg.gemini.apiKey}
                                     onChange={(e) => {
                                         const val = e.target.value;
