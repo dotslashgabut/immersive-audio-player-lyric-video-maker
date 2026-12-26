@@ -243,8 +243,11 @@ export async function fetchGeminiModels(
   }
 
   const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(key)}`,
-    { signal }
+    'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',
+    {
+      headers: { 'x-goog-api-key': key },
+      signal,
+    }
   );
 
   if (!res.ok) {

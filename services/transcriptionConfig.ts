@@ -60,9 +60,75 @@ export interface TranscriptionConfig {
 }
 
 export const TRANSCRIBE_CFG_KEY = 'iap_transcribe_cfg';
+/** @deprecated Plaintext API key storage key; purged automatically on load/save. */
 export const GEMINI_API_KEY_STORAGE = 'gemini_api_key';
 export const TRANSCRIBE_CFG_EVENT = 'iap-transcribe-cfg-changed';
 export const TRANSCRIBE_MODELS_CACHE_KEY = 'iap_transcribe_models_cache';
+
+// API keys are intentionally kept in memory only and never persisted to Web Storage.
+const memoryApiKeys: { gemini: string; cohere: string } = {
+  gemini: '',
+  cohere: '',
+};
+
+type StoredTranscriptionConfig = Omit<TranscriptionConfig, 'gemini' | 'cohere'> & {
+  gemini: Omit<GeminiTranscribeConfig, 'apiKey'>;
+  cohere: Omit<CohereTranscribeConfig, 'apiKey'>;
+};
+
+function sanitizeConfigForStorage(cfg: TranscriptionConfig): StoredTranscriptionConfig {
+  const { apiKey: _geminiApiKey, ...geminiRest } = cfg.gemini;
+  const { apiKey: _cohereApiKey, ...cohereRest } = cfg.cohere;
+  return {
+    ...cfg,
+    gemini: geminiRest,
+    cohere: cohereRest,
+  };
+}
+
+/**
+ * Removes any legacy plaintext API keys previously written to localStorage.
+ */
+export function purgeLegacyApiKeysFromStorage(): void {
+  try {
+    if (localStorage.getItem(GEMINI_API_KEY_STORAGE) !== null) {
+      localStorage.removeItem(GEMINI_API_KEY_STORAGE);
+    }
+    const rawStr = localStorage.getItem(TRANSCRIBE_CFG_KEY);
+    if (!rawStr) return;
+
+    let raw: Record<string, any>;
+    try {
+      raw = JSON.parse(rawStr);
+    } catch {
+      if (/apikey|api_key|api-key/i.test(rawStr)) {
+        localStorage.removeItem(TRANSCRIBE_CFG_KEY);
+      }
+      return;
+    }
+
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+
+    let dirty = false;
+    if (raw.gemini && typeof raw.gemini === 'object' && 'apiKey' in raw.gemini) {
+      delete raw.gemini.apiKey;
+      dirty = true;
+    }
+    if (raw.cohere && typeof raw.cohere === 'object' && 'apiKey' in raw.cohere) {
+      delete raw.cohere.apiKey;
+      dirty = true;
+    }
+    if (dirty) {
+      localStorage.setItem(TRANSCRIBE_CFG_KEY, JSON.stringify(raw));
+    }
+  } catch {
+    // Ignore storage access errors (privacy mode / disabled storage)
+  }
+}
+
+if (typeof window !== 'undefined') {
+  purgeLegacyApiKeysFromStorage();
+}
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
 export const DEFAULT_COHERE_MODEL = 'CohereLabs/cohere-transcribe-2.0-nano';
@@ -191,8 +257,12 @@ export function clampNum(v: number, min: number, max: number, fallback: number):
 
 export function loadTranscriptionConfig(): TranscriptionConfig {
   const defaults = createDefaultTranscriptionConfig();
+  defaults.gemini.apiKey = memoryApiKeys.gemini;
+  defaults.cohere.apiKey = memoryApiKeys.cohere;
+
+  purgeLegacyApiKeysFromStorage();
+
   try {
-    const legacyGeminiKey = localStorage.getItem(GEMINI_API_KEY_STORAGE) || '';
     const raw = JSON.parse(localStorage.getItem(TRANSCRIBE_CFG_KEY) || '{}') as Partial<TranscriptionConfig>;
     const provider: TranscriptionProvider =
       raw.provider === 'cohere' || raw.provider === 'whisperx' || raw.provider === 'gemini'
@@ -202,7 +272,13 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
     const mergedGemini: GeminiTranscribeConfig = {
       ...defaults.gemini,
       ...(raw.gemini || {}),
-      apiKey: raw.gemini?.apiKey ?? legacyGeminiKey,
+      apiKey: memoryApiKeys.gemini,
+    };
+
+    const mergedCohere: CohereTranscribeConfig = {
+      ...defaults.cohere,
+      ...(raw.cohere || {}),
+      apiKey: memoryApiKeys.cohere,
     };
 
     const mergedLineBreak: LineBreakOptions = {
@@ -215,7 +291,7 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
     return {
       provider,
       gemini: mergedGemini,
-      cohere: { ...defaults.cohere, ...(raw.cohere || {}) },
+      cohere: mergedCohere,
       whisperx: { ...defaults.whisperx, ...(raw.whisperx || {}) },
       lineBreak: mergedLineBreak,
       showLineTs: raw.showLineTs !== undefined ? Boolean(raw.showLineTs) : defaults.showLineTs,
@@ -223,29 +299,25 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
       autoScroll: raw.autoScroll !== undefined ? Boolean(raw.autoScroll) : defaults.autoScroll,
     };
   } catch {
-    const legacyGeminiKey = (() => {
-      try {
-        return localStorage.getItem(GEMINI_API_KEY_STORAGE) || '';
-      } catch {
-        return '';
-      }
-    })();
-    defaults.gemini.apiKey = legacyGeminiKey;
     return defaults;
   }
 }
 
 export function saveTranscriptionConfig(cfg: TranscriptionConfig): void {
+  memoryApiKeys.gemini = cfg.gemini.apiKey || '';
+  memoryApiKeys.cohere = cfg.cohere.apiKey || '';
+
   try {
-    localStorage.setItem(TRANSCRIBE_CFG_KEY, JSON.stringify(cfg));
-    if (cfg.gemini.apiKey) {
-      localStorage.setItem(GEMINI_API_KEY_STORAGE, cfg.gemini.apiKey);
-    } else {
+    localStorage.setItem(TRANSCRIBE_CFG_KEY, JSON.stringify(sanitizeConfigForStorage(cfg)));
+    if (localStorage.getItem(GEMINI_API_KEY_STORAGE) !== null) {
       localStorage.removeItem(GEMINI_API_KEY_STORAGE);
     }
-    window.dispatchEvent(new CustomEvent(TRANSCRIBE_CFG_EVENT, { detail: cfg }));
   } catch {
     // Ignore storage quota / privacy mode errors
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(TRANSCRIBE_CFG_EVENT));
   }
 }
 
@@ -269,10 +341,12 @@ export function saveCachedModels(patch: Partial<CachedModelsMap>): CachedModelsM
 }
 
 export function resolveGeminiApiKey(configKey?: string): string {
-  const envKey =
-    (typeof process !== 'undefined' && (process.env?.GEMINI_API_KEY || process.env?.API_KEY)) ||
-    import.meta.env?.VITE_GEMINI_API_KEY ||
-    '';
+  // Only allow env-provided keys during local dev server; never rely on keys baked into production builds.
+  const envKey = import.meta.env.DEV
+    ? (typeof process !== 'undefined' && process.env && (process.env.GEMINI_API_KEY || process.env.API_KEY)) ||
+      import.meta.env.VITE_GEMINI_API_KEY ||
+      ''
+    : '';
   return (configKey || envKey || '').trim();
 }
 
@@ -317,7 +391,8 @@ export function getWhisperXModelOptions(
 
 /**
  * Shared React hook that stays synchronized across Header Settings popup,
- * PlaylistEditor, and multiple tabs via localStorage + custom events.
+ * PlaylistEditor, and multiple tabs (non-secret settings via localStorage;
+ * API keys stay in memory only for the current tab via custom events).
  */
 export function useTranscriptionConfig() {
   const [config, setConfigState] = useState<TranscriptionConfig>(() => loadTranscriptionConfig());
