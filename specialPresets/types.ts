@@ -9,7 +9,11 @@ import type { AudioMetadata, LyricLine, RenderConfig } from '../types';
 export type SpecialPresetId =
   | 'special_classic_card'
   | 'special_full_lyrics'
-  | 'special_bubble_game';
+  | 'special_bubble_game'
+  | 'special_kinetik'
+  | 'special_verse_motion'
+  | 'special_tetris_text'
+  | 'special_verso';
 
 export type SpecialThemeId = 'amber' | 'midnight' | 'mono' | 'sunset' | 'neon' | 'custom';
 
@@ -57,11 +61,117 @@ export interface BubbleGameSpecialConfig {
   showHud: boolean;
 }
 
+export type KinetikStageTheme = 'obsidian' | 'paper' | 'shared';
+export type KinetikLayoutMode = 'asymmetric' | 'stack' | 'horizon' | 'diagonal';
+export type KinetikMotionPreset = 'all' | 'mask' | 'spring' | 'drift' | 'slot' | 'cascade';
+export type KinetikFontMode = 'mix' | 'display' | 'serif' | 'mono' | 'shared';
+export type KinetikAccentPalette = 'mix' | 'vermilion' | 'chartreuse' | 'bone' | 'shared';
+
+export interface KinetikSpecialConfig {
+  stageTheme: KinetikStageTheme;
+  layout: KinetikLayoutMode;
+  motionPreset: KinetikMotionPreset;
+  chaos: number; // 0..100
+  speed: number; // 0.5..1.8
+  fontMode: KinetikFontMode;
+  palette: KinetikAccentPalette;
+  ghost: boolean;
+  canvasFx: boolean;
+  filmGrain: boolean;
+  showNextCue: boolean;
+  showHud: boolean;
+  coverBackdrop: boolean;
+  seed: number;
+}
+
+export type VerseMotionStageTheme = 'dark' | 'slate' | 'light' | 'shared';
+export type VerseMotionAnimMode =
+  | 'random'
+  | 'rise'
+  | 'pop'
+  | 'blur'
+  | 'slide'
+  | 'spin'
+  | 'float'
+  | 'stretch'
+  | 'glitch';
+export type VerseMotionTypeMode = 'mix' | 'sans' | 'serif' | 'shared';
+export type VerseMotionPalette = 'mix' | 'lime' | 'lavender' | 'cyan' | 'white' | 'shared';
+
+export interface VerseMotionSpecialConfig {
+  stageTheme: VerseMotionStageTheme;
+  animMode: VerseMotionAnimMode;
+  chaos: number; // 0..100
+  wordDuration: number; // 0.25..1.8
+  typeMode: VerseMotionTypeMode;
+  palette: VerseMotionPalette;
+  glow: boolean;
+  bars: boolean;
+  randomFont: boolean;
+  showGrid: boolean;
+  showContext: boolean;
+  showEyebrow: boolean;
+  showWordCounter: boolean;
+  showHud: boolean;
+  coverBackdrop: boolean;
+  seed: number;
+}
+
+export type TetrisTextPalette = 'nes' | 'gameboy' | 'synth' | 'crt_green' | 'shared';
+export type TetrisTextClearMode = 'tetris' | 'pair' | 'each' | 'pile';
+export type TetrisTextGravity = 'stepped' | 'smooth';
+export type TetrisTextGlyphStyle = 'arcade' | 'hollow' | 'echo';
+export type TetrisTextFontMode = 'vt323' | 'pixel' | 'mono' | 'shared';
+
+export interface TetrisTextSpecialConfig {
+  palette: TetrisTextPalette;
+  clearMode: TetrisTextClearMode;
+  gravity: TetrisTextGravity;
+  glyphStyle: TetrisTextGlyphStyle;
+  fontMode: TetrisTextFontMode;
+  dropTime: number; // 0.35..1.6s lead fall time
+  showGhost: boolean;
+  allowRotation: boolean;
+  scanlines: boolean;
+  glow: boolean;
+  showGrid: boolean;
+  showHud: boolean;
+  screenShake: boolean;
+  seed: number;
+}
+
+export type VersoStageTheme = 'dark' | 'light' | 'shared';
+export type VersoLayoutMode = 'auto' | 'poster' | 'split' | 'cascade' | 'architectural';
+export type VersoCanvasMode = 'threads' | 'compass' | 'curtain' | 'pulse';
+export type VersoAccentId = 'bone' | 'vermilion' | 'brass' | 'sage' | 'shared';
+
+export interface VersoSpecialConfig {
+  stageTheme: VersoStageTheme;
+  layoutMode: VersoLayoutMode;
+  canvasMode: VersoCanvasMode;
+  accentId: VersoAccentId;
+  randomStyles: boolean;
+  randomAnims: boolean;
+  vizOn: boolean;
+  filmGrain: boolean;
+  showLineMeta: boolean;
+  showBgVocals: boolean;
+  showHud: boolean;
+  coverBackdrop: boolean;
+  motionSpeed: number; // 0.5..2.0
+  reactivity: number; // 0..2.0
+  seed: number;
+}
+
 export interface SpecialPresetsConfig {
   common: SpecialCommonConfig;
   classicCard: ClassicCardSpecialConfig;
   fullLyrics: FullLyricsSpecialConfig;
   bubbleGame: BubbleGameSpecialConfig;
+  kinetik: KinetikSpecialConfig;
+  verseMotion: VerseMotionSpecialConfig;
+  tetrisText: TetrisTextSpecialConfig;
+  verso: VersoSpecialConfig;
   [customPresetKey: string]: unknown;
 }
 
@@ -102,12 +212,87 @@ export const DEFAULT_BUBBLE_GAME_CONFIG: BubbleGameSpecialConfig = {
   showHud: true,
 };
 
+export const DEFAULT_KINETIK_CONFIG: KinetikSpecialConfig = {
+  stageTheme: 'obsidian',
+  layout: 'asymmetric',
+  motionPreset: 'all',
+  chaos: 78,
+  speed: 1.0,
+  fontMode: 'mix',
+  palette: 'mix',
+  ghost: true,
+  canvasFx: true,
+  filmGrain: true,
+  showNextCue: true,
+  showHud: true,
+  coverBackdrop: false,
+  seed: 1,
+};
+
+export const DEFAULT_VERSE_MOTION_CONFIG: VerseMotionSpecialConfig = {
+  stageTheme: 'dark',
+  animMode: 'random',
+  chaos: 72,
+  wordDuration: 0.62,
+  typeMode: 'mix',
+  palette: 'mix',
+  glow: true,
+  bars: true,
+  randomFont: true,
+  showGrid: true,
+  showContext: true,
+  showEyebrow: true,
+  showWordCounter: true,
+  showHud: true,
+  coverBackdrop: false,
+  seed: 1,
+};
+
+export const DEFAULT_TETRIS_TEXT_CONFIG: TetrisTextSpecialConfig = {
+  palette: 'nes',
+  clearMode: 'tetris',
+  gravity: 'stepped',
+  glyphStyle: 'arcade',
+  fontMode: 'vt323',
+  dropTime: 0.75,
+  showGhost: true,
+  allowRotation: true,
+  scanlines: true,
+  glow: true,
+  showGrid: true,
+  showHud: true,
+  screenShake: true,
+  seed: 1,
+};
+
+export const DEFAULT_VERSO_CONFIG: VersoSpecialConfig = {
+  stageTheme: 'dark',
+  layoutMode: 'auto',
+  canvasMode: 'threads',
+  accentId: 'bone',
+  randomStyles: true,
+  randomAnims: true,
+  vizOn: true,
+  filmGrain: true,
+  showLineMeta: true,
+  showBgVocals: true,
+  showHud: true,
+  coverBackdrop: false,
+  motionSpeed: 1.0,
+  reactivity: 1.0,
+  seed: 1,
+};
+
 export function createDefaultSpecialPresetsConfig(): SpecialPresetsConfig {
   return {
     common: { ...DEFAULT_SPECIAL_COMMON_CONFIG },
     classicCard: { ...DEFAULT_CLASSIC_CARD_CONFIG },
     fullLyrics: { ...DEFAULT_FULL_LYRICS_CONFIG },
     bubbleGame: { ...DEFAULT_BUBBLE_GAME_CONFIG, customIcons: [] },
+    kinetik: { ...DEFAULT_KINETIK_CONFIG },
+    verseMotion: { ...DEFAULT_VERSE_MOTION_CONFIG },
+    tetrisText: { ...DEFAULT_TETRIS_TEXT_CONFIG },
+    verso: { ...DEFAULT_VERSO_CONFIG },
   };
 }
 
