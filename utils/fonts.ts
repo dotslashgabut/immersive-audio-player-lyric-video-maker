@@ -766,6 +766,24 @@ function collectCandidateFontFamilies(input: PreloadRenderFontsInput): string[] 
         families.add('JetBrains Mono');
     }
 
+    if (preset === 'special_kinetik') {
+        families.add('Archivo Black');
+        families.add('Playfair Display');
+    }
+
+    if (preset === 'special_verse_motion') {
+        families.add('Playfair Display');
+    }
+
+    if (preset === 'special_tetris_text') {
+        families.add('Press Start 2P');
+        families.add('VT323');
+    }
+
+    if (preset === 'special_verso') {
+        families.add('Playfair Display');
+    }
+
     const rc = input.renderConfig;
     if (rc) {
         addCssFont(rc.fontFamily);

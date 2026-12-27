@@ -2,6 +2,10 @@ import type { RenderConfig, VideoPreset } from '../types';
 import { bubbleGamePreset } from './bubbleGamePreset';
 import { classicCardPreset } from './classicCardPreset';
 import { fullLyricsPreset } from './fullLyricsPreset';
+import { kinetikPreset } from './kinetikPreset';
+import { tetrisTextPreset } from './tetrisTextPreset';
+import { verseMotionPreset } from './verseMotionPreset';
+import { versoPreset } from './versoPreset';
 import { sanitizeCommonSpecialConfig } from './shared';
 import {
   createDefaultSpecialPresetsConfig,
@@ -26,6 +30,10 @@ export const SPECIAL_PRESETS: readonly SpecialPresetDefinition[] = [
   classicCardPreset,
   fullLyricsPreset,
   bubbleGamePreset,
+  kinetikPreset,
+  verseMotionPreset,
+  tetrisTextPreset,
+  versoPreset,
 ];
 
 export const SPECIAL_PRESET_MAP: ReadonlyMap<SpecialPresetId, SpecialPresetDefinition> = new Map(
