@@ -74,7 +74,9 @@ import {
   CheckCircle2,
   Server,
   Globe,
-  FileCode
+  FileCode,
+  Cpu,
+  Terminal
 } from 'lucide-react';
 
 export {
@@ -154,5 +156,7 @@ export {
   CheckCircle2,
   Server,
   Globe,
-  FileCode
+  FileCode,
+  Cpu,
+  Terminal
 };
