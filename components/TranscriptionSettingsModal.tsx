@@ -4,6 +4,8 @@ import {
   Activity,
   Sparkles,
   Server,
+  Cpu,
+  Terminal,
   Mic,
   Upload,
   Loader2,
@@ -29,11 +31,18 @@ import { useUI } from '../contexts/UIContext';
 import {
   COHERE_LANGUAGES,
   COHERE_MODELS,
+  SPEECHCPP_LANGUAGES,
+  SpeechCppDecodingMode,
+  SpeechCppNoiseReduction,
+  SpeechCppTranscriptMode,
+  SpeechCppVadMode,
   TranscriptionProvider,
   WHISPERX_LANGUAGES,
   clampNum,
   getGeminiModelOptions,
   getProviderLabel,
+  getProviderShortLabel,
+  getSpeechCppModelOptions,
   getWhisperXModelOptions,
   resolveGeminiApiKey,
   useTranscriptionConfig,
@@ -46,17 +55,24 @@ import {
 import {
   HealthCheckResult,
   NormalizedTranscriptResult,
+  NormalizedWord,
+  SpeechCppServerInfo,
   abortLocalJob,
   blobToWavFile,
   buildPreviewLines,
   checkCohereHealth,
+  checkSpeechCppHealth,
   checkWhisperXHealth,
   detectAndNormalizeRawJson,
   fileToBase64,
   fmtClock,
   formatBytes,
+  getSpeechCppServeCommand,
+  isHttpsToHttpMix,
+  normalizeSpeechCppUrl,
   normalizedResultToLyricLines,
   runCohereTranscription,
+  runSpeechCppTranscription,
   runWhisperXTranscription,
   switchCohereModel,
 } from '../services/localTranscribeService';
@@ -80,14 +96,14 @@ function geminiSegmentsToNormalized(
   model: string,
   granularity: 'line' | 'word'
 ): NormalizedTranscriptResult {
-  const flatWords = [];
+  const flatWords: NormalizedWord[] = [];
   const normSegments = segments.map(s => {
     const start = parseTimestamp(s.startTime);
     const end = Math.max(start, parseTimestamp(s.endTime));
     const words = (s.words || []).map(w => {
       const ws = parseTimestamp(w.startTime);
       const we = Math.max(ws, parseTimestamp(w.endTime));
-      const nw = { word: w.text, start: ws, end: we };
+      const nw: NormalizedWord = { word: w.text, start: ws, end: we };
       flatWords.push(nw);
       return nw;
     });
@@ -131,6 +147,9 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
   // Local UI state
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [showCohereKey, setShowCohereKey] = useState(false);
+  const [showSpeechCppKey, setShowSpeechCppKey] = useState(false);
+  const [copiedServeCmd, setCopiedServeCmd] = useState(false);
+  const [speechCppServerInfo, setSpeechCppServerInfo] = useState<SpeechCppServerInfo | null>(null);
   const [customGeminiModel, setCustomGeminiModel] = useState('');
   const [fetchingGeminiModels, setFetchingGeminiModels] = useState(false);
   const [switchingCohereModel, setSwitchingCohereModel] = useState(false);
@@ -139,6 +158,12 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
   const [outputTab, setOutputTab] = useState<'preview' | 'json'>('preview');
   const [wordFilter, setWordFilter] = useState('');
   const [copiedJson, setCopiedJson] = useState(false);
+
+  // Track last probed URLs to avoid auto-sending API keys to newly edited untrusted hosts on blur
+  const lastCheckedUrlsRef = useRef<{ cohere: string; speechcpp: string }>({
+    cohere: config.cohere.url,
+    speechcpp: config.speechcpp.url,
+  });
 
   // Import Raw JSON sub-modal
   const [showImportJson, setShowImportJson] = useState(false);
@@ -202,6 +227,20 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
     () => getWhisperXModelOptions(cachedModels.whisperx, config.whisperx.model),
     [cachedModels.whisperx, config.whisperx.model]
   );
+  const speechCppModels = useMemo(
+    () =>
+      getSpeechCppModelOptions(
+        cachedModels.speechcpp,
+        speechCppServerInfo?.recognition?.id || cachedModels.speechcppActiveId,
+        config.speechcpp.model
+      ),
+    [cachedModels.speechcpp, cachedModels.speechcppActiveId, speechCppServerInfo, config.speechcpp.model]
+  );
+  const speechCppServeCmd = useMemo(() => getSpeechCppServeCommand(), []);
+  const speechCppHttpsMix = useMemo(
+    () => isHttpsToHttpMix(normalizeSpeechCppUrl(config.speechcpp.url)),
+    [config.speechcpp.url]
+  );
 
   // Manage preview object URL
   useEffect(() => {
@@ -258,9 +297,27 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
     };
   }, [isOpen, previewAudioUrl]);
 
+  // Auto-scroll active preview line during preview audio playback
+  useEffect(() => {
+    if (!isOpen || outputTab !== 'preview' || !config.autoScroll) return;
+    const audio = previewAudioRef.current;
+    const box = previewBoxRef.current;
+    if (!audio || audio.paused || !box) return;
+    const activeEl = box.querySelector('[data-preview-active="true"]') as HTMLElement | null;
+    if (!activeEl) return;
+    const r = activeEl.getBoundingClientRect();
+    const b = box.getBoundingClientRect();
+    if (r.top < b.top + 12 || r.bottom > b.bottom - 12) {
+      box.scrollTo({
+        top: Math.max(0, box.scrollTop + (r.top - b.top) - box.clientHeight / 3),
+        behavior: 'smooth',
+      });
+    }
+  }, [isOpen, outputTab, config.autoScroll, previewTime]);
+
   // Health check helper
   const runHealthCheck = useCallback(
-    async (provider: TranscriptionProvider = config.provider, syncCohereModel = false) => {
+    async (provider: TranscriptionProvider = config.provider, syncActiveModel = false) => {
       const seq = ++healthSeqRef.current;
       if (provider === 'gemini') {
         const key = resolveGeminiApiKey(config.gemini.apiKey);
@@ -285,10 +342,18 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
 
       setCheckingHealth(true);
       setHealth({ ok: false, status: 'busy', label: 'Checking API...', detail: 'Pinging local server...' });
+      if (provider === 'cohere') {
+        lastCheckedUrlsRef.current.cohere = config.cohere.url;
+      } else if (provider === 'speechcpp') {
+        lastCheckedUrlsRef.current.speechcpp = config.speechcpp.url;
+      }
+
       const res =
         provider === 'cohere'
           ? await checkCohereHealth(config.cohere)
-          : await checkWhisperXHealth(config.whisperx);
+          : provider === 'speechcpp'
+            ? await checkSpeechCppHealth(config.speechcpp)
+            : await checkWhisperXHealth(config.whisperx);
 
       if (seq !== healthSeqRef.current) return;
       setCheckingHealth(false);
@@ -296,9 +361,10 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
 
       if (provider === 'cohere') {
         if (res.resolvedUrl && res.resolvedUrl !== config.cohere.url) {
+          lastCheckedUrlsRef.current.cohere = res.resolvedUrl;
           updateConfig(prev => ({ ...prev, cohere: { ...prev.cohere, url: res.resolvedUrl! } }));
         }
-        if (syncCohereModel && res.activeModel) {
+        if (syncActiveModel && res.activeModel) {
           updateConfig(prev => ({ ...prev, cohere: { ...prev.cohere, model: res.activeModel! } }));
         }
       } else if (provider === 'whisperx' && res.whisperxModels && res.whisperxModels.length > 0) {
@@ -308,9 +374,28 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
           const fallback = modelNames.includes('small') ? 'small' : modelNames[0];
           updateConfig(prev => ({ ...prev, whisperx: { ...prev.whisperx, model: fallback } }));
         }
+      } else if (provider === 'speechcpp') {
+        if (res.speechCppInfo) {
+          setSpeechCppServerInfo(res.speechCppInfo);
+        }
+        if (res.speechCppModels) {
+          updateCachedModels({
+            speechcpp: res.speechCppModels,
+            speechcppActiveId: res.speechCppInfo?.recognition?.id || '',
+          });
+        }
       }
     },
-    [config.provider, config.gemini.apiKey, config.gemini.model, config.cohere, config.whisperx, updateConfig, updateCachedModels]
+    [
+      config.provider,
+      config.gemini.apiKey,
+      config.gemini.model,
+      config.cohere,
+      config.whisperx,
+      config.speechcpp,
+      updateConfig,
+      updateCachedModels,
+    ]
   );
 
   // Trigger health check when opened or provider switched
@@ -508,6 +593,17 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
     }
   };
 
+  const handleCopyServeCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(speechCppServeCmd);
+      setCopiedServeCmd(true);
+      setTimeout(() => setCopiedServeCmd(false), 1800);
+      toast.success('speech serve command copied.');
+    } catch {
+      toast.error('Failed to copy command.');
+    }
+  };
+
   // Run transcription
   const handleRun = useCallback(async () => {
     if (isRunning) return;
@@ -577,6 +673,32 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
             if (activeJobRef.current) activeJobRef.current.jobId = jobId;
           },
         });
+      } else if (provider === 'speechcpp') {
+        normalized = await runSpeechCppTranscription(selectedAudioFile, config.speechcpp, {
+          serverInfo: speechCppServerInfo,
+          onServerInfo: info => {
+            setSpeechCppServerInfo(info);
+            const models: { value: string; label: string }[] = [];
+            const seen = new Set<string>();
+            if (info.recognition && !seen.has(info.recognition.id)) {
+              seen.add(info.recognition.id);
+              models.push({ value: info.recognition.id, label: info.recognition.id });
+            }
+            for (const id of info.genericModels) {
+              if (!seen.has(id)) {
+                seen.add(id);
+                models.push({ value: id, label: id });
+              }
+            }
+            updateCachedModels({
+              speechcpp: models,
+              speechcppActiveId: info.recognition?.id || '',
+            });
+          },
+          signal: ctrl.signal,
+          onStatus: msg => setStatusMsg({ msg, tone: 'idle' }),
+          onProgress: (pct, ind) => setProgress({ pct, indeterminate: ind, visible: true }),
+        });
       } else {
         normalized = await runWhisperXTranscription(selectedAudioFile, config.whisperx, {
           hfToken,
@@ -600,8 +722,14 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
       setResults(prev => ({ ...prev, [provider]: normalized! }));
       setOutputTab('preview');
       const warnState = normalized.warnings.length > 0 ? 'warn' : 'ok';
+      const countPart =
+        normalized.words.length > 0
+          ? `${normalized.words.length} words`
+          : normalized.segments.length > 0
+            ? `${normalized.segments.length} segments`
+            : 'text ready';
       setStatusMsg({
-        msg: `Done in ${elapsed}s · ${normalized.words.length || normalized.segments.length} ${normalized.words.length ? 'words' : 'lines'}.`,
+        msg: `Done in ${elapsed}s · ${countPart}.`,
         tone: warnState,
       });
       toast.success(`${getProviderLabel(provider)} completed (${elapsed}s).`);
@@ -622,7 +750,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
       abortRequestedRef.current = false;
       setIsRunning(false);
     }
-  }, [isRunning, selectedAudioFile, config, alignText, hfToken, toast]);
+  }, [isRunning, selectedAudioFile, config, alignText, hfToken, speechCppServerInfo, updateCachedModels, toast]);
 
   const handleAbort = async () => {
     if (!isRunning || abortRequestedRef.current) return;
@@ -648,6 +776,10 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
     }
   };
 
+  const keepProviderSegments =
+    (config.provider === 'whisperx' && config.whisperx.keepSegments) ||
+    (config.provider === 'speechcpp' && config.speechcpp.keepSegments);
+
   // Preview lines computation
   const previewLines = useMemo(() => {
     if (!activeResult) return [];
@@ -660,12 +792,8 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
         speaker: '',
       }));
     }
-    return buildPreviewLines(
-      activeResult,
-      config.lineBreak,
-      config.provider === 'whisperx' && config.whisperx.keepSegments
-    );
-  }, [activeResult, config.provider, config.lineBreak, config.whisperx.keepSegments]);
+    return buildPreviewLines(activeResult, config.lineBreak, keepProviderSegments);
+  }, [activeResult, config.provider, config.lineBreak, keepProviderSegments]);
 
   const convertActiveResultToLyrics = (): LyricLine[] => {
     if (!activeResult) return [];
@@ -682,12 +810,11 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
         }))
         .sort((a, b) => a.time - b.time);
     }
-    return normalizedResultToLyricLines(
-      activeResult,
-      config.lineBreak,
-      config.provider === 'whisperx' && config.whisperx.keepSegments
-    );
+    return normalizedResultToLyricLines(activeResult, config.lineBreak, keepProviderSegments);
   };
+
+  const getFileProviderTag = (provider: TranscriptionProvider): string =>
+    provider === 'speechcpp' ? 'speech.cpp' : provider;
 
   const handleApplyLyrics = async () => {
     if (!activeResult) return;
@@ -703,7 +830,8 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
       );
       if (!ok) return;
     }
-    const label = `${activeResult.filename.replace(/\.[^/.]+$/, '')} (${config.provider}).${lyrics.some(l => l.words?.length) ? 'elrc' : 'lrc'}`;
+    const provTag = getFileProviderTag(config.provider);
+    const label = `${activeResult.filename.replace(/\.[^/.]+$/, '')} (${provTag}).${lyrics.some(l => l.words?.length) ? 'elrc' : 'lrc'}`;
     onApplyLyrics(lyrics, label, activeResult.duration > 0 ? activeResult.duration : undefined);
     toast.success(`Applied ${lyrics.length} lines from ${getProviderLabel(config.provider)}.`);
     onClose();
@@ -721,7 +849,8 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
       'Load Audio + Lyrics'
     );
     if (!ok) return;
-    const label = `${customAudioFile.name.replace(/\.[^/.]+$/, '')} (${config.provider}).${lyrics.some(l => l.words?.length) ? 'elrc' : 'lrc'}`;
+    const provTag = getFileProviderTag(config.provider);
+    const label = `${customAudioFile.name.replace(/\.[^/.]+$/, '')} (${provTag}).${lyrics.some(l => l.words?.length) ? 'elrc' : 'lrc'}`;
     onLoadAudioAndLyrics(customAudioFile, lyrics, label);
     setCustomAudioFile(null);
     setCustomAudioSource(null);
@@ -745,7 +874,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
     }
     let normalized: NormalizedTranscriptResult;
     try {
-      normalized = detectAndNormalizeRawJson(parsed, importJsonFileName);
+      normalized = detectAndNormalizeRawJson(parsed, importJsonFileName, config.provider);
     } catch (err: any) {
       setImportJsonError(err?.message || 'Unsupported JSON structure.');
       return;
@@ -762,7 +891,13 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
       ? 'gemini'
       : normalized.provider === 'whisperx'
         ? 'whisperx'
-        : 'cohere';
+        : normalized.provider === 'speechcpp'
+          ? 'speechcpp'
+          : 'cohere';
+
+    const targetKeepSegments =
+      (targetProvider === 'whisperx' && config.whisperx.keepSegments) ||
+      (targetProvider === 'speechcpp' && config.speechcpp.keepSegments);
 
     if (mode === 'direct') {
       const lyrics = isGeminiJson
@@ -777,20 +912,17 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                   : undefined,
             }))
             .sort((a, b) => a.time - b.time)
-        : normalizedResultToLyricLines(
-            normalized,
-            config.lineBreak,
-            targetProvider === 'whisperx' && config.whisperx.keepSegments
-          );
+        : normalizedResultToLyricLines(normalized, config.lineBreak, targetKeepSegments);
       if (!lyrics.length) {
         setImportJsonError('JSON parsed but produced 0 lyric lines.');
         return;
       }
-      const label = `${(normalized.filename || 'imported').replace(/\.[^/.]+$/, '')} (${targetProvider}).${lyrics.some(l => l.words?.length) ? 'elrc' : 'lrc'}`;
+      const provTag = getFileProviderTag(targetProvider);
+      const label = `${(normalized.filename || 'imported').replace(/\.[^/.]+$/, '')} (${provTag}).${lyrics.some(l => l.words?.length) ? 'elrc' : 'lrc'}`;
       onApplyLyrics(lyrics, label, normalized.duration > 0 ? normalized.duration : undefined);
       setShowImportJson(false);
       onClose();
-      toast.success(`Imported ${lyrics.length} lines from ${targetProvider} JSON.`);
+      toast.success(`Imported ${lyrics.length} lines from ${getProviderShortLabel(targetProvider)} JSON.`);
       return;
     }
 
@@ -799,7 +931,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
     setOutputTab('preview');
     setShowImportJson(false);
     setStatusMsg({
-      msg: `Imported ${targetProvider === 'whisperx' ? 'WhisperX' : 'Cohere'} JSON · ${normalized.words.length} words.`,
+      msg: `Imported ${getProviderShortLabel(targetProvider)} JSON · ${normalized.words.length} words.`,
       tone: 'ok',
     });
     toast.success(`Imported JSON into ${getProviderLabel(targetProvider)} preview.`);
@@ -824,6 +956,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
     );
     if (!ok) return;
     resetConfig();
+    setSpeechCppServerInfo(null);
     setCustomGeminiModel('');
     setWordFilter('');
     toast.info('Transcription settings reset to defaults.');
@@ -864,6 +997,9 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
 
   const filterLower = wordFilter.trim().toLowerCase();
   const micClock = `${String(Math.floor(micSeconds / 60)).padStart(2, '0')}:${String(micSeconds % 60).padStart(2, '0')}`;
+  const scRec = speechCppServerInfo?.recognition || null;
+  const scHasTimestamps = Boolean(scRec?.options?.timestamps);
+  const scHasSpeakers = Boolean(speechCppServerInfo?.hasDiarization || scRec?.options?.speakers);
 
   return (
     <div
@@ -887,12 +1023,13 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
               Config &amp; Transcription
             </h2>
             {/* Provider Tabs */}
-            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-zinc-950 border border-white/10" role="tablist">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-zinc-950 border border-white/10" role="tablist">
               {(
                 [
                   { id: 'gemini', label: 'Gemini AI', icon: <Sparkles size={12} /> },
                   { id: 'cohere', label: 'Cohere 2', icon: <Server size={12} /> },
                   { id: 'whisperx', label: 'WhisperX', icon: <Activity size={12} /> },
+                  { id: 'speechcpp', label: 'speech.cpp', icon: <Cpu size={12} /> },
                 ] as { id: TranscriptionProvider; label: string; icon: React.ReactNode }[]
               ).map(tab => {
                 const active = config.provider === tab.id;
@@ -901,9 +1038,10 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                     key={tab.id}
                     type="button"
                     role="tab"
+                    disabled={isRunning}
                     aria-selected={active}
                     onClick={() => updateConfig(prev => ({ ...prev, provider: tab.id }))}
-                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
                       active
                         ? 'bg-purple-600 text-white shadow'
                         : 'text-zinc-400 hover:text-white hover:bg-white/5'
@@ -923,7 +1061,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
               type="button"
               onClick={() => void runHealthCheck(config.provider, false)}
               title={health?.detail || 'Click to check API status'}
-              className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-[11px] font-medium transition-colors max-w-[260px] ${
+              className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-[11px] font-medium transition-colors max-w-[280px] ${
                 health?.status === 'ok'
                   ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                   : health?.status === 'err'
@@ -955,7 +1093,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
         </div>
 
         {/* Body Grid */}
-        <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-4 grid grid-cols-1 lg:grid-cols-[380px_minmax(0,1fr)] gap-4 items-start">
+        <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-4 grid grid-cols-1 lg:grid-cols-[390px_minmax(0,1fr)] gap-4 items-start">
           {/* LEFT COLUMN */}
           <div className="flex flex-col gap-3 min-w-0">
             {/* Connection & Provider Config Card */}
@@ -1084,12 +1222,23 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                     <label className="text-[11px] font-medium text-zinc-400">API Base URL</label>
                     <input
                       type="text"
+                      disabled={isRunning}
                       value={config.cohere.url}
                       onChange={e => updateConfig(prev => ({ ...prev, cohere: { ...prev.cohere, url: e.target.value } }))}
-                      onBlur={() => void runHealthCheck('cohere', false)}
+                      onBlur={() => {
+                        const changed = config.cohere.url.trim() !== lastCheckedUrlsRef.current.cohere.trim();
+                        if (changed && config.cohere.apiKey.trim()) {
+                          setStatusMsg({
+                            msg: 'URL changed — click the health pill to verify connection.',
+                            tone: 'idle',
+                          });
+                        } else {
+                          void runHealthCheck('cohere', false);
+                        }
+                      }}
                       placeholder="http://127.0.0.1:8000"
                       spellCheck={false}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500 disabled:opacity-50"
                     />
                   </div>
 
@@ -1135,7 +1284,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                       </select>
                       <button
                         type="button"
-                        disabled={switchingCohereModel}
+                        disabled={switchingCohereModel || isRunning}
                         onClick={() => void handleSwitchCohereModel()}
                         className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-xs font-medium text-zinc-200 disabled:opacity-50"
                       >
@@ -1357,12 +1506,13 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                     <label className="text-[11px] font-medium text-zinc-400">API Base URL</label>
                     <input
                       type="text"
+                      disabled={isRunning}
                       value={config.whisperx.url}
                       onChange={e => updateConfig(prev => ({ ...prev, whisperx: { ...prev.whisperx, url: e.target.value } }))}
                       onBlur={() => void runHealthCheck('whisperx', false)}
                       placeholder="http://127.0.0.1:8765"
                       spellCheck={false}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500 disabled:opacity-50"
                     />
                   </div>
 
@@ -1370,6 +1520,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                     <div className="flex flex-col gap-1">
                       <label className="text-[11px] font-medium text-zinc-400">API Version</label>
                       <select
+                        disabled={isRunning}
                         value={config.whisperx.apiMode}
                         onChange={e =>
                           updateConfig(prev => ({
@@ -1377,7 +1528,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                             whisperx: { ...prev.whisperx, apiMode: e.target.value as 'v1' | 'v2' },
                           }))
                         }
-                        className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 focus:outline-none focus:border-purple-500"
+                        className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 focus:outline-none focus:border-purple-500 disabled:opacity-50"
                       >
                         <option value="v2">v2 · Async (progress)</option>
                         <option value="v1">v1 · Sync (OpenAI)</option>
@@ -1576,6 +1727,470 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                   )}
                 </div>
               )}
+
+              {/* SPEECH.CPP LOCAL */}
+              {config.provider === 'speechcpp' && (
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[11px] font-medium text-zinc-400">
+                      API Base URL <span className="text-zinc-600 font-normal">(speech serve)</span>
+                    </label>
+                    <input
+                      type="text"
+                      disabled={isRunning}
+                      value={config.speechcpp.url}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setSpeechCppServerInfo(null);
+                        updateConfig(prev => ({ ...prev, speechcpp: { ...prev.speechcpp, url: val } }));
+                      }}
+                      onBlur={() => {
+                        const trimmed = config.speechcpp.url.trim() || 'http://127.0.0.1:8080';
+                        if (trimmed !== config.speechcpp.url) {
+                          updateConfig(prev => ({ ...prev, speechcpp: { ...prev.speechcpp, url: trimmed } }));
+                        }
+                        const changed = trimmed !== lastCheckedUrlsRef.current.speechcpp.trim();
+                        if (changed && config.speechcpp.apiKey.trim()) {
+                          setStatusMsg({
+                            msg: 'URL changed — click the health pill to verify connection.',
+                            tone: 'idle',
+                          });
+                        } else {
+                          void runHealthCheck('speechcpp', false);
+                        }
+                      }}
+                      placeholder="http://127.0.0.1:8080"
+                      spellCheck={false}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500 disabled:opacity-50"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[11px] font-medium text-zinc-400">
+                      API Key <span className="text-zinc-600 font-normal">(optional Bearer for proxy)</span>
+                    </label>
+                    <div className="flex gap-1.5">
+                      <input
+                        type={showSpeechCppKey ? 'text' : 'password'}
+                        value={config.speechcpp.apiKey}
+                        onChange={e => updateConfig(prev => ({ ...prev, speechcpp: { ...prev.speechcpp, apiKey: e.target.value } }))}
+                        onBlur={() => void runHealthCheck('speechcpp', false)}
+                        placeholder="Leave blank for local speech serve"
+                        autoComplete="off"
+                        spellCheck={false}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSpeechCppKey(v => !v)}
+                        className="px-2 rounded-lg bg-zinc-900 border border-white/10 text-zinc-400 hover:text-white"
+                        title={showSpeechCppKey ? 'Hide key' : 'Show key'}
+                      >
+                        {showSpeechCppKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </div>
+                    <p className="text-[10px] text-zinc-500">Key is kept in memory only (not saved to localStorage).</p>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[11px] font-medium text-zinc-400">
+                      Recognition Model <span className="text-zinc-600 font-normal">(GET /v1/models)</span>
+                    </label>
+                    <div className="flex gap-1.5">
+                      <select
+                        disabled={isRunning}
+                        value={config.speechcpp.model}
+                        onChange={e => updateConfig(prev => ({ ...prev, speechcpp: { ...prev.speechcpp, model: e.target.value } }))}
+                        className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 focus:outline-none focus:border-purple-500 disabled:opacity-50"
+                      >
+                        {speechCppModels.map(m => (
+                          <option key={m.value || '__auto__'} value={m.value}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={isRunning || checkingHealth}
+                        onClick={() => void runHealthCheck('speechcpp', true)}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-300 hover:text-white disabled:opacity-50"
+                        title="Refresh active models from /v1/models"
+                        aria-label="Refresh speech.cpp models"
+                      >
+                        <RefreshCw size={13} className={checkingHealth ? 'animate-spin' : ''} />
+                      </button>
+                    </div>
+
+                    {/* Active Server Capability Summary */}
+                    {speechCppServerInfo?.checked && (
+                      <div className="rounded-lg border border-white/10 bg-zinc-900/80 px-2.5 py-1.5 text-[11px] flex flex-wrap items-center gap-1.5">
+                        {scRec ? (
+                          <>
+                            <span className="font-mono font-semibold text-zinc-100">{scRec.id}</span>
+                            {(scRec.weightType || scRec.device) && (
+                              <span className="text-zinc-500">
+                                ({[scRec.weightType, scRec.device].filter(Boolean).join(' · ')})
+                              </span>
+                            )}
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                                scHasTimestamps
+                                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                                  : 'border-white/10 bg-zinc-800 text-zinc-400'
+                              }`}
+                            >
+                              {scHasTimestamps ? 'Timestamps ✓' : 'Untimed text'}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                                speechCppServerInfo.hasDetection
+                                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                                  : 'border-white/10 bg-zinc-800 text-zinc-400'
+                              }`}
+                            >
+                              {speechCppServerInfo.hasDetection ? 'VAD ✓' : 'No VAD'}
+                            </span>
+                            {scHasSpeakers && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-medium border border-purple-500/30 bg-purple-500/10 text-purple-300">
+                                Diarize ✓
+                              </span>
+                            )}
+                            {speechCppServerInfo.hasEnhancement && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-medium border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
+                                Enhance ✓
+                              </span>
+                            )}
+                          </>
+                        ) : speechCppServerInfo.genericModels.length > 0 ? (
+                          <span className="text-zinc-300">
+                            {speechCppServerInfo.genericModels.length} OpenAI-compatible model
+                            {speechCppServerInfo.genericModels.length === 1 ? '' : 's'} listed.
+                          </span>
+                        ) : (
+                          <span className="text-amber-300 leading-snug">
+                            No recognition model loaded yet. Pass an ASR model to{' '}
+                            <code className="px-1 py-0.5 rounded bg-zinc-950 font-mono text-[10px]">speech serve</code> or
+                            pick one at{' '}
+                            <code className="px-1 py-0.5 rounded bg-zinc-950 font-mono text-[10px]">
+                              {speechCppServerInfo.baseUrl}/
+                            </code>
+                            .
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Start Server Command Helper */}
+                    <div className="rounded-lg border border-white/10 bg-zinc-900/60 p-2 flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-400">
+                        <span className="inline-flex items-center gap-1 font-medium">
+                          <Terminal size={11} className="text-orange-400" />
+                          Start server (with CORS):
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyServeCommand()}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[10px] text-zinc-200"
+                          title="Copy speech serve command"
+                        >
+                          {copiedServeCmd ? <Check size={10} className="text-emerald-400" /> : <Copy size={10} />}
+                          {copiedServeCmd ? 'Copied' : 'Copy'}
+                        </button>
+                      </div>
+                      <code className="block px-2 py-1 rounded bg-zinc-950 border border-white/5 text-[10.5px] font-mono text-orange-200 break-all select-all">
+                        {speechCppServeCmd}
+                      </code>
+                    </div>
+
+                    <p
+                      className={`text-[10px] leading-relaxed rounded-md px-2 py-1 ${
+                        speechCppHttpsMix
+                          ? 'border border-amber-500/30 bg-amber-500/10 text-amber-200'
+                          : 'text-zinc-500 px-0 py-0'
+                      }`}
+                    >
+                      <b className={speechCppHttpsMix ? 'text-amber-300' : 'text-zinc-400'}>HTTPS → local HTTP:</b> use{' '}
+                      <code className="font-mono">127.0.0.1</code>, allow browser <b>Local network</b> prompt
+                      (Chrome/Edge), disable <b>Brave Shields</b> (Safari blocks HTTP on HTTPS).
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[11px] font-medium text-zinc-400">Language</label>
+                      <select
+                        value={config.speechcpp.language}
+                        onChange={e =>
+                          updateConfig(prev => ({ ...prev, speechcpp: { ...prev.speechcpp, language: e.target.value } }))
+                        }
+                        className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 focus:outline-none focus:border-purple-500"
+                      >
+                        {SPEECHCPP_LANGUAGES.map(l => (
+                          <option key={l.value} value={l.value}>
+                            {l.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label
+                        className="text-[11px] font-medium text-zinc-400"
+                        title="chunking_strategy: transcribe speech regions using a loaded detection model (e.g. silero-vad)"
+                      >
+                        VAD Chunking
+                      </label>
+                      <select
+                        value={config.speechcpp.vadMode}
+                        onChange={e =>
+                          updateConfig(prev => ({
+                            ...prev,
+                            speechcpp: { ...prev.speechcpp, vadMode: e.target.value as SpeechCppVadMode },
+                          }))
+                        }
+                        className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 focus:outline-none focus:border-purple-500"
+                      >
+                        <option value="auto_detect">Auto (use VAD if loaded)</option>
+                        <option value="auto">server_vad (default)</option>
+                        <option value="server_vad">server_vad (custom)</option>
+                        <option value="off">Off (whole audio)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {config.speechcpp.vadMode === 'server_vad' && (
+                    <div className="rounded-lg border border-white/10 bg-zinc-900/60 p-2.5 flex flex-col gap-2">
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="flex flex-col gap-1">
+                          <label className="text-[10px] text-zinc-500">threshold (0–1)</label>
+                          <input
+                            type="number"
+                            min={0.05}
+                            max={0.95}
+                            step={0.05}
+                            value={config.speechcpp.vadThreshold}
+                            onChange={e =>
+                              updateConfig(prev => ({
+                                ...prev,
+                                speechcpp: {
+                                  ...prev.speechcpp,
+                                  vadThreshold: clampNum(parseFloat(e.target.value), 0.05, 0.95, 0.5),
+                                },
+                              }))
+                            }
+                            className="px-2 py-1 rounded bg-zinc-950 border border-white/10 text-xs font-mono text-zinc-200"
+                          />
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <label className="text-[10px] text-zinc-500">prefix_padding_ms</label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={2000}
+                            step={50}
+                            value={config.speechcpp.vadPrefixPaddingMs}
+                            onChange={e =>
+                              updateConfig(prev => ({
+                                ...prev,
+                                speechcpp: {
+                                  ...prev.speechcpp,
+                                  vadPrefixPaddingMs: Math.round(
+                                    clampNum(parseInt(e.target.value, 10), 0, 2000, 300)
+                                  ),
+                                },
+                              }))
+                            }
+                            className="px-2 py-1 rounded bg-zinc-950 border border-white/10 text-xs font-mono text-zinc-200"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[10px] text-zinc-500">silence_duration_ms</label>
+                        <input
+                          type="number"
+                          min={100}
+                          max={5000}
+                          step={50}
+                          value={config.speechcpp.vadSilenceDurationMs}
+                          onChange={e =>
+                            updateConfig(prev => ({
+                              ...prev,
+                              speechcpp: {
+                                ...prev.speechcpp,
+                                vadSilenceDurationMs: Math.round(
+                                  clampNum(parseInt(e.target.value, 10), 100, 5000, 500)
+                                ),
+                              },
+                            }))
+                          }
+                          className="px-2 py-1 rounded bg-zinc-950 border border-white/10 text-xs font-mono text-zinc-200"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="flex flex-col gap-1">
+                      <label
+                        className="text-[11px] font-medium text-zinc-400"
+                        title="Supported by Cohere Transcribe (verbatim / clean) and Haas v1.5 (verbatim / intended)"
+                      >
+                        Transcript Mode
+                      </label>
+                      <select
+                        value={config.speechcpp.transcriptMode}
+                        onChange={e =>
+                          updateConfig(prev => ({
+                            ...prev,
+                            speechcpp: {
+                              ...prev.speechcpp,
+                              transcriptMode: e.target.value as SpeechCppTranscriptMode,
+                            },
+                          }))
+                        }
+                        className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 focus:outline-none focus:border-purple-500"
+                      >
+                        <option value="">Model default</option>
+                        <option value="verbatim">verbatim</option>
+                        <option value="clean">clean (Cohere)</option>
+                        <option value="intended">intended (Haas v1.5)</option>
+                      </select>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label
+                        className="text-[11px] font-medium text-zinc-400"
+                        title="Supported by ReazonSpeech v2 (beam / greedy)"
+                      >
+                        Decoding
+                      </label>
+                      <select
+                        value={config.speechcpp.decoding}
+                        onChange={e =>
+                          updateConfig(prev => ({
+                            ...prev,
+                            speechcpp: { ...prev.speechcpp, decoding: e.target.value as SpeechCppDecodingMode },
+                          }))
+                        }
+                        className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 focus:outline-none focus:border-purple-500"
+                      >
+                        <option value="">Model default</option>
+                        <option value="beam">beam</option>
+                        <option value="greedy">greedy (faster)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-x-3 gap-y-1.5 text-xs text-zinc-300">
+                    <label
+                      className={`inline-flex items-center gap-1.5 cursor-pointer ${
+                        config.speechcpp.diarize ? 'opacity-50' : ''
+                      }`}
+                      title="Request word and segment timestamps via verbose_json (automatically falls back when the loaded model is untimed, e.g. Qwen3-ASR)"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={config.speechcpp.wordTimestamps}
+                        disabled={config.speechcpp.diarize}
+                        onChange={e =>
+                          updateConfig(prev => ({
+                            ...prev,
+                            speechcpp: { ...prev.speechcpp, wordTimestamps: e.target.checked },
+                          }))
+                        }
+                        className="accent-orange-500"
+                      />
+                      Word &amp; segment timestamps
+                    </label>
+                    <label
+                      className="inline-flex items-center gap-1.5 cursor-pointer"
+                      title="Request speaker labels (A, B, ...) via diarized_json (requires nemotron-3-diarization + silero-vad, or nemotron-3.5-transcribe)"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={config.speechcpp.diarize}
+                        onChange={e =>
+                          updateConfig(prev => ({
+                            ...prev,
+                            speechcpp: { ...prev.speechcpp, diarize: e.target.checked },
+                          }))
+                        }
+                        className="accent-orange-500"
+                      />
+                      Speaker diarization
+                    </label>
+                  </div>
+
+                  <details className="rounded-lg border border-white/10 bg-zinc-900/50 px-2.5 py-2">
+                    <summary className="text-[11px] font-semibold text-zinc-400 cursor-pointer select-none">
+                      Advanced Options (Prompt, Noise Reduction, Keywords)
+                    </summary>
+                    <div className="flex flex-col gap-2 mt-2.5">
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[10px] text-zinc-500">
+                          Prompt <span className="text-zinc-600">(Qwen3-ASR, Nemotron, ZONOS3)</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={config.speechcpp.prompt}
+                          onChange={e =>
+                            updateConfig(prev => ({
+                              ...prev,
+                              speechcpp: { ...prev.speechcpp, prompt: e.target.value },
+                            }))
+                          }
+                          placeholder="Names, terms, or song context..."
+                          className="px-2 py-1 rounded bg-zinc-950 border border-white/10 text-xs text-zinc-200 focus:outline-none focus:border-purple-500"
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[10px] text-zinc-500">
+                          Noise Reduction <span className="text-zinc-600">(requires enhance model)</span>
+                        </label>
+                        <select
+                          value={config.speechcpp.noiseReduction}
+                          onChange={e =>
+                            updateConfig(prev => ({
+                              ...prev,
+                              speechcpp: {
+                                ...prev.speechcpp,
+                                noiseReduction: e.target.value as SpeechCppNoiseReduction,
+                              },
+                            }))
+                          }
+                          className="px-2 py-1 rounded bg-zinc-950 border border-white/10 text-xs text-zinc-200 focus:outline-none focus:border-purple-500"
+                        >
+                          <option value="">Off</option>
+                          <option value="near_field">near_field</option>
+                          <option value="far_field">far_field</option>
+                        </select>
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[10px] text-zinc-500">
+                          Custom Keywords <span className="text-zinc-600">(Haas, one per line; disables timestamps)</span>
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={config.speechcpp.keywords}
+                          onChange={e =>
+                            updateConfig(prev => ({
+                              ...prev,
+                              speechcpp: { ...prev.speechcpp, keywords: e.target.value },
+                            }))
+                          }
+                          placeholder="Haas=ハース,ハウス"
+                          className="px-2 py-1 rounded bg-zinc-950 border border-white/10 text-xs font-mono text-zinc-200 focus:outline-none focus:border-purple-500 resize-y"
+                        />
+                      </div>
+                    </div>
+                  </details>
+
+                  <p className="text-[10.5px] text-zinc-500 leading-relaxed flex gap-1.5 items-start">
+                    <Info size={12} className="shrink-0 mt-0.5 text-zinc-500" />
+                    Non-WAV audio (MP3, FLAC, M4A, OGG…) and files &gt;24 MB are automatically converted to 16-bit mono WAV in your browser.
+                  </p>
+                </div>
+              )}
             </section>
 
             {/* Audio Input Card */}
@@ -1584,7 +2199,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
               <input
                 ref={audioInputRef}
                 type="file"
-                accept="audio/*,video/*,.wav,.m4a,.mp3,.flac,.ogg,.opus,.aac,.mp4,.mkv,.mov,.webm,.avi"
+                accept="audio/*,video/*,.wav,.m4a,.mp3,.flac,.ogg,.opus,.aac,.aif,.aiff,.mp4,.mkv,.mov,.webm,.avi"
                 className="hidden"
                 onChange={e => {
                   const f = e.target.files?.[0];
@@ -1804,7 +2419,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                   </span>
                   {activeResult.elapsed && (
                     <span>
-                      Time: <b className="text-zinc-100">{activeResult.elapsed}s</b>
+                      Time: <b className="text-zinc-100">{activeResult.elapsed === '—' ? '—' : `${activeResult.elapsed}s`}</b>
                     </span>
                   )}
                 </div>
@@ -1825,7 +2440,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                 </div>
               )}
 
-              {/* Line Break Rules (Cohere & WhisperX) */}
+              {/* Line Break Rules (Cohere, WhisperX & speech.cpp) */}
               {config.provider !== 'gemini' && (
                 <div className="rounded-lg bg-zinc-900 border border-white/10 p-2.5 flex flex-col gap-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
@@ -1841,6 +2456,19 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                           className="accent-orange-500"
                         />
                         Keep WhisperX segments
+                      </label>
+                    )}
+                    {config.provider === 'speechcpp' && (
+                      <label className="inline-flex items-center gap-1.5 normal-case font-medium text-zinc-300 cursor-pointer text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={config.speechcpp.keepSegments}
+                          onChange={e =>
+                            updateConfig(prev => ({ ...prev, speechcpp: { ...prev.speechcpp, keepSegments: e.target.checked } }))
+                          }
+                          className="accent-orange-500"
+                        />
+                        Keep speech.cpp segments
                       </label>
                     )}
                   </div>
@@ -1984,6 +2612,15 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                       <label className="inline-flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer">
                         <input
                           type="checkbox"
+                          checked={config.autoScroll}
+                          onChange={e => updateConfig(prev => ({ ...prev, autoScroll: e.target.checked }))}
+                          className="accent-purple-500"
+                        />
+                        Auto-scroll
+                      </label>
+                      <label className="inline-flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer">
+                        <input
+                          type="checkbox"
                           checked={config.showLineTs}
                           onChange={e => updateConfig(prev => ({ ...prev, showLineTs: e.target.checked }))}
                           className="accent-purple-500"
@@ -2016,7 +2653,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                         No <b className="text-zinc-300">{getProviderLabel(config.provider)}</b> result yet.
                       </p>
                       <p className="text-[11px] text-zinc-600 max-w-sm">
-                        Configure your provider, select or record audio, and click <b className="text-zinc-400">Run Transcription</b> (or import Raw JSON from Cohere / WhisperX).
+                        Configure your provider, select or record audio, and click <b className="text-zinc-400">Run Transcription</b> (or import Raw JSON from Cohere / WhisperX / speech.cpp).
                       </p>
                     </div>
                   ) : (
@@ -2025,6 +2662,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                       return (
                         <div
                           key={idx}
+                          data-preview-active={isLineActive ? 'true' : undefined}
                           className={`flex items-start gap-2 px-2 py-1.5 rounded-md transition-colors ${
                             isLineActive ? 'bg-purple-500/15 border border-purple-500/30' : 'hover:bg-white/5 border border-transparent'
                           }`}
@@ -2164,7 +2802,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
             <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <FileCode size={16} className="text-orange-400" />
-                Import Raw JSON (Cohere / WhisperX)
+                Import Raw JSON (Cohere / WhisperX / speech.cpp)
               </h3>
               <button onClick={() => setShowImportJson(false)} className="p-1 text-zinc-400 hover:text-white rounded">
                 <X size={16} />
@@ -2173,7 +2811,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
             <div className="p-4 flex flex-col gap-3 overflow-y-auto">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] text-zinc-400">
-                  Supports Cohere Transcribe 2 and WhisperX v1/v2 JSON outputs.
+                  Supports Cohere Transcribe 2, WhisperX v1/v2, and speech.cpp (<code>verbose_json</code>, <code>diarized_json</code>, <code>speech asr --format json</code>) outputs.
                 </span>
                 <div>
                   <input

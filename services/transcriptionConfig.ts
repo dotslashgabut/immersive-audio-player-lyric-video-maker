@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 
-export type TranscriptionProvider = 'gemini' | 'cohere' | 'whisperx';
+export type TranscriptionProvider = 'gemini' | 'cohere' | 'whisperx' | 'speechcpp';
 
 export interface GeminiTranscribeConfig {
   apiKey: string;
@@ -41,6 +41,30 @@ export interface WhisperXTranscribeConfig {
   keepSegments: boolean;
 }
 
+export type SpeechCppVadMode = 'auto_detect' | 'auto' | 'server_vad' | 'off';
+export type SpeechCppTranscriptMode = '' | 'verbatim' | 'clean' | 'intended';
+export type SpeechCppDecodingMode = '' | 'beam' | 'greedy';
+export type SpeechCppNoiseReduction = '' | 'near_field' | 'far_field';
+
+export interface SpeechCppTranscribeConfig {
+  url: string;
+  apiKey: string;
+  model: string;
+  language: string;
+  vadMode: SpeechCppVadMode;
+  vadThreshold: number;
+  vadPrefixPaddingMs: number;
+  vadSilenceDurationMs: number;
+  transcriptMode: SpeechCppTranscriptMode;
+  decoding: SpeechCppDecodingMode;
+  wordTimestamps: boolean;
+  diarize: boolean;
+  noiseReduction: SpeechCppNoiseReduction;
+  prompt: string;
+  keywords: string;
+  keepSegments: boolean;
+}
+
 export interface LineBreakOptions {
   pauseGap: number;
   maxWords: number;
@@ -53,6 +77,7 @@ export interface TranscriptionConfig {
   gemini: GeminiTranscribeConfig;
   cohere: CohereTranscribeConfig;
   whisperx: WhisperXTranscribeConfig;
+  speechcpp: SpeechCppTranscribeConfig;
   lineBreak: LineBreakOptions;
   showLineTs: boolean;
   showWordTs: boolean;
@@ -67,24 +92,28 @@ export const TRANSCRIBE_CFG_EVENT = 'iap-transcribe-cfg-changed';
 export const TRANSCRIBE_MODELS_CACHE_KEY = 'iap_transcribe_models_cache';
 
 // API keys are intentionally kept in memory only and never persisted to Web Storage.
-const memoryApiKeys: { gemini: string; cohere: string } = {
+const memoryApiKeys: { gemini: string; cohere: string; speechcpp: string } = {
   gemini: '',
   cohere: '',
+  speechcpp: '',
 };
 
-type StoredTranscriptionConfig = Omit<TranscriptionConfig, 'gemini' | 'cohere'> & {
+type StoredTranscriptionConfig = Omit<TranscriptionConfig, 'gemini' | 'cohere' | 'speechcpp'> & {
   gemini: Omit<GeminiTranscribeConfig, 'apiKey'>;
   cohere: Omit<CohereTranscribeConfig, 'apiKey'>;
+  speechcpp: Omit<SpeechCppTranscribeConfig, 'apiKey'>;
   defaultsVersion?: number;
 };
 
 function sanitizeConfigForStorage(cfg: TranscriptionConfig): StoredTranscriptionConfig {
   const { apiKey: _geminiApiKey, ...geminiRest } = cfg.gemini;
   const { apiKey: _cohereApiKey, ...cohereRest } = cfg.cohere;
+  const { apiKey: _speechcppApiKey, ...speechcppRest } = cfg.speechcpp;
   return {
     ...cfg,
     gemini: geminiRest,
     cohere: cohereRest,
+    speechcpp: speechcppRest,
     defaultsVersion: TRANSCRIBE_DEFAULTS_VERSION,
   };
 }
@@ -119,6 +148,10 @@ export function purgeLegacyApiKeysFromStorage(): void {
     }
     if (raw.cohere && typeof raw.cohere === 'object' && 'apiKey' in raw.cohere) {
       delete raw.cohere.apiKey;
+      dirty = true;
+    }
+    if (raw.speechcpp && typeof raw.speechcpp === 'object' && 'apiKey' in raw.speechcpp) {
+      delete raw.speechcpp.apiKey;
       dirty = true;
     }
     if (dirty) {
@@ -198,9 +231,53 @@ export const WHISPERX_LANGUAGES = [
   { value: 'hi', label: 'Hindi (hi)' },
 ];
 
+export const SPEECHCPP_LANGUAGES = [
+  { value: 'auto', label: 'Auto-detect' },
+  { value: 'en', label: 'English (en)' },
+  { value: 'ja', label: 'Japanese (ja)' },
+  { value: 'zh', label: 'Chinese (zh)' },
+  { value: 'yue', label: 'Cantonese (yue)' },
+  { value: 'ko', label: 'Korean (ko)' },
+  { value: 'id', label: 'Indonesian (id)' },
+  { value: 'ms', label: 'Malay (ms)' },
+  { value: 'th', label: 'Thai (th)' },
+  { value: 'vi', label: 'Vietnamese (vi)' },
+  { value: 'fil', label: 'Filipino (fil)' },
+  { value: 'ar', label: 'Arabic (ar)' },
+  { value: 'hi', label: 'Hindi (hi)' },
+  { value: 'fa', label: 'Persian (fa)' },
+  { value: 'tr', label: 'Turkish (tr)' },
+  { value: 'ru', label: 'Russian (ru)' },
+  { value: 'uk', label: 'Ukrainian (uk)' },
+  { value: 'de', label: 'German (de)' },
+  { value: 'fr', label: 'French (fr)' },
+  { value: 'es', label: 'Spanish (es)' },
+  { value: 'pt', label: 'Portuguese (pt)' },
+  { value: 'it', label: 'Italian (it)' },
+  { value: 'nl', label: 'Dutch (nl)' },
+  { value: 'pl', label: 'Polish (pl)' },
+  { value: 'cs', label: 'Czech (cs)' },
+  { value: 'sv', label: 'Swedish (sv)' },
+  { value: 'da', label: 'Danish (da)' },
+  { value: 'fi', label: 'Finnish (fi)' },
+  { value: 'el', label: 'Greek (el)' },
+  { value: 'ro', label: 'Romanian (ro)' },
+  { value: 'hu', label: 'Hungarian (hu)' },
+  { value: 'bg', label: 'Bulgarian (bg)' },
+  { value: 'hr', label: 'Croatian (hr)' },
+  { value: 'sk', label: 'Slovak (sk)' },
+  { value: 'sl', label: 'Slovenian (sl)' },
+  { value: 'lt', label: 'Lithuanian (lt)' },
+  { value: 'lv', label: 'Latvian (lv)' },
+  { value: 'et', label: 'Estonian (et)' },
+  { value: 'mk', label: 'Macedonian (mk)' },
+];
+
 export interface CachedModelsMap {
   gemini?: { value: string; label: string }[];
   whisperx?: { value: string; label: string; cached?: boolean }[];
+  speechcpp?: { value: string; label: string }[];
+  speechcppActiveId?: string;
 }
 
 export function createDefaultTranscriptionConfig(): TranscriptionConfig {
@@ -242,6 +319,24 @@ export function createDefaultTranscriptionConfig(): TranscriptionConfig {
       maxSpeakers: 0,
       keepSegments: false,
     },
+    speechcpp: {
+      url: 'http://127.0.0.1:8080',
+      apiKey: '',
+      model: '',
+      language: 'auto',
+      vadMode: 'auto_detect',
+      vadThreshold: 0.5,
+      vadPrefixPaddingMs: 300,
+      vadSilenceDurationMs: 500,
+      transcriptMode: '',
+      decoding: '',
+      wordTimestamps: true,
+      diarize: false,
+      noiseReduction: '',
+      prompt: '',
+      keywords: '',
+      keepSegments: false,
+    },
     lineBreak: {
       pauseGap: 0.6,
       maxWords: 10,
@@ -263,6 +358,7 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
   const defaults = createDefaultTranscriptionConfig();
   defaults.gemini.apiKey = memoryApiKeys.gemini;
   defaults.cohere.apiKey = memoryApiKeys.cohere;
+  defaults.speechcpp.apiKey = memoryApiKeys.speechcpp;
 
   purgeLegacyApiKeysFromStorage();
 
@@ -272,7 +368,10 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
     const needsDefaultsMigration = Boolean(rawStr) && raw.defaultsVersion !== TRANSCRIBE_DEFAULTS_VERSION;
 
     let provider: TranscriptionProvider =
-      raw.provider === 'cohere' || raw.provider === 'whisperx' || raw.provider === 'gemini'
+      raw.provider === 'cohere' ||
+      raw.provider === 'whisperx' ||
+      raw.provider === 'speechcpp' ||
+      raw.provider === 'gemini'
         ? raw.provider
         : defaults.provider;
 
@@ -297,6 +396,49 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
       apiKey: memoryApiKeys.cohere,
     };
 
+    const rawSc: Partial<SpeechCppTranscribeConfig> =
+      raw.speechcpp && typeof raw.speechcpp === 'object' ? raw.speechcpp : {};
+    const mergedSpeechCpp: SpeechCppTranscribeConfig = {
+      url: typeof rawSc.url === 'string' && rawSc.url.trim() ? rawSc.url.trim() : defaults.speechcpp.url,
+      apiKey: memoryApiKeys.speechcpp,
+      model: typeof rawSc.model === 'string' ? rawSc.model : defaults.speechcpp.model,
+      language: typeof rawSc.language === 'string' && rawSc.language ? rawSc.language : defaults.speechcpp.language,
+      vadMode:
+        rawSc.vadMode === 'auto_detect' ||
+        rawSc.vadMode === 'auto' ||
+        rawSc.vadMode === 'server_vad' ||
+        rawSc.vadMode === 'off'
+          ? rawSc.vadMode
+          : defaults.speechcpp.vadMode,
+      vadThreshold: clampNum(Number(rawSc.vadThreshold), 0.05, 0.95, defaults.speechcpp.vadThreshold),
+      vadPrefixPaddingMs: Math.round(
+        clampNum(Number(rawSc.vadPrefixPaddingMs), 0, 2000, defaults.speechcpp.vadPrefixPaddingMs)
+      ),
+      vadSilenceDurationMs: Math.round(
+        clampNum(Number(rawSc.vadSilenceDurationMs), 100, 5000, defaults.speechcpp.vadSilenceDurationMs)
+      ),
+      transcriptMode:
+        rawSc.transcriptMode === '' ||
+        rawSc.transcriptMode === 'verbatim' ||
+        rawSc.transcriptMode === 'clean' ||
+        rawSc.transcriptMode === 'intended'
+          ? rawSc.transcriptMode
+          : defaults.speechcpp.transcriptMode,
+      decoding:
+        rawSc.decoding === '' || rawSc.decoding === 'beam' || rawSc.decoding === 'greedy'
+          ? rawSc.decoding
+          : defaults.speechcpp.decoding,
+      wordTimestamps: rawSc.wordTimestamps !== undefined ? Boolean(rawSc.wordTimestamps) : defaults.speechcpp.wordTimestamps,
+      diarize: Boolean(rawSc.diarize),
+      noiseReduction:
+        rawSc.noiseReduction === '' || rawSc.noiseReduction === 'near_field' || rawSc.noiseReduction === 'far_field'
+          ? rawSc.noiseReduction
+          : defaults.speechcpp.noiseReduction,
+      prompt: typeof rawSc.prompt === 'string' ? rawSc.prompt : '',
+      keywords: typeof rawSc.keywords === 'string' ? rawSc.keywords : '',
+      keepSegments: Boolean(rawSc.keepSegments),
+    };
+
     const mergedLineBreak: LineBreakOptions = {
       pauseGap: clampNum(Number(raw.lineBreak?.pauseGap), 0.2, 2.0, defaults.lineBreak.pauseGap),
       maxWords: Math.round(clampNum(Number(raw.lineBreak?.maxWords), 2, 40, defaults.lineBreak.maxWords)),
@@ -309,6 +451,7 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
       gemini: mergedGemini,
       cohere: mergedCohere,
       whisperx: { ...defaults.whisperx, ...(raw.whisperx || {}) },
+      speechcpp: mergedSpeechCpp,
       lineBreak: mergedLineBreak,
       showLineTs: raw.showLineTs !== undefined ? Boolean(raw.showLineTs) : defaults.showLineTs,
       showWordTs: raw.showWordTs !== undefined ? Boolean(raw.showWordTs) : defaults.showWordTs,
@@ -332,6 +475,7 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
 export function saveTranscriptionConfig(cfg: TranscriptionConfig): void {
   memoryApiKeys.gemini = cfg.gemini.apiKey || '';
   memoryApiKeys.cohere = cfg.cohere.apiKey || '';
+  memoryApiKeys.speechcpp = cfg.speechcpp.apiKey || '';
 
   try {
     localStorage.setItem(TRANSCRIBE_CFG_KEY, JSON.stringify(sanitizeConfigForStorage(cfg)));
@@ -390,12 +534,14 @@ export function resolveGeminiApiKey(configKey?: string): string {
 export function getProviderLabel(provider: TranscriptionProvider): string {
   if (provider === 'cohere') return 'Cohere Transcribe 2';
   if (provider === 'whisperx') return 'WhisperX Local';
+  if (provider === 'speechcpp') return 'speech.cpp';
   return 'Gemini AI';
 }
 
 export function getProviderShortLabel(provider: TranscriptionProvider): string {
   if (provider === 'cohere') return 'Cohere 2';
   if (provider === 'whisperx') return 'WhisperX';
+  if (provider === 'speechcpp') return 'speech.cpp';
   return 'Gemini';
 }
 
@@ -422,6 +568,36 @@ export function getWhisperXModelOptions(
   const list = [...base];
   if (currentModel && !list.some(m => m.value === currentModel)) {
     list.unshift({ value: currentModel, label: currentModel });
+  }
+  return list;
+}
+
+export function getSpeechCppModelOptions(
+  cached?: { value: string; label: string }[],
+  activeRecognitionId?: string,
+  currentModel?: string
+): { value: string; label: string }[] {
+  const autoLabel = activeRecognitionId
+    ? `Auto (${activeRecognitionId})`
+    : 'Auto (server active model)';
+  const list: { value: string; label: string }[] = [{ value: '', label: autoLabel }];
+  const seen = new Set<string>(['']);
+
+  if (activeRecognitionId && !seen.has(activeRecognitionId)) {
+    seen.add(activeRecognitionId);
+    list.push({ value: activeRecognitionId, label: activeRecognitionId });
+  }
+  if (Array.isArray(cached)) {
+    for (const m of cached) {
+      if (m.value && !seen.has(m.value)) {
+        seen.add(m.value);
+        list.push({ value: m.value, label: m.label || m.value });
+      }
+    }
+  }
+  if (currentModel && !seen.has(currentModel)) {
+    seen.add(currentModel);
+    list.push({ value: currentModel, label: `${currentModel} (saved)` });
   }
   return list;
 }
