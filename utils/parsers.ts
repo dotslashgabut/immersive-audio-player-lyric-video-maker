@@ -1299,7 +1299,7 @@ export const parseJSON = (jsonContent: string): LyricLine[] => {
       return normalizeLyricWordEndTimes(deduplicateConsecutiveSongParts(attached));
     }
 
-    // 4. Raw transcription JSON (Cohere Transcribe 2, WhisperX v1/v2, or Gemini)
+    // 4. Raw transcription JSON (Cohere Transcribe 2, WhisperX v1/v2, speech.cpp, or Gemini)
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const target = parsed.result && typeof parsed.result === 'object' && !Array.isArray(parsed.result)
         ? parsed.result
@@ -1307,10 +1307,11 @@ export const parseJSON = (jsonContent: string): LyricLine[] => {
       const looksLikeTranscript =
         (Array.isArray(target.segments) && target.segments.length > 0) ||
         (Array.isArray(target.words) && target.words.length > 0) ||
+        (Array.isArray(target.tokens) && target.tokens.length > 0) ||
         (typeof target.text === 'string' && target.text.trim().length > 0);
       if (looksLikeTranscript) {
-        const normalized = detectAndNormalizeRawJson(parsed);
         const cfg = loadTranscriptionConfig();
+        const normalized = detectAndNormalizeRawJson(parsed, '', cfg.provider);
         const isGemini = normalized.raw?.provider === 'gemini' ||
           (Array.isArray(target.segments) && target.segments[0]?.startTime !== undefined && target.segments[0]?.start === undefined);
         const converted = isGemini
@@ -1325,7 +1326,8 @@ export const parseJSON = (jsonContent: string): LyricLine[] => {
           : normalizedResultToLyricLines(
               normalized,
               cfg.lineBreak,
-              normalized.provider === 'whisperx' && cfg.whisperx.keepSegments
+              (normalized.provider === 'whisperx' && cfg.whisperx.keepSegments) ||
+                (normalized.provider === 'speechcpp' && cfg.speechcpp.keepSegments)
             );
         if (converted.length > 0) {
           return normalizeLyricWordEndTimes(converted);

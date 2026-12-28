@@ -20,10 +20,12 @@ import { useUI } from '../contexts/UIContext';
 import { transcribeAudio as transcribeWithGemini, inferAudioMimeType, fetchGeminiModels } from '../services/geminiService';
 import {
     COHERE_MODELS,
+    SpeechCppVadMode,
     TranscriptionProvider,
     getGeminiModelOptions,
     getProviderLabel,
     getProviderShortLabel,
+    getSpeechCppModelOptions,
     getWhisperXModelOptions,
     resolveGeminiApiKey,
     useTranscriptionConfig,
@@ -32,11 +34,13 @@ import {
     HealthCheckResult,
     abortLocalJob,
     checkCohereHealth,
+    checkSpeechCppHealth,
     checkWhisperXHealth,
     detectAndNormalizeRawJson,
     fileToBase64,
     normalizedResultToLyricLines,
     runCohereTranscription,
+    runSpeechCppTranscription,
     runWhisperXTranscription,
 } from '../services/localTranscribeService';
 import { extractEmbeddedLyrics } from '../utils/embeddedLyrics';
@@ -72,6 +76,15 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
     const whisperxModelOptions = useMemo(
         () => getWhisperXModelOptions(cachedModels.whisperx, transcribeCfg.whisperx.model),
         [cachedModels.whisperx, transcribeCfg.whisperx.model]
+    );
+    const speechCppModelOptions = useMemo(
+        () =>
+            getSpeechCppModelOptions(
+                cachedModels.speechcpp,
+                cachedModels.speechcppActiveId,
+                transcribeCfg.speechcpp.model
+            ),
+        [cachedModels.speechcpp, cachedModels.speechcppActiveId, transcribeCfg.speechcpp.model]
     );
 
     // API online/offline status check state
@@ -109,6 +122,16 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                 if (res.resolvedUrl && res.resolvedUrl !== transcribeCfg.cohere.url) {
                     updateTranscribeCfg(prev => ({ ...prev, cohere: { ...prev.cohere, url: res.resolvedUrl! } }));
                 }
+            } else if (targetProvider === 'speechcpp') {
+                const res = await checkSpeechCppHealth(transcribeCfg.speechcpp);
+                if (seq !== healthSeqRef.current) return;
+                setApiHealth(res);
+                if (res.speechCppModels) {
+                    updateCachedModels({
+                        speechcpp: res.speechCppModels,
+                        speechcppActiveId: res.speechCppInfo?.recognition?.id || '',
+                    });
+                }
             } else {
                 const res = await checkWhisperXHealth(transcribeCfg.whisperx);
                 if (seq !== healthSeqRef.current) return;
@@ -130,11 +153,11 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                 setCheckingApi(false);
             }
         }
-    }, [transcribeCfg.provider, transcribeCfg.gemini.apiKey, transcribeCfg.cohere, transcribeCfg.whisperx, updateCachedModels, updateTranscribeCfg]);
+    }, [transcribeCfg.provider, transcribeCfg.gemini.apiKey, transcribeCfg.cohere, transcribeCfg.whisperx, transcribeCfg.speechcpp, updateCachedModels, updateTranscribeCfg]);
 
     // Auto-check local API status on provider change (and reset badge on Gemini switch)
     useEffect(() => {
-        if (transcribeCfg.provider === 'cohere' || transcribeCfg.provider === 'whisperx') {
+        if (transcribeCfg.provider === 'cohere' || transcribeCfg.provider === 'whisperx' || transcribeCfg.provider === 'speechcpp') {
             void checkApiStatus(transcribeCfg.provider);
         } else {
             setApiHealth(null);
@@ -185,16 +208,17 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
         const trimmed = rawJsonText.replace(/^\uFEFF/, '').trim();
         if (!trimmed) return null;
 
-        // 1. JSON content (Cohere 2, WhisperX v1/v2, Gemini, Apple JSON, YouTube JSON3, LyricLine[], cues)
+        // 1. JSON content (Cohere 2, WhisperX v1/v2, speech.cpp, Gemini, Apple JSON, YouTube JSON3, LyricLine[], cues)
         if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
             let parseErrMsg = '';
             try {
                 const parsed = JSON.parse(trimmed);
                 try {
-                    const norm = detectAndNormalizeRawJson(parsed, rawJsonFileName);
+                    const norm = detectAndNormalizeRawJson(parsed, rawJsonFileName, transcribeCfg.provider);
                     const isGemini =
                         norm.raw?.provider === 'gemini' ||
                         (Array.isArray(parsed?.segments) && parsed.segments[0]?.startTime !== undefined && parsed.segments[0]?.start === undefined);
+                    const hasSegmentToggle = !isGemini && (norm.provider === 'whisperx' || norm.provider === 'speechcpp');
                     const lines = isGemini
                         ? norm.segments.map(s => ({
                             time: s.start,
@@ -204,11 +228,22 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                                 ? s.words.map(w => ({ text: w.word, startTime: w.start, endTime: Math.max(w.start + 0.02, w.end) }))
                                 : undefined,
                         }))
-                        : normalizedResultToLyricLines(norm, transcribeCfg.lineBreak, rawJsonKeepSegments && norm.provider === 'whisperx');
+                        : normalizedResultToLyricLines(
+                            norm,
+                            transcribeCfg.lineBreak,
+                            rawJsonKeepSegments && hasSegmentToggle
+                        );
                     if (lines.length > 0) {
                         return {
-                            providerLabel: isGemini ? 'Gemini JSON' : norm.provider === 'whisperx' ? 'WhisperX JSON' : 'Cohere 2 JSON',
-                            isWhisperX: !isGemini && norm.provider === 'whisperx',
+                            providerLabel: isGemini
+                                ? 'Gemini JSON'
+                                : norm.provider === 'whisperx'
+                                    ? 'WhisperX JSON'
+                                    : norm.provider === 'speechcpp'
+                                        ? 'speech.cpp JSON'
+                                        : 'Cohere 2 JSON',
+                            hasSegmentToggle,
+                            segmentProviderName: norm.provider === 'speechcpp' ? 'speech.cpp' : 'WhisperX',
                             isTranscriptJson: true,
                             ext: 'json',
                             mime: 'application/json',
@@ -228,7 +263,8 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                     const wordCount = fallbackLines.reduce((acc, l) => acc + (l.words?.length || 0), 0);
                     return {
                         providerLabel: 'JSON Lyrics',
-                        isWhisperX: false,
+                        hasSegmentToggle: false,
+                        segmentProviderName: '',
                         isTranscriptJson: false,
                         ext: 'json',
                         mime: 'application/json',
@@ -252,7 +288,8 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                 const wordCount = parsedLines.reduce((acc, l) => acc + (l.words?.length || 0), 0);
                 return {
                     providerLabel: info.label,
-                    isWhisperX: false,
+                    hasSegmentToggle: false,
+                    segmentProviderName: '',
                     isTranscriptJson: false,
                     ext: info.ext,
                     mime: info.mime,
@@ -266,7 +303,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
         } catch (err: any) {
             return { error: err?.message || 'Could not parse content.' };
         }
-    }, [rawJsonText, rawJsonFileName, rawJsonKeepSegments, transcribeCfg.lineBreak]);
+    }, [rawJsonText, rawJsonFileName, rawJsonKeepSegments, transcribeCfg.lineBreak, transcribeCfg.provider]);
 
     const handleApplyRawJson = () => {
         setRawJsonError('');
@@ -714,7 +751,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
             }
             const MAX_SIZE_BYTES = 19.5 * 1024 * 1024;
             if (item.audioFile.size > MAX_SIZE_BYTES) {
-                alert(`File is too large (${(item.audioFile.size / 1024 / 1024).toFixed(1)}MB). Gemini inline audio limit is ~20MB.\n\nPlease use a local API (Cohere 2 / WhisperX) or a smaller MP3/M4A file.`);
+                alert(`File is too large (${(item.audioFile.size / 1024 / 1024).toFixed(1)}MB). Gemini inline audio limit is ~20MB.\n\nPlease use a local API (Cohere 2 / WhisperX / speech.cpp) or a smaller MP3/M4A file.`);
                 return;
             }
         } else if (provider === 'cohere' && transcribeCfg.cohere.mode === 'align') {
@@ -789,6 +826,17 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                 if (!result) return;
                 if (result.duration > 0 && duration === 0) duration = result.duration;
                 transcribedLyrics = normalizedResultToLyricLines(result, transcribeCfg.lineBreak, false);
+            } else if (provider === 'speechcpp') {
+                const result = await runSpeechCppTranscription(item.audioFile, transcribeCfg.speechcpp, {
+                    signal: controller.signal,
+                });
+                if (!result) return;
+                if (result.duration > 0 && duration === 0) duration = result.duration;
+                transcribedLyrics = normalizedResultToLyricLines(
+                    result,
+                    transcribeCfg.lineBreak,
+                    transcribeCfg.speechcpp.keepSegments
+                );
             } else {
                 const result = await runWhisperXTranscription(item.audioFile, transcribeCfg.whisperx, {
                     signal: controller.signal,
@@ -1528,13 +1576,19 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                 </div>
 
                 <div className="flex gap-2 shrink-0 items-center">
-                    {/* API Key Form (kept for Gemini & optional Cohere X-API-Key) */}
+                    {/* API Key Form (kept for Gemini & optional Cohere / speech.cpp keys) */}
                     {transcribeCfg.provider !== 'whisperx' && (
                         <div className="flex items-center gap-1 bg-zinc-800/50 rounded px-1">
                             <button
                                 onClick={() => setShowApiKeyInput(!showApiKeyInput)}
                                 className={`p-1 rounded transition-colors ${showApiKeyInput ? 'text-orange-400' : 'text-zinc-500 hover:text-zinc-300'}`}
-                                title={transcribeCfg.provider === 'cohere' ? 'Cohere X-API-Key (optional)' : 'Gemini API Key'}
+                                title={
+                                    transcribeCfg.provider === 'cohere'
+                                        ? 'Cohere X-API-Key (optional)'
+                                        : transcribeCfg.provider === 'speechcpp'
+                                            ? 'speech.cpp Bearer API Key (optional)'
+                                            : 'Gemini API Key'
+                                }
                             >
                                 <Key size={14} />
                             </button>
@@ -1542,18 +1596,38 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                                 <input
                                     type="password"
                                     name="api-key"
-                                    aria-label={transcribeCfg.provider === 'cohere' ? 'Cohere API Key' : 'Gemini API Key'}
+                                    aria-label={
+                                        transcribeCfg.provider === 'cohere'
+                                            ? 'Cohere API Key'
+                                            : transcribeCfg.provider === 'speechcpp'
+                                                ? 'speech.cpp API Key'
+                                                : 'Gemini API Key'
+                                    }
                                     title="Kept in memory only (not saved to localStorage)"
-                                    value={transcribeCfg.provider === 'cohere' ? transcribeCfg.cohere.apiKey : transcribeCfg.gemini.apiKey}
+                                    value={
+                                        transcribeCfg.provider === 'cohere'
+                                            ? transcribeCfg.cohere.apiKey
+                                            : transcribeCfg.provider === 'speechcpp'
+                                                ? transcribeCfg.speechcpp.apiKey
+                                                : transcribeCfg.gemini.apiKey
+                                    }
                                     onChange={(e) => {
                                         const val = e.target.value;
                                         if (transcribeCfg.provider === 'cohere') {
                                             updateTranscribeCfg(prev => ({ ...prev, cohere: { ...prev.cohere, apiKey: val } }));
+                                        } else if (transcribeCfg.provider === 'speechcpp') {
+                                            updateTranscribeCfg(prev => ({ ...prev, speechcpp: { ...prev.speechcpp, apiKey: val } }));
                                         } else {
                                             updateTranscribeCfg(prev => ({ ...prev, gemini: { ...prev.gemini, apiKey: val } }));
                                         }
                                     }}
-                                    placeholder={transcribeCfg.provider === 'cohere' ? 'X-API-Key (opt)' : 'Paste API Key'}
+                                    placeholder={
+                                        transcribeCfg.provider === 'cohere'
+                                            ? 'X-API-Key (opt)'
+                                            : transcribeCfg.provider === 'speechcpp'
+                                                ? 'Bearer (opt)'
+                                                : 'Paste API Key'
+                                    }
                                     className="bg-transparent border-none outline-none text-xs text-zinc-200 w-32 placeholder:text-zinc-600"
                                     autoFocus
                                     autoComplete="off"
@@ -1582,6 +1656,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                             <option value="gemini">Gemini</option>
                             <option value="cohere">Cohere 2</option>
                             <option value="whisperx">WhisperX</option>
+                            <option value="speechcpp">speech.cpp</option>
                         </select>
                     </div>
 
@@ -1653,6 +1728,28 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                                 ))}
                             </select>
                         )}
+                        {transcribeCfg.provider === 'speechcpp' && (
+                            <select
+                                value={transcribeCfg.speechcpp.model}
+                                onChange={(e) =>
+                                    updateTranscribeCfg(prev => ({
+                                        ...prev,
+                                        speechcpp: { ...prev.speechcpp, model: e.target.value },
+                                    }))
+                                }
+                                className="bg-zinc-800 text-[10px] text-zinc-300 border border-zinc-700 rounded px-1.5 py-1 focus:outline-none focus:border-orange-500 cursor-pointer hover:bg-zinc-700 max-w-[140px]"
+                                title="Select speech.cpp Recognition Model"
+                                name="speechcpp-model"
+                                id="speechcpp-model"
+                                aria-label="speech.cpp Model"
+                            >
+                                {speechCppModelOptions.map(m => (
+                                    <option key={m.value || '__auto__'} value={m.value}>
+                                        {m.label}
+                                    </option>
+                                ))}
+                            </select>
+                        )}
                     </div>
 
                     {/* Mode Dropdown */}
@@ -1712,6 +1809,27 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                             >
                                 <option value="transcribe">Transcribe</option>
                                 <option value="translate">Translate</option>
+                            </select>
+                        )}
+                        {transcribeCfg.provider === 'speechcpp' && (
+                            <select
+                                value={transcribeCfg.speechcpp.vadMode}
+                                onChange={(e) =>
+                                    updateTranscribeCfg(prev => ({
+                                        ...prev,
+                                        speechcpp: { ...prev.speechcpp, vadMode: e.target.value as SpeechCppVadMode },
+                                    }))
+                                }
+                                className="bg-zinc-800 text-[10px] text-zinc-300 border border-zinc-700 rounded px-1 py-1 focus:outline-none focus:border-orange-500 cursor-pointer hover:bg-zinc-700 w-[82px]"
+                                title="speech.cpp VAD Chunking Mode"
+                                name="speechcpp-vad"
+                                id="speechcpp-vad"
+                                aria-label="speech.cpp VAD Mode"
+                            >
+                                <option value="auto_detect">Auto VAD</option>
+                                <option value="auto">server_vad</option>
+                                <option value="server_vad">Custom VAD</option>
+                                <option value="off">VAD Off</option>
                             </select>
                         )}
                     </div>
@@ -1964,7 +2082,11 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                                             e.stopPropagation();
                                             setRawJsonTargetId(item.id);
                                             setRawJsonError('');
-                                            setRawJsonKeepSegments(transcribeCfg.whisperx.keepSegments);
+                                            setRawJsonKeepSegments(
+                                                transcribeCfg.provider === 'speechcpp'
+                                                    ? transcribeCfg.speechcpp.keepSegments
+                                                    : transcribeCfg.whisperx.keepSegments
+                                            );
                                         }}
                                         className="p-1.5 rounded bg-amber-900/30 border border-amber-500/30 text-amber-400 hover:bg-amber-800/50 transition-colors"
                                         title="Import / Paste Lyrics, Subtitles, or Raw Transcription JSON"
@@ -2060,7 +2182,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                         <div className="p-4 flex flex-col gap-3 overflow-y-auto">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span className="text-[11px] text-zinc-400">
-                                    Paste or drop raw JSON (<b className="text-zinc-200">Cohere 2</b>, <b className="text-zinc-200">WhisperX</b>, <b className="text-zinc-200">Gemini</b>) or common lyrics/subtitle formats (<b className="text-zinc-200">LRC, eLRC, SRT, VTT, TTML, Apple JSON, YAML, ASS, SRV, TXT</b>).
+                                    Paste or drop raw JSON (<b className="text-zinc-200">Cohere 2</b>, <b className="text-zinc-200">WhisperX</b>, <b className="text-zinc-200">speech.cpp</b>, <b className="text-zinc-200">Gemini</b>) or common lyrics/subtitle formats (<b className="text-zinc-200">LRC, eLRC, SRT, VTT, TTML, Apple JSON, YAML, ASS, SRV, TXT</b>).
                                 </span>
                                 <div>
                                     <input
@@ -2117,7 +2239,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                                         Detected <b>{rawJsonPreviewStats.providerLabel}</b> · <b>{rawJsonPreviewStats.lineCount}</b> lines
                                         {rawJsonPreviewStats.wordCount > 0 ? <> · <b>{rawJsonPreviewStats.wordCount}</b> words</> : null}
                                     </span>
-                                    {rawJsonPreviewStats.isWhisperX && (
+                                    {rawJsonPreviewStats.hasSegmentToggle && (
                                         <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-200 cursor-pointer">
                                             <input
                                                 type="checkbox"
@@ -2125,7 +2247,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                                                 onChange={e => setRawJsonKeepSegments(e.target.checked)}
                                                 className="accent-amber-500"
                                             />
-                                            Keep WhisperX segments
+                                            Keep {rawJsonPreviewStats.segmentProviderName} segments
                                         </label>
                                     )}
                                 </div>

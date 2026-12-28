@@ -4507,7 +4507,7 @@ function App() {
                   setShowTranscribeSettings(!showTranscribeSettings);
                 }}
                 className={`p-2 rounded-full transition-colors ${showTranscribeSettings ? 'bg-orange-600 text-white' : 'bg-black/30 text-zinc-300 hover:bg-white/10'}`}
-                title="Config & Transcription Settings (Gemini / Cohere 2 / WhisperX)"
+                title="Config & Transcription Settings (Gemini / Cohere 2 / WhisperX / speech.cpp)"
                 aria-label="Config and Transcription Settings"
               >
                 <Mic size={20} />
