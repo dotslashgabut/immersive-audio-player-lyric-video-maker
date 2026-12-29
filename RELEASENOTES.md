@@ -1,5 +1,53 @@
 # Release Notes
 
+# 2.4.4
+
+## What's New
+- **`speech.cpp` Local API Transcription Integration** *(New Feature)*:
+  - Added full **`speech.cpp`** (`speech serve`, default `http://127.0.0.1:8080`) support as a 4th transcription provider across `services/localTranscribeService.ts`, `services/transcriptionConfig.ts`, `components/TranscriptionSettingsModal.tsx`, `components/PlaylistEditor.tsx`, and `utils/parsers.ts`:
+    - **Live Server Capability Probing (`GET /v1/models`)**: Automatically inspects loaded recognition models (`id`, architecture, weight quantization, device, target sample rate), Voice Activity Detection (`silero-vad`), speaker diarization, and speech enhancement capabilities — complete with a one-click copyable `speech serve --cors-origin ...` CLI helper and HTTPS → local HTTP guidance.
+    - **Automatic Mono WAV Conversion & Smart Chunking (`prepareSpeechCppWavPieces`)**: Uses Web Audio / `OfflineAudioContext` to convert & resample media up to `250 MB` into 16-bit mono PCM WAV at the model's native sample rate (default `16 kHz`), automatically splitting long tracks under `speech.cpp`'s multipart limit (`24 MB` chunks) and stitching word/segment timestamps seamlessly.
+    - **Rich ASR Controls**: Supports 37 languages + auto-detect, **VAD Chunking** (`Auto (use VAD if loaded)`, `server_vad` default, custom `server_vad` with `threshold` / `prefix_padding_ms` / `silence_duration_ms`, and `Off`), `transcript_mode` (`verbatim`, `clean`, `intended`), `decoding` (`beam`, `greedy`), `wordTimestamps` (`verbose_json` with automatic fallback for untimed models), speaker `diarize` (`diarized_json`), `noiseReduction` (`near_field`, `far_field`), custom `prompt` & `keywords[]`, `keepSegments`, and optional `Authorization: Bearer` API key.
+    - **Raw JSON Import Parity**: Updated `detectAndNormalizeRawJson()`, `parseJSON()`, and `PlaylistEditor`'s `FileCode` importer to auto-detect `speech.cpp` responses (including `tokens[]`, `segments[]`, and `words[]`).
+
+- **8 New Special Visual Presets (11 Total) & Deterministic Seed Controls** *(New Feature)*:
+  - Expanded `specialPresets/` with **8 procedural 60 FPS-ready Canvas 2D visualizers** — bringing the collection to **11 Special Visual Presets ✨** with full parity across Live Preview, MediaRecorder, WebCodecs, FFmpeg WASM, Single-Frame PNG Capture, and JSON Import/Export:
+    - **Kinetik ✨ (`special_kinetik`)**: Swiss editorial kinetic typography visualizer with 10 motion families (`mask`, `spring`, `drift`, `slot`, `cascade`, etc.), 4 layouts (`asymmetric`, `stack`, `horizon`, `diagonal`), ghost trails, registration crosshairs, and film grain.
+    - **Verse Motion ✨ (`special_verse_motion`)**: Centered atmospheric lyric studio with ambient radial glows, 8 word animations (`rise`, `pop`, `blur`, `slide`, `spin`, `float`, `stretch`, `glitch`), grid backdrop, context lines, word counter, and gradient waveform bars.
+    - **Tetris Text ✨ (`special_tetris_text`)**: Classic arcade Tetris playfield built from falling lyric words instead of blocks, featuring 4 clear modes (`tetris`, `pair`, `each`, `pile`), stepped/smooth gravity, `arcade`/`hollow`/`echo` glyphs, retro palettes (`NES`, `Game Boy`, `Synth`, `CRT Green`), ghost drop previews, CRT scanlines, and impact cabinet shake.
+    - **Verso ✨ (`special_verso`)**: Asymmetric editorial line compositions (`poster`, `split`, `cascade`, `architectural`) with 8 word treatments, 7 kinetic entrances, `x-bg` vocal support, and 4 matte audio visualizers (`Horizon Threads`, `Radial Compass`, `Tonal Curtain`, `Silent Pulse`).
+    - **Lyric Poster ✨ (`special_lyric_poster`)**: Bold typographic poster visualizer turning each lyric line into a stacked editorial print with 5 color palettes (`Cobalt`, `Plum`, `Paper`, `Pine`, `Tomato`), 6 motions (`rise`, `slam`, `wipe`, `flip`, `focus`, `slide`), outline strokes, and bass pulse.
+    - **Mochi Lyrics ✨ (`special_mochi_lyrics`)**: Playful pastel/dark stage featuring a blinking mochi mascot with word-synced parabolic hops & landing squash, 8 mixed candy word styles, and a rainbow pastel pill bar visualizer.
+    - **Kinetic Stage ✨ (`special_kinetic_stage`)**: Minimalist dark/paper editorial stage with 8 word styles, 6 animations, vignette & film grain, `x-bg` vocals, and 4 architectural canvas visualizers (`bars`, `grid`, `rings`, `wave`).
+    - **Vector Stage ✨ (`special_vector_stage`)**: Procedural motion-design stage with 7 choreography engines (`slit`, `spring`, `ribbon`, `poster`, `elastic`, `orbital`, `glyphs`), damped spring physics (`stiffness` & `reactivity`), font mixer, and 4 architectural backdrops (`guides`, `contour`, `slices`, `echo`).
+  - **Deterministic Seed Controls (`SpecialSeedControl` & `,` Hotkey)**: Added `#1–#99999` seed controls (**Sequential** `-1`/`+1`, **Random** roll, and **Manual** number input) to all 8 procedural presets, plus global shortcut **`,`** to randomize the active Special Preset's seed on the fly.
+  - **Single-Line Overlap & Font Preloading**: Added `getSpecialLineDisplayBounds()` in `specialPresets/shared.ts` so main vocals cleanly preempt overlapping `x-bg` lines, and extended `preloadFontsForRender` (`Archivo Black`, `Playfair Display`, `Press Start 2P`, `VT323`) for crisp initial export frames.
+
+- **Offline Auto Timestamp Prediction (Acoustic Forced Alignment)** *(New Feature)*:
+  - Introduced `utils/lyricTimestampPredictor.ts` and a new **Auto Predict Timestamps** section in **Render Settings** (`components/RenderSettings.tsx`) to automatically align unsynced plain-text lyrics/subtitles (`.txt`, unsynced `.lrc`, embedded `USLT`) or upgrade line-only lyrics with word-level karaoke timing — 100% offline with zero external API calls:
+    - **Acoustic DSP & Viterbi Alignment**: Extracts vocal formants (`220–3400 Hz`), harmonicity, syllabic amplitude modulation, spectral flux onsets, and high-passed stereo Mid/Side center vocal ratios via an in-place radix-2 FFT, auto-detects **Music** vs **Speech** profiles, weights multilingual syllables (Latin, CJK/Kana, numbers, punctuation pauses), and aligns phrases/words to vocal islands while respecting blank-line verse breaks and `[Verse]`/`[Chorus]`/`[Instrumental]` tags.
+    - **Granular Controls & Export Parity**: Configurable **Target Scope** (`Unsynced`, `+ Word Sync`, `Force All`), **Audio Profile** (`Auto`, `Music`, `Speech`), **Timing Granularity** (`Word (Karaoke)` / `Line Only`), **Vocal Sensitivity** (`10%–100%`), **Timing Offset Bias** (`-1.0s` to `+1.0s`), and **Respect Verse & Section Breaks** — with live confidence/vocal-span diagnostics, one-click **Apply** to track/playlist, **.LRC** file download, and automatic batch prediction during single/playlist video exports (**MediaRecorder**, **WebCodecs**, **FFmpeg WASM**).
+
+- **Aesthetic Score Analyzer & Tournament Randomizer** *(New Feature / Enhancement)*:
+  - **Live Aesthetic Score Engine (`utils/aestheticScore.ts`)**: Evaluates `RenderConfig` in real time (`0–100`, grades **`S` Masterpiece** to **`D` Clashing**) across **Contrast & Readability** (WCAG contrast ratio across background/gradient stops & highlight boxes), **Color Harmony** (hue clustering into Monochrome, Neutral + Accent, Analogous, Complementary, Split-Complementary, Triadic), **Typography & Hierarchy**, and **Layout & Motion Balance** (9-point grid collision & FX budget analysis).
+  - **Smart Randomizer Modes (`utils/randomConfig.ts` & `RenderSettings.tsx`)**: Upgraded **Random Settings** (`L` hotkey & sidebar) with 3 modes — **Smart ✨** (28-candidate harmonious tournament), **Balanced** (14-candidate creative mix), and **Chaos** (classic unrestricted random) — alongside an expandable **Analyze** diagnostic card and a **Boost Aesthetic Score** optimizer (evaluates 40 candidates to beat the current score).
+
+- **Player `A–B` Segment Loop, GPU-Composited Seekbar & New Keyboard Shortcuts** *(New Feature / Performance)*:
+  - **Player `A–B` Loop Mode**: Added inline **`A`**, **`B`**, and **Clear (`×`)** buttons beside the player seekbar (with emerald/amber marker ticks and active range highlight), added **`Loop A-B`** to the Repeat cycle (`Off` → `Loop One` → `Loop A-B` → `Play All` → `Loop Playlist`), and added a quick **`A-B`** sync button in Render Settings → **Render Time Range (`A - B`)** to copy the player's `A–B` points directly into video export trimming.
+  - **High-Performance `PlayerSeekBar`**: Extracted a memoized, `requestAnimationFrame`-throttled seekbar component using GPU `scaleX` / `translate3d` transforms (eliminating per-pointer-move React state re-renders) with millisecond hover/touch timecode tooltips (`MM:SS.mmm` / `HH:MM:SS.mmm`).
+  - **Expanded Keyboard Shortcuts**:
+    - **`A` / `S`**: Set Point A / Point B at the current playback timestamp; **`.`**: Clear `A–B` points.
+    - **`V`**: Stop & Reset playback (jumps to Point A when `Loop A-B` is active).
+    - **`Ctrl/Cmd + ← / →`**: Fine Rewind / Forward by **1s**.
+    - **`Ctrl/Cmd + ↑ / ↓`**: Seek directly to the **Previous / Next Lyric Line**.
+    - **`,`**: Randomize layout seed for the active seeded Special Preset.
+    - **`E`**: Capture single-frame `.png` image at the current seekbar timestamp.
+
+- **API Key Security Hardening & Transcription Defaults** *(Security / Enhancement)*:
+  - **In-Memory API Keys & Legacy Purge**: API keys for **Gemini**, **Cohere**, and **`speech.cpp`** are now stored strictly in memory for the active session and never written to `localStorage`; added `purgeLegacyApiKeysFromStorage()` to automatically remove any legacy stored keys.
+  - **Production Build Secret Guard (`vite.config.ts`)**: Restricted `.env` `GEMINI_API_KEY` injection strictly to local `vite serve` development so secret keys are never bundled into production builds, and switched `fetchGeminiModels()` from `?key=` query parameters to the `x-goog-api-key` header.
+  - **Updated Defaults**: Prioritized **`gemini-flash-lite-latest`** as the default Gemini model and **`Cohere Transcribe 2`** as the default local-first transcription provider.
+
 # 2.4.3
 
 ## What's New

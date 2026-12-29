@@ -115,6 +115,32 @@ export function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+export const SPECIAL_SEED_MIN = 1;
+export const SPECIAL_SEED_MAX = 99999;
+
+export function sanitizeSpecialSeed(raw: unknown, fallback = SPECIAL_SEED_MIN): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < SPECIAL_SEED_MIN) return fallback;
+  return clamp(Math.round(n), SPECIAL_SEED_MIN, SPECIAL_SEED_MAX);
+}
+
+export function stepSpecialSeedSequential(current: number, delta: 1 | -1 = 1): number {
+  const safe = sanitizeSpecialSeed(current);
+  if (delta === 1) {
+    return safe >= SPECIAL_SEED_MAX ? SPECIAL_SEED_MIN : safe + 1;
+  }
+  return safe <= SPECIAL_SEED_MIN ? SPECIAL_SEED_MAX : safe - 1;
+}
+
+export function generateRandomSpecialSeed(current?: number): number {
+  const span = SPECIAL_SEED_MAX - SPECIAL_SEED_MIN + 1;
+  let next = SPECIAL_SEED_MIN + Math.floor(Math.random() * span);
+  if (current !== undefined && next === current) {
+    next = next >= SPECIAL_SEED_MAX ? SPECIAL_SEED_MIN : next + 1;
+  }
+  return next;
+}
+
 export function easeOutCubic(x: number): number {
   return 1 - Math.pow(1 - clamp(x, 0, 1), 3);
 }
@@ -918,6 +944,100 @@ export function adaptLyricsForSpecialPreset(
 
   adaptedCache = { src: lyrics, durBucket, casing: caseKey, lines: result };
   return result;
+}
+
+export function getSpecialLineDisplayBounds(
+  line: AdaptedSpecialLine,
+  useWordBounds = true
+): { start: number; end: number } {
+  if (useWordBounds && line.words.length > 0) {
+    const firstWord = line.words[0];
+    const lastWord = line.words[line.words.length - 1];
+    return {
+      start: Math.min(firstWord.start, lastWord.end),
+      end: Math.max(firstWord.start + 0.05, lastWord.end),
+    };
+  }
+  return { start: line.start, end: line.end };
+}
+
+/**
+ * Selects the active display line for single-line / stage / poster presets:
+ * - Main lyrics (!isBg) ALWAYS take priority over overlapping background vocals (isBg).
+ * - When multiple main lines overlap (or share the same start timestamp), immediately
+ *   switches to the next / latest-started line instead of waiting for the earlier line to end.
+ * - Uses own word bounds by default so unrendered attached bgLines tails never block transitions.
+ */
+export function resolveActiveSpecialLineIndex(
+  lines: AdaptedSpecialLine[],
+  time: number,
+  options?: { useWordBounds?: boolean }
+): {
+  activeIdx: number;
+  lastLineIdx: number;
+  bounds: { start: number; end: number } | null;
+  effectiveEnd: number;
+} {
+  const useWordBounds = options?.useWordBounds !== false;
+  let activeMainIdx = -1;
+  let activeMainStart = -Infinity;
+  let activeBgIdx = -1;
+  let activeBgStart = -Infinity;
+  let lastMainLineIdx = -1;
+  let lastAnyLineIdx = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    const b = getSpecialLineDisplayBounds(l, useWordBounds);
+
+    if (b.start <= time) {
+      lastAnyLineIdx = i;
+      if (!l.isBg) lastMainLineIdx = i;
+    }
+
+    if (time >= b.start && time < b.end) {
+      if (!l.isBg) {
+        if (activeMainIdx < 0 || b.start >= activeMainStart) {
+          activeMainIdx = i;
+          activeMainStart = b.start;
+        }
+      } else if (activeBgIdx < 0 || b.start >= activeBgStart) {
+        activeBgIdx = i;
+        activeBgStart = b.start;
+      }
+    }
+  }
+
+  const activeIdx = activeMainIdx >= 0 ? activeMainIdx : activeBgIdx;
+  const lastLineIdx = lastMainLineIdx >= 0 ? lastMainLineIdx : lastAnyLineIdx;
+  if (activeIdx < 0) {
+    return { activeIdx: -1, lastLineIdx, bounds: null, effectiveEnd: 0 };
+  }
+
+  const bounds = getSpecialLineDisplayBounds(lines[activeIdx], useWordBounds);
+  let effectiveEnd = bounds.end;
+
+  // If the next main lyric starts BEFORE this line ends (overlap), cut/fade right before it takes over
+  for (let i = activeIdx + 1; i < lines.length; i++) {
+    const next = lines[i];
+    if (next.isBg && !lines[activeIdx].isBg) continue;
+    if (!lines[activeIdx].isBg && !next.isBg) {
+      const nb = getSpecialLineDisplayBounds(next, useWordBounds);
+      if (nb.start > bounds.start && nb.start < effectiveEnd) {
+        effectiveEnd = nb.start;
+      }
+      break;
+    }
+    if (lines[activeIdx].isBg && !next.isBg) {
+      const nb = getSpecialLineDisplayBounds(next, useWordBounds);
+      if (nb.start > bounds.start && nb.start < effectiveEnd) {
+        effectiveEnd = nb.start;
+      }
+      break;
+    }
+  }
+
+  return { activeIdx, lastLineIdx, bounds, effectiveEnd };
 }
 
 export function shiftLyricsWithWords(lyrics: LyricLine[], offsetSec: number): LyricLine[] {

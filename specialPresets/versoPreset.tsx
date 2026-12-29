@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shuffle, Type } from '../components/Icons';
+import { Type } from '../components/Icons';
 import {
   adaptLyricsForSpecialPreset,
   clamp,
@@ -11,10 +11,12 @@ import {
   hexToRgba,
   resolveThemeAndAccent,
   roundRectPath,
+  sanitizeSpecialSeed,
   type AdaptedSpecialLine,
 } from './shared';
 import {
   SPECIAL_SLIDER_CLASS,
+  SpecialSeedControl,
   SpecialSharedSettings,
   SpecialToggleRow,
 } from './SpecialSharedSettings';
@@ -1522,7 +1524,7 @@ const VersoSettingsPanel: React.FC<SpecialPresetSettingsProps> = ({
               Audio Reactivity
             </span>
             <span className="text-[10px] text-zinc-400 font-mono">
-              {vCfg.reactivity.toFixed(1)}×
+              {vCfg.reactivity === 0 ? '0.0× (Off)' : `${vCfg.reactivity.toFixed(1)}×`}
             </span>
           </div>
           <div className="flex items-center gap-2 bg-zinc-800 border border-white/10 rounded-lg px-2 py-1.5">
@@ -1540,15 +1542,13 @@ const VersoSettingsPanel: React.FC<SpecialPresetSettingsProps> = ({
         </div>
       </div>
 
-      {/* Shuffle Styles Seed */}
-      <button
-        type="button"
-        onClick={() => updateVerso({ seed: (vCfg.seed + 1) % 99999 || 1 })}
-        className="w-full py-2 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-xs font-medium text-zinc-200 flex items-center justify-center gap-2 transition-colors"
-      >
-        <Shuffle size={13} /> Shuffle Styles &amp; Layouts
-        <span className="text-[10px] font-mono text-zinc-400">#{vCfg.seed}</span>
-      </button>
+      {/* Styles & Layouts Seed */}
+      <SpecialSeedControl
+        label="Styles & Layouts Seed"
+        seed={vCfg.seed}
+        defaultSeed={DEFAULT_VERSO_CONFIG.seed}
+        onChange={seed => updateVerso({ seed })}
+      />
 
       {/* Feature Toggles */}
       <div className="space-y-2">
@@ -1702,10 +1702,7 @@ export const versoPreset: SpecialPresetDefinition = {
           0,
           2.0
         ),
-        seed:
-          Number.isFinite(seedNum) && seedNum >= 1
-            ? Math.round(seedNum) % 99999 || 1
-            : DEFAULT_VERSO_CONFIG.seed,
+        seed: sanitizeSpecialSeed(seedNum, DEFAULT_VERSO_CONFIG.seed),
       } satisfies VersoSpecialConfig,
     };
   },

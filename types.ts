@@ -233,6 +233,15 @@ export interface RenderConfig {
   renderRangeStart?: number; // Start time (Point A) in seconds
   renderRangeEnd?: number;   // End time (Point B) in seconds (undefined = full track duration)
 
+  // Auto Timestamp Prediction (Acoustic Forced Alignment for Unsynced Lyrics / Subtitles)
+  autoPredictTimestamps?: boolean;
+  timestampPredictScope?: 'unsynced-only' | 'unsynced-and-words' | 'force-all';
+  timestampPredictProfile?: 'auto' | 'music' | 'speech';
+  timestampPredictGranularity?: 'word' | 'line';
+  timestampPredictSensitivity?: number; // 0.1 to 1.0 (default 0.5)
+  timestampPredictLeadOffset?: number;  // -1.0 to +1.0 sec (default -0.05)
+  timestampPredictRespectStructure?: boolean;
+
   // Special Visual Presets (modular layout/style presets in specialPresets/)
   specialPresets?: SpecialPresetsConfig;
 }

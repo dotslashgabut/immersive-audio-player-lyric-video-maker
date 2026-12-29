@@ -67,6 +67,11 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
     const containerRef = useRef<HTMLDivElement>(null);
     const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
     const localJobIdsRef = useRef<Map<string, { provider: 'cohere' | 'whisperx'; jobId: string }>>(new Map());
+    const playbackStateRef = useRef({ isPlaying, currentTrackIndex, playlistLength: playlist.length });
+
+    useEffect(() => {
+        playbackStateRef.current = { isPlaying, currentTrackIndex, playlistLength: playlist.length };
+    }, [isPlaying, currentTrackIndex, playlist.length]);
 
     const { config: transcribeCfg, updateConfig: updateTranscribeCfg, cachedModels, updateCachedModels } = useTranscriptionConfig();
     const geminiModelOptions = useMemo(
@@ -596,11 +601,20 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
         }
 
         if (newItems.length > 0) {
-            const updatedPlaylist = [...playlist, ...newItems];
-            setPlaylist(updatedPlaylist);
-            // Automatically load the first track of the playlist (index 0)
-            // Use overwrite params to ensure it uses the new list and doesn't auto-play
-            onPlayTrack(0, false, updatedPlaylist);
+            const {
+                isPlaying: liveIsPlaying,
+                currentTrackIndex: liveTrackIndex,
+                playlistLength: livePlaylistLength,
+            } = playbackStateRef.current;
+            const shouldLoadFirstTrack = livePlaylistLength === 0 && !liveIsPlaying && liveTrackIndex < 0;
+
+            setPlaylist(prev => [...prev, ...newItems]);
+            playbackStateRef.current.playlistLength = livePlaylistLength + newItems.length;
+
+            if (shouldLoadFirstTrack) {
+                // Only load the first track when starting from an empty, idle playlist
+                onPlayTrack(0, false, newItems);
+            }
         }
     };
 
@@ -626,10 +640,12 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
     };
 
     const handleItemDragOver = (e: React.DragEvent, index: number) => {
+        if (draggedItemIndex === null) return;
+
         e.preventDefault();
         e.stopPropagation();
 
-        if (draggedItemIndex === null || draggedItemIndex === index) return;
+        if (draggedItemIndex === index) return;
 
         const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
         const midY = rect.top + rect.height / 2;
@@ -640,10 +656,10 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
     };
 
     const handleItemDrop = (e: React.DragEvent, dropIndex: number) => {
+        if (draggedItemIndex === null) return;
+
         e.preventDefault();
         e.stopPropagation();
-
-        if (draggedItemIndex === null) return;
 
         const newPlaylist = [...playlist];
         const [movedItem] = newPlaylist.splice(draggedItemIndex, 1);
@@ -687,12 +703,21 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
         // If dragging a playlist item, do not show file upload overlay
         if (draggedItemIndex !== null) return;
 
+        // Only show drop overlay when dragging external files
+        const isFileDrag = Array.from(e.dataTransfer.types || []).includes('Files');
+        if (!isFileDrag) return;
+
+        e.dataTransfer.dropEffect = 'copy';
         setIsDragging(true);
     };
 
     const handleDragLeave = (e: React.DragEvent) => {
         e.preventDefault();
         e.stopPropagation();
+        const relatedTarget = e.relatedTarget as Node | null;
+        if (relatedTarget && e.currentTarget.contains(relatedTarget)) {
+            return;
+        }
         setIsDragging(false);
     };
 

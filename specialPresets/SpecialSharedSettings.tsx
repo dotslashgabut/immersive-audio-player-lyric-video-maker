@@ -1,5 +1,18 @@
-import React, { useId, useRef } from 'react';
-import { Check, Palette, Type, Upload, RotateCcw, Trash2 } from '../components/Icons';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import {
+  Check,
+  Palette,
+  Type,
+  Upload,
+  RotateCcw,
+  Trash2,
+  Shuffle,
+  ChevronLeft,
+  ListOrdered,
+  Hash,
+  Plus,
+  Minus,
+} from '../components/Icons';
 import { applyFontSizeScaleChange } from '../components/RenderSettings';
 import type { RenderConfig } from '../types';
 import {
@@ -9,7 +22,14 @@ import {
   type SpecialFontPreset,
   type SpecialThemeId,
 } from './types';
-import { normalizeHex6 } from './shared';
+import {
+  normalizeHex6,
+  SPECIAL_SEED_MIN,
+  SPECIAL_SEED_MAX,
+  sanitizeSpecialSeed,
+  stepSpecialSeedSequential,
+  generateRandomSpecialSeed,
+} from './shared';
 
 interface SpecialSharedSettingsProps {
   config: RenderConfig;
@@ -54,6 +74,206 @@ export const SpecialToggleRow: React.FC<{
     </div>
   </button>
 );
+
+export const SpecialSeedControl: React.FC<{
+  label: string;
+  seed: number;
+  defaultSeed?: number;
+  onChange: (nextSeed: number) => void;
+}> = ({ label, seed, defaultSeed = SPECIAL_SEED_MIN, onChange }) => {
+  const safeSeed = sanitizeSpecialSeed(seed, defaultSeed);
+  const [mode, setMode] = useState<'sequential' | 'random'>('sequential');
+  const [draft, setDraft] = useState<string>(String(safeSeed));
+  const [isEditing, setIsEditing] = useState(false);
+  const prevSeedRef = useRef<number>(safeSeed);
+
+  useEffect(() => {
+    if (!isEditing) {
+      setDraft(String(safeSeed));
+    }
+    const prev = prevSeedRef.current;
+    if (prev !== safeSeed) {
+      const isAdjacentStep =
+        Math.abs(safeSeed - prev) === 1 ||
+        (prev === SPECIAL_SEED_MAX && safeSeed === SPECIAL_SEED_MIN) ||
+        (prev === SPECIAL_SEED_MIN && safeSeed === SPECIAL_SEED_MAX);
+      if (!isAdjacentStep && !isEditing) {
+        setMode('random');
+      }
+      prevSeedRef.current = safeSeed;
+    }
+  }, [safeSeed, isEditing]);
+
+  const applySeed = (next: number) => {
+    const normalized = sanitizeSpecialSeed(next, defaultSeed);
+    setDraft(String(normalized));
+    onChange(normalized);
+  };
+
+  const handleSequentialStep = (delta: 1 | -1) => {
+    setMode('sequential');
+    applySeed(stepSpecialSeedSequential(safeSeed, delta));
+  };
+
+  const handleRandomRoll = () => {
+    setMode('random');
+    applySeed(generateRandomSpecialSeed(safeSeed));
+  };
+
+  const handleManualInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const digitsOnly = e.target.value.replace(/\D+/g, '').slice(0, 5);
+    setDraft(digitsOnly);
+    if (digitsOnly.length > 0) {
+      const parsed = parseInt(digitsOnly, 10);
+      if (Number.isFinite(parsed) && parsed >= SPECIAL_SEED_MIN) {
+        onChange(sanitizeSpecialSeed(parsed, safeSeed));
+      }
+    }
+  };
+
+  const commitDraft = () => {
+    setIsEditing(false);
+    if (!draft.trim()) {
+      setDraft(String(safeSeed));
+      return;
+    }
+    const parsed = parseInt(draft, 10);
+    if (!Number.isFinite(parsed) || parsed < SPECIAL_SEED_MIN) {
+      applySeed(SPECIAL_SEED_MIN);
+      return;
+    }
+    applySeed(parsed);
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1 flex items-center gap-1 min-w-0">
+          <Hash size={11} className="text-purple-400 shrink-0" />
+          <span className="truncate">{label}</span>
+        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-[10px] font-mono text-purple-300 font-semibold">#{safeSeed}</span>
+          {safeSeed !== defaultSeed && (
+            <button
+              type="button"
+              onClick={() => {
+                setMode('sequential');
+                applySeed(defaultSeed);
+              }}
+              className="text-[10px] text-zinc-400 hover:text-purple-300 flex items-center gap-0.5 transition-colors"
+              title={`Reset seed to #${defaultSeed}`}
+            >
+              <RotateCcw size={10} /> Reset
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="rounded-lg bg-zinc-800/40 border border-white/10 p-2 space-y-2">
+        {/* Sequential vs Random Trigger Buttons */}
+        <div className="grid grid-cols-2 gap-1.5">
+          <div
+            className={`flex items-stretch rounded-lg border overflow-hidden transition-all ${
+              mode === 'sequential'
+                ? 'border-purple-500/60 bg-purple-600/20 text-white'
+                : 'border-white/10 bg-zinc-800 hover:border-white/20 text-zinc-200'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => handleSequentialStep(-1)}
+              className="px-1.5 hover:bg-white/10 text-zinc-300 hover:text-white border-r border-white/10 flex items-center justify-center transition-colors shrink-0"
+              title="Previous sequential seed (-1)"
+              aria-label="Previous sequential seed"
+            >
+              <ChevronLeft size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSequentialStep(1)}
+              className="flex-1 py-1.5 px-1.5 hover:bg-white/10 flex items-center justify-center gap-1 text-[11px] font-medium transition-colors min-w-0"
+              title="Next seed in sequential order (+1)"
+            >
+              <ListOrdered size={12} className="shrink-0" />
+              <span className="truncate">Sequential</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleRandomRoll}
+            className={`py-1.5 px-2 rounded-lg border text-[11px] font-medium flex items-center justify-center gap-1.5 transition-all ${
+              mode === 'random'
+                ? 'border-purple-500/60 bg-purple-600/25 text-white shadow-[0_0_10px_rgba(147,51,234,0.2)]'
+                : 'border-white/10 bg-zinc-800 hover:bg-zinc-700 hover:border-white/20 text-zinc-200'
+            }`}
+            title={`Generate random seed (${SPECIAL_SEED_MIN}–${SPECIAL_SEED_MAX}) — Shortcut: ,`}
+          >
+            <Shuffle size={12} className="shrink-0" />
+            <span className="truncate">Random</span>
+            <kbd className="px-1 py-0.5 rounded bg-black/30 border border-white/10 text-[9px] font-mono text-zinc-400 leading-none shrink-0">
+              ,
+            </kbd>
+          </button>
+        </div>
+
+        {/* Manual Seed Input + Stepper */}
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] text-zinc-400 font-medium whitespace-nowrap pl-0.5">
+            Manual
+          </span>
+          <div className="flex-1 min-w-0 flex items-center bg-zinc-900/90 border border-white/10 focus-within:border-purple-500 focus-within:ring-1 focus-within:ring-purple-500/40 rounded-md px-2 py-1 transition-all">
+            <span className="text-xs font-mono text-zinc-500 select-none mr-1">#</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={5}
+              aria-label={`${label} Manual Number`}
+              placeholder={`${SPECIAL_SEED_MIN}-${SPECIAL_SEED_MAX}`}
+              value={draft}
+              onFocus={() => setIsEditing(true)}
+              onChange={handleManualInputChange}
+              onBlur={commitDraft}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Enter') {
+                  e.currentTarget.blur();
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  handleSequentialStep(1);
+                } else if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  handleSequentialStep(-1);
+                }
+              }}
+              className="w-full min-w-0 bg-transparent text-xs font-mono text-zinc-100 focus:outline-none"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => handleSequentialStep(-1)}
+            className="w-6 h-7 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-300 hover:text-white flex items-center justify-center transition-colors shrink-0"
+            title="Decrease seed (-1)"
+            aria-label="Decrease seed"
+          >
+            <Minus size={11} />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSequentialStep(1)}
+            className="w-6 h-7 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-300 hover:text-white flex items-center justify-center transition-colors shrink-0"
+            title="Increase seed (+1)"
+            aria-label="Increase seed"
+          >
+            <Plus size={11} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 const THEME_OPTIONS: Array<{
   id: SpecialThemeId;

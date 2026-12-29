@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import {
   Play, Pause, SkipBack, SkipForward, Volume2, VolumeX,
   Maximize, Minimize, Upload, Music, FileText, Settings, ImageIcon,
@@ -53,7 +53,7 @@ import { useUI } from './contexts/UIContext';
 import { renderWithFFmpeg, renderPlaylistWithFFmpeg, isFFmpegAvailable, getFFmpegCodecs } from './utils/ffmpegRenderer';
 import { renderWithWebCodecs, renderPlaylistWithWebCodecs, isWebCodecsSupported } from './utils/webCodecsRenderer';
 import { extractAudioMetadataAndCover, AUDIO_VIDEO_EXTENSIONS, AUDIO_VIDEO_ACCEPT } from './utils/embeddedCover';
-import { generateRandomRenderConfig } from './utils/randomConfig';
+import { generateRandomRenderConfigWithAnalysis, hasAnyRandomizeToggleEnabled } from './utils/randomConfig';
 import {
   formatFlexibleTimecode,
   formatRangeForFilename,
@@ -65,12 +65,20 @@ import {
   getSpecialPreset,
   isSpecialPreset,
   preloadSpecialPresetAssets,
+  randomizeActiveSpecialPresetSeed,
   shiftLyricsWithWords,
   SPECIAL_PRESET_SHORT_OPTIONS,
   SPECIAL_VIDEO_BUCKETS,
 } from './specialPresets';
 import { getOrAnalyzeTrackAudio, type AnalyzedTrackAudio } from './specialPresets/audioAnalysis';
 import SpecialPresetPreview from './specialPresets/SpecialPresetPreview';
+import {
+  isLyricsUnsynced,
+  predictLyricTimestampsForTrack,
+  serializePredictedLyricsToLrc,
+  shouldPredictLyrics,
+  type TimestampPredictionMeta,
+} from './utils/lyricTimestampPredictor';
 
 interface PlayerDropdownOption<T extends string = string> {
   label: string;
@@ -320,6 +328,278 @@ const PLAYER_ENGINE_DROPDOWN_GROUPS: PlayerDropdownGroup<RenderEngine>[] = [
   },
 ];
 
+interface PlayerSeekBarProps {
+  currentTime: number;
+  duration: number;
+  isRendering: boolean;
+  repeatMode: 'off' | 'one' | 'all' | 'all_repeat' | 'ab';
+  abPointA: number | null;
+  abPointB: number | null;
+  abLoopBounds: { start: number; end: number } | null;
+  onSeek: (time: number) => void;
+  onSeekInput: (e: React.ChangeEvent<HTMLInputElement>) => void;
+}
+
+const PlayerSeekBar = React.memo<PlayerSeekBarProps>(({
+  currentTime,
+  duration,
+  isRendering,
+  repeatMode,
+  abPointA,
+  abPointB,
+  abLoopBounds,
+  onSeek,
+  onSeekInput,
+}) => {
+  const barRef = useRef<HTMLDivElement>(null);
+  const progressFillRef = useRef<HTMLDivElement>(null);
+  const ghostFillRef = useRef<HTMLDivElement>(null);
+  const hoverDotRef = useRef<HTMLDivElement>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const tooltipTextRef = useRef<HTMLSpanElement>(null);
+
+  const rectRef = useRef<DOMRect | null>(null);
+  const previewTimeRef = useRef(0);
+  const previewXRef = useRef(0);
+  const previewRatioRef = useRef(0);
+  const pendingClientXRef = useRef<number | null>(null);
+  const pendingSeekRef = useRef(false);
+  const rafRef = useRef<number | null>(null);
+
+  const formatTooltip = useCallback((seconds: number): string => {
+    if (!Number.isFinite(seconds) || seconds < 0) return duration >= 3600 ? '00:00:00.000' : '00:00.000';
+    return formatFlexibleTimecode(seconds, duration);
+  }, [duration]);
+
+  const applyHoverDom = useCallback(() => {
+    const rect = rectRef.current;
+    const barWidth = rect?.width ?? 0;
+    const x = previewXRef.current;
+    const ratio = previewRatioRef.current;
+    const formatted = formatTooltip(previewTimeRef.current);
+
+    if (ghostFillRef.current) {
+      ghostFillRef.current.style.opacity = '1';
+      ghostFillRef.current.style.transform = `scaleX(${ratio})`;
+    }
+    if (hoverDotRef.current) {
+      hoverDotRef.current.style.opacity = '1';
+      hoverDotRef.current.style.transform = `translate3d(${x}px, -50%, 0)`;
+    }
+    if (tooltipRef.current) {
+      const clampedTooltipX = barWidth > 64 ? Math.max(32, Math.min(barWidth - 32, x)) : x;
+      tooltipRef.current.style.opacity = '1';
+      tooltipRef.current.style.transform = `translate3d(${clampedTooltipX}px, 0, 0) translateX(-50%)`;
+    }
+    if (tooltipTextRef.current && tooltipTextRef.current.textContent !== formatted) {
+      tooltipTextRef.current.textContent = formatted;
+    }
+  }, [formatTooltip]);
+
+  const hideHover = useCallback(() => {
+    pendingClientXRef.current = null;
+    pendingSeekRef.current = false;
+    rectRef.current = null;
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (ghostFillRef.current) ghostFillRef.current.style.opacity = '0';
+    if (hoverDotRef.current) hoverDotRef.current.style.opacity = '0';
+    if (tooltipRef.current) tooltipRef.current.style.opacity = '0';
+  }, []);
+
+  const flushPointerFrame = useCallback(() => {
+    rafRef.current = null;
+    const clientX = pendingClientXRef.current;
+    pendingClientXRef.current = null;
+    const shouldSeek = pendingSeekRef.current;
+    pendingSeekRef.current = false;
+
+    if (clientX === null || !barRef.current || isRendering || !duration || duration <= 0) {
+      if (isRendering || !duration || duration <= 0) hideHover();
+      return;
+    }
+    const rect = rectRef.current ?? barRef.current.getBoundingClientRect();
+    rectRef.current = rect;
+    if (rect.width <= 0) return;
+
+    const x = Math.max(0, Math.min(clientX - rect.left, rect.width));
+    const ratio = x / rect.width;
+    const nextTime = ratio * duration;
+    previewXRef.current = x;
+    previewRatioRef.current = ratio;
+    previewTimeRef.current = nextTime;
+    applyHoverDom();
+
+    if (shouldSeek) {
+      onSeek(nextTime);
+    }
+  }, [isRendering, duration, applyHoverDom, hideHover, onSeek]);
+
+  const queuePointerUpdate = useCallback((clientX: number, seek: boolean) => {
+    if (!barRef.current || isRendering || !duration || duration <= 0) {
+      hideHover();
+      return;
+    }
+    pendingClientXRef.current = clientX;
+    if (seek) {
+      pendingSeekRef.current = true;
+    }
+    if (rafRef.current === null) {
+      rafRef.current = requestAnimationFrame(flushPointerFrame);
+    }
+  }, [isRendering, duration, hideHover, flushPointerFrame]);
+
+  useLayoutEffect(() => {
+    if (progressFillRef.current) {
+      const progressRatio = duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0;
+      progressFillRef.current.style.transform = `scaleX(${progressRatio})`;
+    }
+  }, [currentTime, duration]);
+
+  useEffect(() => {
+    if (isRendering || duration <= 0) {
+      hideHover();
+    }
+  }, [isRendering, duration, hideHover]);
+
+  useEffect(() => {
+    const invalidateRect = () => {
+      rectRef.current = null;
+    };
+    window.addEventListener('resize', invalidateRect, { passive: true });
+    return () => {
+      window.removeEventListener('resize', invalidateRect);
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    };
+  }, []);
+
+  return (
+    <div
+      ref={barRef}
+      className="flex-1 h-1 hover:h-2 bg-zinc-700/50 rounded-full relative cursor-pointer transition-[height] duration-150 touch-none before:content-[''] before:absolute before:-inset-y-2.5 before:inset-x-0"
+      onPointerEnter={(e) => {
+        rectRef.current = e.currentTarget.getBoundingClientRect();
+        queuePointerUpdate(e.clientX, false);
+      }}
+      onPointerDown={(e) => {
+        rectRef.current = e.currentTarget.getBoundingClientRect();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        if (!isRendering && duration > 0 && rectRef.current.width > 0) {
+          const x = Math.max(0, Math.min(e.clientX - rectRef.current.left, rectRef.current.width));
+          const ratio = x / rectRef.current.width;
+          previewXRef.current = x;
+          previewRatioRef.current = ratio;
+          previewTimeRef.current = ratio * duration;
+          applyHoverDom();
+          onSeek(previewTimeRef.current);
+        }
+      }}
+      onPointerMove={(e) => {
+        const shouldSeek = (e.buttons === 1 || e.pointerType === 'touch')
+          && (e.buttons === 1 || e.currentTarget.hasPointerCapture(e.pointerId));
+        queuePointerUpdate(e.clientX, shouldSeek);
+      }}
+      onPointerUp={(e) => {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        if (e.pointerType !== 'mouse') {
+          hideHover();
+        } else if (barRef.current) {
+          const rect = rectRef.current ?? barRef.current.getBoundingClientRect();
+          rectRef.current = rect;
+          const insideX = e.clientX >= rect.left && e.clientX <= rect.right;
+          const insideY = e.clientY >= rect.top - 12 && e.clientY <= rect.bottom + 12;
+          if (insideX && insideY) {
+            queuePointerUpdate(e.clientX, false);
+          } else {
+            hideHover();
+          }
+        }
+      }}
+      onPointerCancel={(e) => {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        hideHover();
+      }}
+      onPointerLeave={(e) => {
+        if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
+          hideHover();
+        }
+      }}
+      onLostPointerCapture={(e) => {
+        if (e.pointerType !== 'mouse') {
+          hideHover();
+        }
+      }}
+    >
+      {/* A-B Range Segment Highlight */}
+      {abLoopBounds && duration > 0 && (
+        <div
+          className={`absolute top-0 h-full rounded-full pointer-events-none ${
+            repeatMode === 'ab' ? 'bg-emerald-400/55' : 'bg-emerald-400/30'
+          }`}
+          style={{
+            left: `${(abLoopBounds.start / duration) * 100}%`,
+            width: `${((abLoopBounds.end - abLoopBounds.start) / duration) * 100}%`,
+          }}
+        />
+      )}
+      {/* Hover Ghost Fill */}
+      <div
+        ref={ghostFillRef}
+        className="opacity-0 absolute top-0 left-0 w-full h-full bg-white/20 rounded-full pointer-events-none origin-left will-change-transform"
+      />
+      {/* Playback Progress Fill */}
+      <div
+        ref={progressFillRef}
+        className="absolute top-0 left-0 w-full h-full bg-purple-500 rounded-full pointer-events-none origin-left will-change-transform"
+      />
+      {/* Point A & B Marker Ticks */}
+      {abPointA !== null && duration > 0 && (
+        <div
+          className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-0.5 h-3 rounded-sm bg-emerald-400 pointer-events-none z-10"
+          style={{ left: `${Math.min(100, Math.max(0, (abPointA / duration) * 100))}%` }}
+        />
+      )}
+      {abPointB !== null && duration > 0 && (
+        <div
+          className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-0.5 h-3 rounded-sm bg-amber-400 pointer-events-none z-10"
+          style={{ left: `${Math.min(100, Math.max(0, (abPointB / duration) * 100))}%` }}
+        />
+      )}
+      {/* Hover Position Dot */}
+      <div
+        ref={hoverDotRef}
+        className="opacity-0 absolute top-1/2 left-0 -ml-1 w-2 h-2 rounded-full bg-white pointer-events-none will-change-transform"
+      />
+      {/* Time Tooltip */}
+      <div
+        ref={tooltipRef}
+        role="tooltip"
+        className="opacity-0 absolute bottom-full left-0 mb-3 px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-100 text-[11px] font-mono leading-tight whitespace-nowrap pointer-events-none z-50 will-change-transform"
+      >
+        <span ref={tooltipTextRef}>00:00.000</span>
+      </div>
+      <input
+        type="range"
+        name="progress"
+        id="progress-bar"
+        aria-label="Seek Progress"
+        min="0"
+        max={duration || 0}
+        value={currentTime}
+        onChange={onSeekInput}
+        disabled={isRendering}
+        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-wait pointer-events-none"
+      />
+    </div>
+  );
+});
+
 function App() {
   const { toast, confirm } = useUI();
   // Refs
@@ -330,6 +610,7 @@ function App() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const abortRenderRef = useRef<{ aborted: boolean }>({ aborted: false });
   const exportVideoRef = useRef<() => void>(() => { });
+  const captureImageRef = useRef<() => void>(() => { });
 
   // Load fonts
   useEffect(() => {
@@ -351,14 +632,11 @@ function App() {
 
   // State: Playback
   const [isPlaying, setIsPlaying] = useState(false);
-  const [repeatMode, setRepeatMode] = useState<'off' | 'one' | 'all' | 'all_repeat'>('off');
+  const [repeatMode, setRepeatMode] = useState<'off' | 'one' | 'all' | 'all_repeat' | 'ab'>('off');
+  const [abPointA, setAbPointA] = useState<number | null>(null);
+  const [abPointB, setAbPointB] = useState<number | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [seekBarPreview, setSeekBarPreview] = useState<{
-    time: number;
-    percent: number;
-    isTouch: boolean;
-  } | null>(null);
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
 
@@ -488,6 +766,13 @@ function App() {
     renderRangeEnabled: false,
     renderRangeStart: 0,
     renderRangeEnd: undefined,
+    autoPredictTimestamps: false,
+    timestampPredictScope: 'unsynced-only',
+    timestampPredictProfile: 'auto',
+    timestampPredictGranularity: 'word',
+    timestampPredictSensitivity: 0.5,
+    timestampPredictLeadOffset: -0.05,
+    timestampPredictRespectStructure: true,
     specialPresets: createDefaultSpecialPresetsConfig(),
   });
 
@@ -521,7 +806,6 @@ function App() {
     metadata.artist,
   ]);
 
-  const progressBarRef = useRef<HTMLDivElement>(null);
   const volumeBarRef = useRef<HTMLDivElement>(null);
 
   const isBlurEnabled = renderConfig.backgroundBlurStrength > 0;
@@ -613,10 +897,246 @@ function App() {
     s => s.type === 'audio' && currentTime >= s.startTime && currentTime < s.endTime
   );
 
+  // Auto Timestamp Prediction (Acoustic Forced Alignment for Unsynced Lyrics / Subtitles)
+  const [predictedLyricsState, setPredictedLyricsState] = useState<{
+    sourceLyrics: LyricLine[];
+    sourceKey: string;
+    lyrics: LyricLine[];
+  } | null>(null);
+  const [timestampPredictionMeta, setTimestampPredictionMeta] = useState<TimestampPredictionMeta | null>(null);
+  const [predictionRunNonce, setPredictionRunNonce] = useState(0);
+
+  const currentAudioCacheKey = useMemo(() => {
+    if (currentAudioFile) {
+      return `${currentAudioFile.name}:${currentAudioFile.size}:${currentAudioFile.lastModified}`;
+    }
+    return audioSrc || '';
+  }, [currentAudioFile, audioSrc]);
+
+  const isRawLyricsUnsynced = useMemo(() => isLyricsUnsynced(lyrics), [lyrics]);
+
+  useEffect(() => {
+    if (!renderConfig.autoPredictTimestamps) {
+      setPredictedLyricsState(null);
+      setTimestampPredictionMeta(null);
+      return;
+    }
+
+    const audioSource = currentAudioFile || audioSrc;
+    const hasContent = lyrics.some(l => l.text.trim().length > 0);
+    if (!audioSource || !currentAudioCacheKey || !hasContent) {
+      setPredictedLyricsState(null);
+      setTimestampPredictionMeta(null);
+      return;
+    }
+
+    const scope = renderConfig.timestampPredictScope || 'unsynced-only';
+    const action = shouldPredictLyrics(lyrics, scope);
+    if (action === 'skip') {
+      setPredictedLyricsState(null);
+      const contentLines = lyrics.filter(l => l.text.trim().length > 0);
+      setTimestampPredictionMeta({
+        status: 'skipped-synced',
+        mode: 'passthrough-synced',
+        confidence: 100,
+        lineCount: contentLines.length,
+        wordCount: contentLines.reduce((acc, l) => acc + (l.words?.length || 0), 0),
+        introSec: contentLines[0]?.time || 0,
+        outroStartSec:
+          contentLines[contentLines.length - 1]?.endTime ||
+          contentLines[contentLines.length - 1]?.time ||
+          0,
+        durationSec: duration || 0,
+        vocalRegionCount: 0,
+        vocalCoveragePct: 0,
+        computeTimeMs: 0,
+        note: 'Lyrics already contain timestamps (Skipped in Unsynced Only mode).',
+      });
+      return;
+    }
+
+    const ctrl = new AbortController();
+    let cancelled = false;
+
+    setTimestampPredictionMeta(prev => ({
+      status: 'analyzing',
+      mode: prev?.mode || 'none',
+      effectiveProfile: prev?.effectiveProfile,
+      confidence: prev?.confidence || 0,
+      lineCount: lyrics.filter(l => l.text.trim().length > 0).length,
+      wordCount: prev?.wordCount || 0,
+      introSec: prev?.introSec || 0,
+      outroStartSec: prev?.outroStartSec || 0,
+      durationSec: duration || 0,
+      vocalRegionCount: prev?.vocalRegionCount || 0,
+      vocalCoveragePct: prev?.vocalCoveragePct || 0,
+      computeTimeMs: 0,
+    }));
+
+    const run = async () => {
+      try {
+        const result = await predictLyricTimestampsForTrack(
+          currentAudioCacheKey,
+          audioSource,
+          lyrics,
+          renderConfig,
+          ctrl.signal
+        );
+        if (cancelled || ctrl.signal.aborted) return;
+        setTimestampPredictionMeta(result.meta);
+        if (result.meta.status === 'ready') {
+          setPredictedLyricsState({
+            sourceLyrics: lyrics,
+            sourceKey: currentAudioCacheKey,
+            lyrics: result.lyrics,
+          });
+        } else {
+          setPredictedLyricsState(null);
+        }
+      } catch (err: any) {
+        if (cancelled || ctrl.signal.aborted || err?.name === 'AbortError') return;
+        console.error('[TimestampPredictor] Prediction failed:', err);
+        setPredictedLyricsState(null);
+        setTimestampPredictionMeta({
+          status: 'error',
+          mode: 'none',
+          confidence: 0,
+          lineCount: lyrics.filter(l => l.text.trim().length > 0).length,
+          wordCount: 0,
+          introSec: 0,
+          outroStartSec: 0,
+          durationSec: duration || 0,
+          vocalRegionCount: 0,
+          vocalCoveragePct: 0,
+          computeTimeMs: 0,
+          note: err?.message || 'Failed to predict timestamps.',
+        });
+      }
+    };
+
+    void run();
+
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [
+    renderConfig.autoPredictTimestamps,
+    renderConfig.timestampPredictScope,
+    renderConfig.timestampPredictProfile,
+    renderConfig.timestampPredictGranularity,
+    renderConfig.timestampPredictSensitivity,
+    renderConfig.timestampPredictLeadOffset,
+    renderConfig.timestampPredictRespectStructure,
+    lyrics,
+    currentAudioFile,
+    audioSrc,
+    currentAudioCacheKey,
+    predictionRunNonce,
+  ]);
+
+  const effectiveLyrics = useMemo(() => {
+    if (
+      renderConfig.autoPredictTimestamps &&
+      predictedLyricsState &&
+      predictedLyricsState.sourceLyrics === lyrics &&
+      predictedLyricsState.sourceKey === currentAudioCacheKey
+    ) {
+      return predictedLyricsState.lyrics;
+    }
+    return lyrics;
+  }, [renderConfig.autoPredictTimestamps, predictedLyricsState, lyrics, currentAudioCacheKey]);
+
+  const handleApplyPredictedLyrics = useCallback(() => {
+    if (
+      !predictedLyricsState ||
+      predictedLyricsState.sourceLyrics !== lyrics ||
+      predictedLyricsState.sourceKey !== currentAudioCacheKey
+    ) {
+      toast.info('No predicted timestamps ready to apply yet.');
+      return;
+    }
+    const applied = predictedLyricsState.lyrics;
+    setLyrics(applied);
+    if (applied.some(l => l.words && l.words.length > 0)) {
+      setRenderConfig(prev => ({ ...prev, highlightEffect: prev.highlightEffect === 'none' ? 'karaoke' : prev.highlightEffect }));
+    }
+    const baseName = (metadata.title && metadata.title !== 'No Audio Loaded' ? metadata.title : 'lyrics')
+      .replace(/[<>:"/\\|?*]+/g, '_')
+      .trim();
+    const lrcContent = serializePredictedLyricsToLrc(applied, metadata);
+    const virtualFile = new File([lrcContent], `${baseName}_predicted.lrc`, { type: 'text/plain' });
+
+    setPlaylist(prev => {
+      if (prev.length === 0) return prev;
+      return prev.map((item, idx) => {
+        const isMatch =
+          (activeTrackIdRef.current && item.id === activeTrackIdRef.current) ||
+          (currentTrackIndex >= 0 && idx === currentTrackIndex);
+        if (!isMatch) return item;
+        return {
+          ...item,
+          parsedLyrics: applied,
+          lyricFile: virtualFile,
+        };
+      });
+    });
+    toast.success(`Applied predicted timestamps (${applied.filter(l => l.text.trim()).length} lines) to track!`);
+  }, [predictedLyricsState, lyrics, currentAudioCacheKey, metadata, currentTrackIndex, toast]);
+
+  const handleExportPredictedLrc = useCallback(() => {
+    if (
+      !predictedLyricsState ||
+      predictedLyricsState.sourceLyrics !== lyrics ||
+      predictedLyricsState.sourceKey !== currentAudioCacheKey
+    ) {
+      toast.info('No predicted timestamps ready to export.');
+      return;
+    }
+    const lrcContent = serializePredictedLyricsToLrc(predictedLyricsState.lyrics, metadata);
+    const baseName = (metadata.title && metadata.title !== 'No Audio Loaded' ? metadata.title : 'lyrics')
+      .replace(/[<>:"/\\|?*]+/g, '_')
+      .trim();
+    const blob = new Blob([lrcContent], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${baseName}_predicted.lrc`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success(`Exported ${baseName}_predicted.lrc`);
+  }, [predictedLyricsState, lyrics, currentAudioCacheKey, metadata, toast]);
+
+  const resolveExportTrackLyrics = useCallback(
+    async (
+      audioSource: File | Blob | string | null | undefined,
+      trackLyrics: LyricLine[],
+      cacheKey: string
+    ): Promise<LyricLine[]> => {
+      if (!renderConfig.autoPredictTimestamps || !audioSource || !cacheKey) {
+        return trackLyrics;
+      }
+      const scope = renderConfig.timestampPredictScope || 'unsynced-only';
+      if (shouldPredictLyrics(trackLyrics, scope) === 'skip') {
+        return trackLyrics;
+      }
+      try {
+        const res = await predictLyricTimestampsForTrack(cacheKey, audioSource, trackLyrics, renderConfig);
+        return res.meta.status === 'ready' ? res.lyrics : trackLyrics;
+      } catch (err) {
+        console.warn('[TimestampPredictor] Export track prediction fallback:', err);
+        return trackLyrics;
+      }
+    },
+    [renderConfig]
+  );
+
   // Adjusted lyrics based on offset (shifts line time, endTime, words, and bgLines)
   const shiftedLyrics = useMemo(() => {
-    return shiftLyricsWithWords(lyrics, lyricOffset);
-  }, [lyrics, lyricOffset]);
+    return shiftLyricsWithWords(effectiveLyrics, lyricOffset);
+  }, [effectiveLyrics, lyricOffset]);
 
   const adjustedLyrics = useMemo(() => {
     if (renderConfig.lyricDisplayMode === 'word-only' && !isSpecialPreset(preset)) {
@@ -872,6 +1392,9 @@ function App() {
       setLyricOffset(0);
       setIsPlaying(false);
       setCurrentTime(0);
+      setAbPointA(null);
+      setAbPointB(null);
+      setRepeatMode(prev => (prev === 'ab' ? 'off' : prev));
       setRenderConfig(prev => ({
         ...prev,
         renderRangeStart: 0,
@@ -1169,7 +1692,6 @@ function App() {
     // Stop current state to prevent animation loop issues during switch
     setIsPlaying(false);
     setCurrentTime(0);
-    setSeekBarPreview(null);
     setAudioElementKey(prev => prev + 1); // Force audio element remount for fresh state
 
     // Load Audio
@@ -1215,6 +1737,9 @@ function App() {
 
     setLyricOffset(0);
     setCurrentTrackIndex(index);
+    setAbPointA(null);
+    setAbPointB(null);
+    setRepeatMode(prev => (prev === 'ab' ? 'off' : prev));
     setRenderConfig(prev => ({
       ...prev,
       renderRangeStart: 0,
@@ -1256,6 +1781,24 @@ function App() {
     playTrack(prevIndex);
   }, [playlist, currentTrackIndex, playTrack]);
 
+  const abLoopBounds = useMemo(() => {
+    if (abPointA === null && abPointB === null) return null;
+    if (abPointA !== null && abPointB !== null) {
+      const start = Math.min(abPointA, abPointB);
+      const end = Math.max(abPointA, abPointB);
+      return end > start ? { start, end } : null;
+    }
+    if (abPointA !== null) {
+      return duration > abPointA ? { start: abPointA, end: duration } : null;
+    }
+    return abPointB! > 0 ? { start: 0, end: abPointB! } : null;
+  }, [abPointA, abPointB, duration]);
+
+  const abLoopBoundsRef = useRef(abLoopBounds);
+  abLoopBoundsRef.current = abLoopBounds;
+  const repeatModeRef = useRef(repeatMode);
+  repeatModeRef.current = repeatMode;
+
   const togglePlay = () => {
     if (audioRef.current) {
       if (isPlaying) {
@@ -1266,6 +1809,14 @@ function App() {
         if (!audioSrc && playlist.length > 0) {
           playTrack(0);
         } else {
+          if (repeatModeRef.current === 'ab' && abLoopBoundsRef.current) {
+            const bounds = abLoopBoundsRef.current;
+            const cur = audioRef.current.currentTime;
+            if (cur < bounds.start || cur >= bounds.end) {
+              audioRef.current.currentTime = bounds.start;
+              setCurrentTime(bounds.start);
+            }
+          }
           audioRef.current.play().catch(console.error);
           setIsPlaying(true);
         }
@@ -1276,18 +1827,99 @@ function App() {
   const stopPlayback = useCallback(() => {
     if (audioRef.current) {
       audioRef.current.pause();
-      audioRef.current.currentTime = 0;
+      const targetTime =
+        repeatModeRef.current === 'ab' && abLoopBoundsRef.current
+          ? abLoopBoundsRef.current.start
+          : 0;
+      audioRef.current.currentTime = targetTime;
       setIsPlaying(false);
-      setCurrentTime(0);
+      setCurrentTime(targetTime);
     }
   }, []);
 
+  // Jump immediately to Point A when Loop A-B is activated (or A/B bounds change) while playhead is outside [A, B)
+  useEffect(() => {
+    if (repeatMode !== 'ab' || isRendering || !abLoopBounds || !audioRef.current) return;
+    const cur = audioRef.current.currentTime;
+    if (cur < abLoopBounds.start || cur >= abLoopBounds.end) {
+      audioRef.current.currentTime = abLoopBounds.start;
+      setCurrentTime(abLoopBounds.start);
+    }
+  }, [repeatMode, abLoopBounds, isRendering]);
+
+  useEffect(() => {
+    if (!isPlaying || repeatMode !== 'ab' || isRendering || !abLoopBounds) return;
+    let rafId = 0;
+    const checkAbLoop = () => {
+      const audio = audioRef.current;
+      if (audio && !audio.paused && !audio.seeking && audio.currentTime >= abLoopBounds.end) {
+        audio.currentTime = abLoopBounds.start;
+        setCurrentTime(abLoopBounds.start);
+      }
+      rafId = requestAnimationFrame(checkAbLoop);
+    };
+    rafId = requestAnimationFrame(checkAbLoop);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, repeatMode, isRendering, abLoopBounds]);
+
+  const handleSetAbPoint = useCallback((point: 'A' | 'B', rawTime: number) => {
+    if (isRendering || !duration || duration <= 0) return;
+    const minGap = Math.min(0.05, duration);
+    const t = Math.round(Math.max(0, Math.min(duration, rawTime)) * 1000) / 1000;
+
+    if (point === 'A') {
+      if (abPointB !== null && t >= abPointB) {
+        if (Math.abs(t - abPointB) < minGap) {
+          const clampedA = Math.round(Math.max(0, abPointB - minGap) * 1000) / 1000;
+          setAbPointA(clampedA);
+          toast.success(`Point A: ${formatFlexibleTimecode(clampedA, duration)}`, { id: 'ab-point' });
+        } else {
+          setAbPointA(abPointB);
+          setAbPointB(t);
+          toast.success(
+            `A-B swapped: ${formatFlexibleTimecode(abPointB, duration)} → ${formatFlexibleTimecode(t, duration)}`,
+            { id: 'ab-point' }
+          );
+        }
+      } else {
+        setAbPointA(t);
+        toast.success(`Point A: ${formatFlexibleTimecode(t, duration)}`, { id: 'ab-point' });
+      }
+    } else {
+      if (abPointA !== null && t <= abPointA) {
+        if (Math.abs(t - abPointA) < minGap) {
+          const clampedB = Math.round(Math.min(duration, abPointA + minGap) * 1000) / 1000;
+          setAbPointB(clampedB);
+          toast.success(`Point B: ${formatFlexibleTimecode(clampedB, duration)}`, { id: 'ab-point' });
+        } else {
+          setAbPointB(abPointA);
+          setAbPointA(t);
+          toast.success(
+            `A-B swapped: ${formatFlexibleTimecode(t, duration)} → ${formatFlexibleTimecode(abPointA, duration)}`,
+            { id: 'ab-point' }
+          );
+        }
+      } else {
+        setAbPointB(t);
+        toast.success(`Point B: ${formatFlexibleTimecode(t, duration)}`, { id: 'ab-point' });
+      }
+    }
+  }, [isRendering, duration, abPointA, abPointB, toast]);
+
+  const handleClearAbPoints = useCallback(() => {
+    setAbPointA(null);
+    setAbPointB(null);
+    setRepeatMode(prev => (prev === 'ab' ? 'off' : prev));
+    toast.info('A-B points cleared', { id: 'ab-point' });
+  }, [toast]);
+
   const toggleRepeat = () => {
     setRepeatMode(prev => {
-      if (prev === 'off') return 'one';       // 1. Loop One
-      if (prev === 'one') return 'all';       // 2. Play All (Stop at End)
-      if (prev === 'all') return 'all_repeat';// 3. Play All (Loop Playlist)
-      return 'off';                           // 4. Off
+      if (prev === 'off') return 'one';        // 1. Loop One
+      if (prev === 'one') return 'ab';         // 2. Loop A-B
+      if (prev === 'ab') return 'all';         // 3. Play All (Stop at End)
+      if (prev === 'all') return 'all_repeat'; // 4. Play All (Loop Playlist)
+      return 'off';                            // 5. Off
     });
   };
 
@@ -1321,7 +1953,13 @@ function App() {
 
   const handleTimeUpdate = () => {
     if (audioRef.current) {
-      setCurrentTime(audioRef.current.currentTime);
+      const t = audioRef.current.currentTime;
+      if (repeatMode === 'ab' && !isRendering && abLoopBounds && t >= abLoopBounds.end) {
+        audioRef.current.currentTime = abLoopBounds.start;
+        setCurrentTime(abLoopBounds.start);
+        return;
+      }
+      setCurrentTime(t);
     }
   };
 
@@ -1332,53 +1970,104 @@ function App() {
     setCurrentTime(clamped);
   }, [isRendering, duration]);
 
+  const jumpToRelativeLyricLine = useCallback((direction: -1 | 1) => {
+    if (isRendering || !audioRef.current) return;
+
+    const navigableLines = shiftedLyrics
+      .filter(l => !isEmptyLyricLine(l) && !(l.isBg && bgVocalMode === 'always-hide'))
+      .slice()
+      .sort((a, b) => a.time - b.time);
+
+    if (navigableLines.length === 0) {
+      toast.info('No lyrics loaded', { id: 'lyric-nav' });
+      return;
+    }
+
+    const allZeroTimestamps = navigableLines.every(
+      l => l.time === 0 && (l.endTime === undefined || l.endTime === 0)
+    );
+    if (allZeroTimestamps && navigableLines.length > 1) {
+      toast.info('Lyrics have no timestamps', { id: 'lyric-nav' });
+      return;
+    }
+
+    const liveTime = audioRef.current.currentTime;
+    const eps = 0.02;
+
+    let activeNavIdx = -1;
+    for (let i = 0; i < navigableLines.length; i++) {
+      if (navigableLines[i].time <= liveTime + eps) {
+        activeNavIdx = i;
+      } else {
+        break;
+      }
+    }
+
+    let targetLine: LyricLine | null = null;
+    if (direction === 1) {
+      if (activeNavIdx === -1) {
+        targetLine = navigableLines[0];
+      } else {
+        const anchorTime = navigableLines[activeNavIdx].time;
+        for (let i = activeNavIdx + 1; i < navigableLines.length; i++) {
+          if (navigableLines[i].time > anchorTime + eps) {
+            targetLine = navigableLines[i];
+            break;
+          }
+        }
+        if (!targetLine) {
+          toast.info('Already at last lyric line', { id: 'lyric-nav' });
+          return;
+        }
+      }
+    } else {
+      if (activeNavIdx <= 0) {
+        const firstTime = Math.max(0, navigableLines[0].time);
+        if (activeNavIdx === 0 && liveTime > firstTime + 0.5) {
+          targetLine = navigableLines[0];
+        } else {
+          if (activeNavIdx === 0) {
+            audioRef.current.currentTime = firstTime;
+            setCurrentTime(firstTime);
+          }
+          toast.info('Already at first lyric line', { id: 'lyric-nav' });
+          return;
+        }
+      } else {
+        const anchorTime = navigableLines[activeNavIdx].time;
+        for (let i = activeNavIdx - 1; i >= 0; i--) {
+          if (navigableLines[i].time < anchorTime - eps) {
+            targetLine = navigableLines[i];
+            break;
+          }
+        }
+        if (!targetLine) {
+          targetLine = navigableLines[0];
+        }
+      }
+    }
+
+    const clampedTime = Math.max(0, duration > 0 ? Math.min(duration, targetLine.time) : targetLine.time);
+    audioRef.current.currentTime = clampedTime;
+    setCurrentTime(clampedTime);
+    const preview = targetLine.text.trim();
+    const shortText = preview.length > 44 ? `${preview.slice(0, 44)}…` : preview;
+    toast.success(`${direction === -1 ? '↑' : '↓'} ${shortText || formatTime(clampedTime)}`, { id: 'lyric-nav' });
+  }, [isRendering, shiftedLyrics, bgVocalMode, duration, toast]);
+
   const handleLoadedMetadata = () => {
     if (audioRef.current) {
       setDuration(audioRef.current.duration);
     }
   };
 
-  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleSeek = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const time = parseFloat(e.target.value);
     if (audioRef.current) {
       audioRef.current.currentTime = time;
       setCurrentTime(time);
     }
-  };
-
-  const formatSeekTooltipTime = (seconds: number): string => {
-    if (!Number.isFinite(seconds) || seconds < 0) return duration >= 3600 ? '00:00:00.000' : '00:00.000';
-    return formatFlexibleTimecode(seconds, duration);
-  };
-
-  const updateSeekBarPreview = (clientX: number, isTouch = false) => {
-    if (!progressBarRef.current || isRendering || !duration || duration <= 0) {
-      setSeekBarPreview(null);
-      return;
-    }
-    const rect = progressBarRef.current.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const x = Math.max(0, Math.min(clientX - rect.left, rect.width));
-    const ratio = x / rect.width;
-    setSeekBarPreview({
-      time: ratio * duration,
-      percent: ratio * 100,
-      isTouch,
-    });
-  };
-
-  const seekToPosition = (clientX: number) => {
-    if (!progressBarRef.current || isRendering || !duration) return;
-    const rect = progressBarRef.current.getBoundingClientRect();
-    const x = Math.max(0, Math.min(clientX - rect.left, rect.width));
-    const percentage = x / rect.width;
-    const newTime = percentage * duration;
-
-    if (audioRef.current) {
-      audioRef.current.currentTime = newTime;
-      setCurrentTime(newTime);
-    }
-  };
+  }, []);
 
   const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newVol = parseFloat(e.target.value);
@@ -1441,6 +2130,12 @@ function App() {
           }
         }
 
+        // Apply automatic timestamp prediction for unsynced playlist tracks when enabled
+        if (renderConfig.autoPredictTimestamps && trackLyrics.length > 0) {
+          const itemKey = `${item.audioFile.name}:${item.audioFile.size}:${item.audioFile.lastModified}`;
+          trackLyrics = await resolveExportTrackLyrics(item.audioFile, trackLyrics, itemKey);
+        }
+
         // Prepare Audio URL
         const url = URL.createObjectURL(item.audioFile);
 
@@ -1455,10 +2150,19 @@ function App() {
     } else {
       // Single Track (Current)
       if (!audioSrc) return;
+      const singleBaseLyrics =
+        renderConfig.autoPredictTimestamps && effectiveLyrics === lyrics
+          ? await resolveExportTrackLyrics(currentAudioFile || audioSrc, lyrics, currentAudioCacheKey)
+          : effectiveLyrics;
+      const singleShifted = shiftLyricsWithWords(singleBaseLyrics, lyricOffset);
+      const singleLyrics =
+        renderConfig.lyricDisplayMode === 'word-only' && !isSpecialPreset(preset)
+          ? expandLyricsToWordLines(singleShifted, duration)
+          : singleShifted;
       queue.push({
         audioSrc: audioSrc,
         audioFile: currentAudioFile,
-        lyrics: isSpecialPreset(preset) && lyricOffset !== 0 ? shiftLyricsWithWords(lyrics, lyricOffset) : adjustedLyrics,
+        lyrics: isSpecialPreset(preset) && lyricOffset !== 0 ? singleShifted : singleLyrics,
         metadata: metadata,
         isFileSource: false
       });
@@ -2122,7 +2826,7 @@ function App() {
     let audioFile: File | Blob | null = null;
     let lyricsToRender =
       isSpecialPreset(preset) && lyricOffset !== 0
-        ? shiftLyricsWithWords(lyrics, lyricOffset)
+        ? shiftLyricsWithWords(effectiveLyrics, lyricOffset)
         : adjustedLyrics;
     let metadataToRender = metadata;
 
@@ -2289,7 +2993,8 @@ function App() {
       if (isPlaylistRender) {
         // Build tracks for playlist renderer
         const tracks = [];
-        for (const item of playlist) {
+        for (let tIdx = 0; tIdx < playlist.length; tIdx++) {
+          const item = playlist[tIdx];
           let trackLyrics: LyricLine[] = [];
           if (item.parsedLyrics && item.parsedLyrics.length > 0) {
             trackLyrics = item.parsedLyrics;
@@ -2300,6 +3005,11 @@ function App() {
             } catch (e) {
               console.error("FFmpeg: Failed to parse lyrics for playlist item", e);
             }
+          }
+          if (renderConfig.autoPredictTimestamps && trackLyrics.length > 0) {
+            setFfmpegRenderStage(`Predicting timestamps (${tIdx + 1}/${playlist.length})...`);
+            const itemKey = `${item.audioFile.name}:${item.audioFile.size}:${item.audioFile.lastModified}`;
+            trackLyrics = await resolveExportTrackLyrics(item.audioFile, trackLyrics, itemKey);
           }
           tracks.push({
             audioFile: item.audioFile,
@@ -2350,6 +3060,15 @@ function App() {
         toast.success(`Playlist exported successfully! (${result.format.toUpperCase()}, ${Math.round(result.duration)}s)`);
 
       } else {
+        if (renderConfig.autoPredictTimestamps && effectiveLyrics === lyrics && lyrics.length > 0) {
+          setFfmpegRenderStage('Predicting unsynced lyric timestamps...');
+          const resolvedSingle = await resolveExportTrackLyrics(audioFile, lyrics, currentAudioCacheKey || 'single-ffmpeg');
+          const resolvedShifted = shiftLyricsWithWords(resolvedSingle, lyricOffset);
+          lyricsToRender =
+            renderConfig.lyricDisplayMode === 'word-only' && !isSpecialPreset(preset)
+              ? expandLyricsToWordLines(resolvedShifted, duration)
+              : resolvedShifted;
+        }
         const result = await renderWithFFmpeg({
           canvas,
           audioFile,
@@ -2414,7 +3133,7 @@ function App() {
     let audioFile: File | Blob | null = null;
     let lyricsToRender =
       isSpecialPreset(preset) && lyricOffset !== 0
-        ? shiftLyricsWithWords(lyrics, lyricOffset)
+        ? shiftLyricsWithWords(effectiveLyrics, lyricOffset)
         : adjustedLyrics;
     let metadataToRender = metadata;
 
@@ -2560,7 +3279,8 @@ function App() {
       if (isPlaylistRender) {
         // Build tracks for processing
         const tracks = [];
-        for (const item of playlist) {
+        for (let tIdx = 0; tIdx < playlist.length; tIdx++) {
+          const item = playlist[tIdx];
           let trackLyrics: LyricLine[] = [];
           if (item.parsedLyrics && item.parsedLyrics.length > 0) {
             trackLyrics = item.parsedLyrics;
@@ -2571,6 +3291,11 @@ function App() {
             } catch (e) {
               console.error("WebCodecs: Failed to parse lyrics for playlist item", e);
             }
+          }
+          if (renderConfig.autoPredictTimestamps && trackLyrics.length > 0) {
+            setFfmpegRenderStage(`Predicting timestamps (${tIdx + 1}/${playlist.length})...`);
+            const itemKey = `${item.audioFile.name}:${item.audioFile.size}:${item.audioFile.lastModified}`;
+            trackLyrics = await resolveExportTrackLyrics(item.audioFile, trackLyrics, itemKey);
           }
           tracks.push({
             audioFile: item.audioFile,
@@ -2615,6 +3340,15 @@ function App() {
         toast.success(`Playlist exported successfully! (${result.format.toUpperCase()}, ${Math.round(result.duration)}s)`);
 
       } else {
+        if (renderConfig.autoPredictTimestamps && effectiveLyrics === lyrics && lyrics.length > 0) {
+          setFfmpegRenderStage('Predicting unsynced lyric timestamps...');
+          const resolvedSingle = await resolveExportTrackLyrics(audioFile, lyrics, currentAudioCacheKey || 'single-webcodecs');
+          const resolvedShifted = shiftLyricsWithWords(resolvedSingle, lyricOffset);
+          lyricsToRender =
+            renderConfig.lyricDisplayMode === 'word-only' && !isSpecialPreset(preset)
+              ? expandLyricsToWordLines(resolvedShifted, duration)
+              : resolvedShifted;
+        }
         const result = await renderWithWebCodecs({
           canvas,
           audioFile,
@@ -2698,7 +3432,7 @@ function App() {
     const slidesSnapshot = visualSlides;
     const lyricsToRender =
       isSpecialPreset(currentPreset) && lyricOffset !== 0
-        ? shiftLyricsWithWords(lyrics, lyricOffset)
+        ? shiftLyricsWithWords(effectiveLyrics, lyricOffset)
         : adjustedLyrics;
     const isLastSong =
       playlist.length === 0 || currentTrackIndex < 0 || currentTrackIndex === playlist.length - 1;
@@ -3034,6 +3768,11 @@ function App() {
     }
   };
 
+  // Keep capture image function ref up to date for shortcuts
+  useEffect(() => {
+    captureImageRef.current = handleCaptureImage;
+  });
+
 
 
   const handleAbortRender = useCallback(() => {
@@ -3155,7 +3894,7 @@ function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Check if the key shoud trigger UI wake-up
       const key = e.key.toLowerCase();
-      const ignoredKeysForIdle = [' ', 's', 'v', 'n', 'b', 't', 'p', 'l', 'r', 'f', 'h', 'g', 'm', 'j', 'd', 'e', 'c', 'x', 'z', 'q', 'escape', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'meta', 'control', 'shift', 'alt', 'printscreen', 'fn', '+', '-', '=', '4', '5', '6', '7', '8', '9', '0'];
+      const ignoredKeysForIdle = [' ', 'a', 's', 'v', 'n', 'b', 't', 'p', 'l', ',', '.', 'r', 'f', 'h', 'g', 'm', 'j', 'd', 'e', 'c', 'x', 'z', 'q', 'escape', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'meta', 'control', 'shift', 'alt', 'printscreen', 'fn', '+', '-', '=', '4', '5', '6', '7', '8', '9', '0'];
 
       if (!ignoredKeysForIdle.includes(key)) {
         resetIdleTimer();
@@ -3165,16 +3904,26 @@ function App() {
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
       ) return;
 
       // Ignore global shortcuts while Transcription Settings modal is open
       if (showTranscribeSettings) return;
 
       // If a modifier key is pressed (Ctrl/Meta/Alt), ignore all simple shortcuts.
-      // The only shortcut that allows modifiers is 'Ctrl/Cmd + Shift + E' for export.
+      // Allowed modifier shortcuts:
+      // - Ctrl/Cmd + Shift + E (Export Video)
+      // - Ctrl/Cmd + ArrowUp / ArrowDown (Previous / Next Lyric Line)
+      // - Ctrl/Cmd + ArrowLeft / ArrowRight (Rewind / Forward 1s)
       if (e.ctrlKey || e.metaKey || e.altKey) {
-        if (!(key === 'e' && e.shiftKey)) {
+        const isExportShortcut = (e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && key === 'e';
+        const isCtrlArrowShortcut =
+          (e.ctrlKey || e.metaKey) &&
+          !e.altKey &&
+          !e.shiftKey &&
+          (key === 'arrowup' || key === 'arrowdown' || key === 'arrowleft' || key === 'arrowright');
+        if (!isExportShortcut && !isCtrlArrowShortcut) {
           return;
         }
       }
@@ -3213,8 +3962,28 @@ function App() {
           togglePlay();
           toast.success(isPlaying ? "Paused" : "Playing", { id: 'play-pause' });
           break;
-        case 's':
-        case 'v':
+        case 'a': // Set Point A
+          e.preventDefault();
+          if (audioRef.current && duration > 0) {
+            handleSetAbPoint('A', audioRef.current.currentTime);
+          }
+          break;
+        case 's': // Set Point B
+          e.preventDefault();
+          if (audioRef.current && duration > 0) {
+            handleSetAbPoint('B', audioRef.current.currentTime);
+          }
+          break;
+        case '.': // Clear A-B Points
+          if (e.shiftKey) break;
+          e.preventDefault();
+          if (abPointA !== null || abPointB !== null) {
+            handleClearAbPoints();
+          } else {
+            toast.info('No A-B points set', { id: 'ab-point' });
+          }
+          break;
+        case 'v': // Stop
           e.preventDefault();
           stopPlayback();
           toast.success("Stopped", { id: 'stop' });
@@ -3242,8 +4011,8 @@ function App() {
           e.preventDefault();
           toggleRepeat();
           // We calculate the next mode based on current state to show correct toast
-          const nextRepMode = repeatMode === 'off' ? 'one' : repeatMode === 'one' ? 'all' : repeatMode === 'all' ? 'all_repeat' : 'off';
-          const repLabels: Record<string, string> = { off: 'Repeat Off', one: 'Loop One', all: 'Play All (Stop)', all_repeat: 'Loop Playlist' };
+          const nextRepMode = repeatMode === 'off' ? 'one' : repeatMode === 'one' ? 'ab' : repeatMode === 'ab' ? 'all' : repeatMode === 'all' ? 'all_repeat' : 'off';
+          const repLabels: Record<string, string> = { off: 'Repeat Off', one: 'Loop One', ab: 'Loop A-B', all: 'Play All (Stop)', all_repeat: 'Loop Playlist' };
           toast.success(`Repeat: ${repLabels[nextRepMode]}`, { id: 'repeat' });
           break;
         case 'p': // List (Playlist)
@@ -3302,10 +4071,36 @@ function App() {
         case 'l': // Random Settings
           e.preventDefault();
           {
-            const newRandomConfig = generateRandomRenderConfig(renderConfigRef.current);
-            setRenderConfig(newRandomConfig);
+            if (!hasAnyRandomizeToggleEnabled(renderConfigRef.current)) {
+              toast.info('Enable at least one Random checkbox in Render Settings first.', { id: 'random-settings' });
+              break;
+            }
+            const result = generateRandomRenderConfigWithAnalysis(renderConfigRef.current);
+            setRenderConfig(result.config);
             setPreset('custom');
-            toast.success('🎲 Random settings generated!', { id: 'random-settings' });
+            toast.success(
+              `🎲 Randomized! Aesthetic: ${result.analysis.overall}/100 (${result.analysis.grade} · ${result.analysis.verdict})`,
+              { id: 'random-settings' },
+            );
+          }
+          break;
+        case ',': // Random Special Preset Seed
+          if (e.shiftKey) break;
+          e.preventDefault();
+          {
+            const seeded = randomizeActiveSpecialPresetSeed(preset, renderConfigRef.current);
+            if (!seeded) {
+              toast.info(
+                'Random Seed (,) applies to seeded Special Presets (Kinetik, Verso, Verse Motion, Tetris Text, Lyric Poster, Mochi Lyrics, Kinetic Stage & Vector Stage).',
+                { id: 'special-random-seed' },
+              );
+              break;
+            }
+            setRenderConfig(seeded.nextConfig);
+            toast.success(
+              `🎲 ${seeded.presetLabel} Seed: #${seeded.nextSeed}`,
+              { id: 'special-random-seed' },
+            );
           }
           break;
         case 'd': // Toggle Render Settings
@@ -3441,7 +4236,8 @@ function App() {
         case 'arrowleft':
           e.preventDefault();
           if (audioRef.current) {
-            const newTime = Math.max(0, audioRef.current.currentTime - 5);
+            const step = e.ctrlKey || e.metaKey ? 1 : 5;
+            const newTime = Math.max(0, audioRef.current.currentTime - step);
             audioRef.current.currentTime = newTime;
             setCurrentTime(newTime);
           }
@@ -3449,20 +4245,25 @@ function App() {
         case 'arrowright':
           e.preventDefault();
           if (audioRef.current) {
-            const newTime = Math.min(duration, audioRef.current.currentTime + 5);
+            const step = e.ctrlKey || e.metaKey ? 1 : 5;
+            const newTime = Math.min(duration, audioRef.current.currentTime + step);
             audioRef.current.currentTime = newTime;
             setCurrentTime(newTime);
           }
           break;
         case 'arrowup':
           e.preventDefault();
-          if (lyricsContainerRef.current) {
+          if (e.ctrlKey || e.metaKey) {
+            jumpToRelativeLyricLine(-1);
+          } else if (lyricsContainerRef.current) {
             lyricsContainerRef.current.scrollBy({ top: -100, behavior: 'smooth' });
           }
           break;
         case 'arrowdown':
           e.preventDefault();
-          if (lyricsContainerRef.current) {
+          if (e.ctrlKey || e.metaKey) {
+            jumpToRelativeLyricLine(1);
+          } else if (lyricsContainerRef.current) {
             lyricsContainerRef.current.scrollBy({ top: 100, behavior: 'smooth' });
           }
           break;
@@ -3489,6 +4290,11 @@ function App() {
           if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
             e.preventDefault();
             exportVideoRef.current();
+          } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+            e.preventDefault();
+            if (!e.repeat) {
+              captureImageRef.current();
+            }
           }
           break;
         case '`':
@@ -3598,7 +4404,7 @@ function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isPlaying, repeatMode, activeTab, isRendering, resetIdleTimer, handleAbortRender, isPlaylistMode, playNextSong, playPreviousSong, toast, isMinimalMode, preset, bypassAutoHide, isMuted, showRenderSettings, showShortcutInfo, showTranscribeSettings, openBottomDropdown]);
+  }, [isPlaying, repeatMode, duration, abPointA, abPointB, handleSetAbPoint, handleClearAbPoints, jumpToRelativeLyricLine, activeTab, isRendering, resetIdleTimer, handleAbortRender, isPlaylistMode, playNextSong, playPreviousSong, toast, isMinimalMode, preset, bypassAutoHide, isMuted, showRenderSettings, showShortcutInfo, showTranscribeSettings, openBottomDropdown]);
 
   // Smooth Playback Animation Loop (Throttled to ~30fps)
   useEffect(() => {
@@ -3833,6 +4639,14 @@ function App() {
           if (repeatMode === 'one') {
             // Handled by loop attribute, but purely for backup:
             // if (!audioRef.current?.loop) audioRef.current?.play();
+          } else if (repeatMode === 'ab') {
+            if (abLoopBounds && audioRef.current) {
+              audioRef.current.currentTime = abLoopBounds.start;
+              setCurrentTime(abLoopBounds.start);
+              audioRef.current.play().catch(() => setIsPlaying(false));
+            } else {
+              setIsPlaying(false);
+            }
           } else if (repeatMode === 'all_repeat') {
             // Loop All: Always go next (loops around)
             if (hasQueue) {
@@ -4097,7 +4911,7 @@ function App() {
               currentTime={currentTime}
               duration={duration}
               isPlaying={isPlaying}
-              lyrics={lyrics}
+              lyrics={effectiveLyrics}
               lyricOffset={lyricOffset}
               metadata={metadata}
               renderConfig={renderConfig}
@@ -5573,7 +6387,7 @@ function App() {
                 <div className="flex flex-col items-center gap-4 animate-pulse">
                   <Music size={64} className="opacity-20" />
                   <p>Drag & drop files or load audio & lyrics to start</p>
-                  <p className="text-xs opacity-50">Shortcuts: 1 (Load Audio/Video), 2 (Load Lyrics), 3 (Load Font), Space (Play), S / V (Stop)</p>
+                  <p className="text-xs opacity-50">Shortcuts: 1 (Load Audio/Video), 2 (Load Lyrics), 3 (Load Font), Space (Play), V (Stop), A / S (Set A-B)</p>
                   <p className="text-xs opacity-50">D (Render Settings), O (Minimal Mode), P (Playlist), K (Keyboard Shortcuts)</p>
                   <p className="text-xs opacity-50">v2.4.3</p>
                 </div>
@@ -5588,106 +6402,75 @@ function App() {
           <div className="bg-gradient-to-t from-black/60 via-black/30 to-transparent p-4 pb-6 lg:p-6 lg:pb-8">
             <div className="max-w-7xl mx-auto space-y-4">
               {/* Progress Bar */}
-              <div className="flex items-center gap-3 group">
+              <div className="flex items-center gap-3">
                 <span className="text-xs text-zinc-400 font-mono w-10 text-right">{formatTime(currentTime)}</span>
-                <div
-                  ref={progressBarRef}
-                  className="flex-1 h-1 bg-zinc-700/50 rounded-full relative cursor-pointer group/seek group-hover:h-2 transition-all touch-none before:content-[''] before:absolute before:-inset-y-2.5 before:inset-x-0"
-                  onPointerEnter={(e) => {
-                    updateSeekBarPreview(e.clientX, e.pointerType === 'touch');
-                  }}
-                  onPointerDown={(e) => {
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                    updateSeekBarPreview(e.clientX, e.pointerType === 'touch');
-                    seekToPosition(e.clientX);
-                  }}
-                  onPointerMove={(e) => {
-                    updateSeekBarPreview(e.clientX, e.pointerType === 'touch');
-                    if (e.buttons === 1 || e.pointerType === 'touch') {
-                      if (e.buttons === 1 || e.currentTarget.hasPointerCapture(e.pointerId)) {
-                        seekToPosition(e.clientX);
-                      }
-                    }
-                  }}
-                  onPointerUp={(e) => {
-                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                      e.currentTarget.releasePointerCapture(e.pointerId);
-                    }
-                    if (e.pointerType !== 'mouse') {
-                      setSeekBarPreview(null);
-                    } else if (progressBarRef.current) {
-                      const rect = progressBarRef.current.getBoundingClientRect();
-                      const insideX = e.clientX >= rect.left && e.clientX <= rect.right;
-                      const insideY = e.clientY >= rect.top - 12 && e.clientY <= rect.bottom + 12;
-                      if (insideX && insideY) {
-                        updateSeekBarPreview(e.clientX, false);
-                      } else {
-                        setSeekBarPreview(null);
-                      }
-                    }
-                  }}
-                  onPointerCancel={(e) => {
-                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                      e.currentTarget.releasePointerCapture(e.pointerId);
-                    }
-                    setSeekBarPreview(null);
-                  }}
-                  onPointerLeave={(e) => {
-                    if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
-                      setSeekBarPreview(null);
-                    }
-                  }}
-                  onLostPointerCapture={(e) => {
-                    if (e.pointerType !== 'mouse') {
-                      setSeekBarPreview(null);
-                    }
-                  }}
-                >
-                  {/* Hover / Touch Ghost Fill */}
-                  {seekBarPreview && duration > 0 && !isRendering && (
-                    <div
-                      className="absolute top-0 left-0 h-full bg-white/20 rounded-full pointer-events-none"
-                      style={{ width: `${seekBarPreview.percent}%` }}
-                    />
-                  )}
-                  <div
-                    className="absolute top-0 left-0 h-full bg-purple-500 rounded-full pointer-events-none"
-                    style={{ width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }}
-                  ></div>
-                  {/* Hover / Touch Position Indicator & Time Tooltip */}
-                  {seekBarPreview && duration > 0 && !isRendering && (
-                    <>
-                      <div
-                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white ring-2 ring-purple-500 shadow pointer-events-none"
-                        style={{ left: `${seekBarPreview.percent}%` }}
-                      />
-                      <div
-                        role="tooltip"
-                        className={`absolute ${seekBarPreview.isTouch ? 'bottom-full mb-4' : 'bottom-full mb-2.5'} -translate-x-1/2 px-2 py-0.5 rounded-md bg-zinc-900/95 backdrop-blur-md border border-purple-500/40 text-white text-[11px] font-mono font-semibold shadow-lg shadow-black/50 whitespace-nowrap pointer-events-none z-50`}
-                        style={{ left: `${seekBarPreview.percent}%` }}
-                      >
-                        {formatSeekTooltipTime(seekBarPreview.time)}
-                        <span className="absolute left-1/2 top-full -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 bg-zinc-900 border-r border-b border-purple-500/40 rotate-45" />
-                      </div>
-                    </>
-                  )}
-                  <input
-                    type="range"
-                    name="progress"
-                    id="progress-bar"
-                    aria-label="Seek Progress"
-                    min="0"
-                    max={duration || 0}
-                    value={currentTime}
-                    onChange={handleSeek}
-                    disabled={isRendering}
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-wait pointer-events-none"
-                  />
-                </div>
+                <PlayerSeekBar
+                  currentTime={currentTime}
+                  duration={duration}
+                  isRendering={isRendering}
+                  repeatMode={repeatMode}
+                  abPointA={abPointA}
+                  abPointB={abPointB}
+                  abLoopBounds={abLoopBounds}
+                  onSeek={seekPlayerToTime}
+                  onSeekInput={handleSeek}
+                />
                 <span className="text-xs text-zinc-400 font-mono w-10">{formatTime(duration)}</span>
 
+                {/* A-B Point Controls (Left of Volume) */}
+                <div className="flex items-center gap-0.5 bg-zinc-800/60 border border-white/10 rounded-md p-0.5 ml-1">
+                  <button
+                    type="button"
+                    disabled={isRendering || duration <= 0}
+                    onClick={() => handleSetAbPoint('A', audioRef.current?.currentTime ?? currentTime)}
+                    title={
+                      abPointA !== null
+                        ? `Point A: ${formatFlexibleTimecode(abPointA, duration)} (Click or press A to update)`
+                        : 'Set Point A at current playback time (A)'
+                    }
+                    aria-label="Set Point A"
+                    className={`px-1.5 h-5 rounded text-[10px] font-mono font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                      abPointA !== null
+                        ? 'bg-emerald-500/25 text-emerald-300 ring-1 ring-inset ring-emerald-400/50 hover:bg-emerald-500/35'
+                        : 'text-zinc-400 hover:text-emerald-300 hover:bg-emerald-500/15'
+                    }`}
+                  >
+                    A
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRendering || duration <= 0}
+                    onClick={() => handleSetAbPoint('B', audioRef.current?.currentTime ?? currentTime)}
+                    title={
+                      abPointB !== null
+                        ? `Point B: ${formatFlexibleTimecode(abPointB, duration)} (Click or press S to update)`
+                        : 'Set Point B at current playback time (S)'
+                    }
+                    aria-label="Set Point B"
+                    className={`px-1.5 h-5 rounded text-[10px] font-mono font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                      abPointB !== null
+                        ? 'bg-amber-400/25 text-amber-300 ring-1 ring-inset ring-amber-400/50 hover:bg-amber-400/35'
+                        : 'text-zinc-400 hover:text-amber-300 hover:bg-amber-400/15'
+                    }`}
+                  >
+                    B
+                  </button>
+                  {(abPointA !== null || abPointB !== null) && (
+                    <button
+                      type="button"
+                      disabled={isRendering}
+                      onClick={handleClearAbPoints}
+                      title="Clear A-B points (.)"
+                      aria-label="Clear A-B points"
+                      className="w-5 h-5 rounded flex items-center justify-center text-zinc-400 hover:text-red-300 hover:bg-red-500/15 transition-colors disabled:opacity-40"
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+
                 {/* Volume Control (Top Row) */}
-                <div className="flex items-center gap-2 pl-4">
+                <div className="flex items-center gap-2 pl-1">
                   <button onClick={() => setIsMuted(!isMuted)} className="text-zinc-400 hover:text-white">
                     {isMuted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
                   </button>
@@ -5894,7 +6677,7 @@ function App() {
                   <button
                     className="text-zinc-400 hover:text-white transition-colors disabled:opacity-50"
                     onClick={stopPlayback}
-                    title="Stop (S)"
+                    title="Stop (V)"
                     disabled={isRendering}
                   >
                     <Square size={20} fill="currentColor" />
@@ -5921,10 +6704,30 @@ function App() {
                   <button
                     className={`transition-colors disabled:opacity-50 ${repeatMode !== 'off' ? 'text-green-400 hover:text-green-300' : 'text-zinc-400 hover:text-white'}`}
                     onClick={toggleRepeat}
-                    title={`Repeat: ${repeatMode === 'off' ? 'Off' : repeatMode === 'one' ? 'One' : repeatMode === 'all' ? 'Play All (No Repeat)' : 'Loop All'} (R)`}
+                    title={`Repeat: ${
+                      repeatMode === 'off'
+                        ? 'Off'
+                        : repeatMode === 'one'
+                          ? 'One'
+                          : repeatMode === 'ab'
+                            ? abLoopBounds
+                              ? `Loop A-B (${formatFlexibleTimecode(abLoopBounds.start, duration)} → ${formatFlexibleTimecode(abLoopBounds.end, duration)})`
+                              : 'Loop A-B (Set A & B points first)'
+                            : repeatMode === 'all'
+                              ? 'Play All (No Repeat)'
+                              : 'Loop All'
+                    } (R)`}
                     disabled={isRendering}
                   >
                     {repeatMode === 'one' && <Repeat1 size={20} />}
+                    {repeatMode === 'ab' && (
+                      <span className="relative inline-flex items-center justify-center">
+                        <Repeat size={20} />
+                        <span className="absolute -bottom-1.5 -right-2 px-0.5 rounded bg-zinc-950/95 border border-emerald-400/60 text-[7px] font-mono font-extrabold leading-tight text-emerald-300">
+                          A-B
+                        </span>
+                      </span>
+                    )}
                     {repeatMode === 'all_repeat' && <Repeat size={20} />}
                     {repeatMode === 'all' && <ListMusic size={20} />}
                     {repeatMode === 'off' && <Repeat size={20} className="opacity-50" />}
@@ -6046,7 +6849,7 @@ function App() {
                     onClick={handleCaptureImage}
                     disabled={isRendering || isCapturingImage}
                     className="p-2 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                    title={`Capture Image at Current Seekbar Time (${aspectRatio} ${resolution})`}
+                    title={`Capture Image at Current Seekbar Time (${aspectRatio} ${resolution}) (E)`}
                     aria-label="Capture Image"
                   >
                     {isCapturingImage ? <Loader2 size={18} className="animate-spin" /> : <Camera size={18} />}
@@ -6115,7 +6918,7 @@ function App() {
                 setSlides={setVisualSlides}
                 currentTime={currentTime}
                 duration={duration || 60}
-                lyrics={lyrics}
+                lyrics={effectiveLyrics}
                 onSeek={(time) => {
                   if (audioRef.current && !isRendering) {
                     audioRef.current.currentTime = time;
@@ -6227,6 +7030,19 @@ function App() {
             duration={duration}
             currentTime={currentTime}
             onSeek={seekPlayerToTime}
+            playerAbStart={abPointA}
+            playerAbEnd={abPointB}
+            hasAudioLoaded={Boolean(currentAudioFile || audioSrc)}
+            hasLyricsLoaded={lyrics.some(l => l.text.trim().length > 0)}
+            isRawLyricsUnsynced={isRawLyricsUnsynced}
+            timestampPredictionMeta={timestampPredictionMeta}
+            onApplyPredictedLyrics={handleApplyPredictedLyrics}
+            onExportPredictedLrc={handleExportPredictedLrc}
+            onRerunTimestampPrediction={() => setPredictionRunNonce(n => n + 1)}
+            onOpenTranscribeModal={() => {
+              setShowRenderSettings(false);
+              setShowTranscribeSettings(true);
+            }}
           />
         )
       }
@@ -6300,12 +7116,16 @@ function App() {
                   <h3 className="text-sm font-bold text-zinc-500 uppercase tracking-wider">Playback</h3>
                   <div className="space-y-2">
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Play / Pause</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Space</span></div>
-                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Stop</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">S / V</span></div>
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Stop</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">V</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Previous Song</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">B</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Next Song</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">N</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Rewind 5s</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">←</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Forward 5s</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">→</span></div>
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Rewind / Forward 1s</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Ctrl/Cmd + ← / →</span></div>
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Prev / Next Lyric Line</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Ctrl/Cmd + ↑ / ↓</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Repeat Mode</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">R</span></div>
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Set Point A / Point B</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">A / S</span></div>
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Clear A-B Points</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">.</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Mute</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">M</span></div>
                   </div>
 
@@ -6337,7 +7157,9 @@ function App() {
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Toggle Playlist</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">P</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Render Settings</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">D</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Random Settings</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">L</span></div>
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Random Preset Seed</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">,</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Export Video</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Ctrl+Shift+E</span></div>
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Capture Image</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">E</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Current Font Size</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">+ / -</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Prev / Next Font Size</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">6 / 7</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Line Spacing</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">4 / 5</span></div>

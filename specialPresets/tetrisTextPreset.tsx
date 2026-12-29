@@ -1,5 +1,5 @@
 import React from 'react';
-import { Activity, Shuffle } from '../components/Icons';
+import { Activity } from '../components/Icons';
 import {
   adaptLyricsForSpecialPreset,
   clamp,
@@ -12,11 +12,13 @@ import {
   hexToRgba,
   resolveSpecialFonts,
   resolveThemeAndAccent,
+  sanitizeSpecialSeed,
   type AdaptedSpecialLine,
   type AdaptedSpecialWord,
 } from './shared';
 import {
   SPECIAL_SLIDER_CLASS,
+  SpecialSeedControl,
   SpecialSharedSettings,
   SpecialToggleRow,
 } from './SpecialSharedSettings';
@@ -1613,15 +1615,13 @@ const TetrisTextSettingsPanel: React.FC<SpecialPresetSettingsProps> = ({
         </div>
       </div>
 
-      {/* Color / Rotation Seed */}
-      <button
-        type="button"
-        onClick={() => updateTetris({ seed: (tCfg.seed + 1) % 99999 || 1 })}
-        className="w-full py-2 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-xs font-medium text-zinc-200 flex items-center justify-center gap-2 transition-colors"
-      >
-        <Shuffle size={13} /> Shuffle Piece Colors &amp; Spins
-        <span className="text-[10px] font-mono text-zinc-400">#{tCfg.seed}</span>
-      </button>
+      {/* Piece Colors & Spins Seed */}
+      <SpecialSeedControl
+        label="Piece Colors & Spins Seed"
+        seed={tCfg.seed}
+        defaultSeed={DEFAULT_TETRIS_TEXT_CONFIG.seed}
+        onChange={seed => updateTetris({ seed })}
+      />
 
       {/* Feature Toggles */}
       <div className="space-y-2">
@@ -1755,10 +1755,7 @@ export const tetrisTextPreset: SpecialPresetDefinition = {
           src.screenShake !== undefined
             ? Boolean(src.screenShake)
             : DEFAULT_TETRIS_TEXT_CONFIG.screenShake,
-        seed:
-          Number.isFinite(seedNum) && seedNum >= 1
-            ? Math.round(seedNum) % 99999 || 1
-            : DEFAULT_TETRIS_TEXT_CONFIG.seed,
+        seed: sanitizeSpecialSeed(seedNum, DEFAULT_TETRIS_TEXT_CONFIG.seed),
       } satisfies TetrisTextSpecialConfig,
     };
   },

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shuffle, Type } from '../components/Icons';
+import { Type } from '../components/Icons';
 import {
   adaptLyricsForSpecialPreset,
   clamp,
@@ -12,10 +12,12 @@ import {
   resolveSpecialFonts,
   resolveThemeAndAccent,
   roundRectPath,
+  sanitizeSpecialSeed,
   type AdaptedSpecialLine,
 } from './shared';
 import {
   SPECIAL_SLIDER_CLASS,
+  SpecialSeedControl,
   SpecialSharedSettings,
   SpecialToggleRow,
 } from './SpecialSharedSettings';
@@ -1660,15 +1662,13 @@ const KinetikSettingsPanel: React.FC<SpecialPresetSettingsProps> = ({
         </div>
       </div>
 
-      {/* Re-roll Seed */}
-      <button
-        type="button"
-        onClick={() => updateKinetik({ seed: (kCfg.seed + 1) % 99999 || 1 })}
-        className="w-full py-2 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-xs font-medium text-zinc-200 flex items-center justify-center gap-2 transition-colors"
-      >
-        <Shuffle size={13} /> Re-roll Choreography Seed
-        <span className="text-[10px] font-mono text-zinc-400">#{kCfg.seed}</span>
-      </button>
+      {/* Choreography Seed */}
+      <SpecialSeedControl
+        label="Choreography Seed"
+        seed={kCfg.seed}
+        defaultSeed={DEFAULT_KINETIK_CONFIG.seed}
+        onChange={seed => updateKinetik({ seed })}
+      />
 
       {/* Visual Toggles */}
       <div className="space-y-2">
@@ -1805,10 +1805,7 @@ export const kinetikPreset: SpecialPresetDefinition = {
           src.coverBackdrop !== undefined
             ? Boolean(src.coverBackdrop)
             : DEFAULT_KINETIK_CONFIG.coverBackdrop,
-        seed:
-          Number.isFinite(seedNum) && seedNum >= 1
-            ? Math.round(seedNum) % 99999 || 1
-            : DEFAULT_KINETIK_CONFIG.seed,
+        seed: sanitizeSpecialSeed(seedNum, DEFAULT_KINETIK_CONFIG.seed),
       } satisfies KinetikSpecialConfig,
     };
   },
