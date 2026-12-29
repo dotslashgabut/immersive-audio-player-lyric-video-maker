@@ -1,4 +1,5 @@
 import type { AudioMetadata, LyricLine, RenderConfig, VideoPreset } from '../types';
+import { hasArabicChars, hasHebrewChars } from './rtl';
 
 export const fontGroups = [
     {
@@ -815,10 +816,16 @@ export async function preloadFontsForRender(input: PreloadRenderFontsInput): Pro
     ensureLocalFontsStylesheet();
     if (typeof document === 'undefined' || !document.fonts?.load) return;
 
+    const sampleText = collectUniqueCharacters(input);
     const families = collectCandidateFontFamilies(input);
+    if (hasArabicChars(sampleText) && !families.includes('Noto Sans Arabic')) {
+        families.push('Noto Sans Arabic');
+    }
+    if (hasHebrewChars(sampleText) && !families.includes('Open Sans')) {
+        families.push('Open Sans');
+    }
     if (families.length === 0) return;
 
-    const sampleText = collectUniqueCharacters(input);
     const timeoutMs = input.timeoutMs ?? 6000;
 
     const work = (async () => {

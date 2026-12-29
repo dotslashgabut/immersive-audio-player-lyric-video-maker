@@ -5,13 +5,17 @@ import {
   clamp,
   drawBlurBackdrop,
   drawEllipsisText,
+  ensureRtlFontFallback,
   formatClipTime,
   getCommonConfig,
   hexToRgba,
+  isRtlText,
+  reorderWordsVisually,
   resolveThemeAndAccent,
   resolveActiveSpecialLineIndex,
   roundRectPath,
   sanitizeSpecialSeed,
+  setCanvasDirection,
 } from './shared';
 import {
   SPECIAL_SLIDER_CLASS,
@@ -31,10 +35,10 @@ import {
 
 // ── Constants & Design Tokens (Mochi Lyrics) ─────────────────────────────────
 
-const BAGEL_STACK = `'Bagel Fat One', 'Fredoka One', 'Nunito', sans-serif`;
-const FREDOKA_STACK = `'Fredoka', 'Fredoka One', 'Nunito', sans-serif`;
-const PACIFICO_STACK = `'Pacifico', 'Dancing Script', cursive`;
-const CAVEAT_STACK = `'Caveat', 'Shadows Into Light', cursive`;
+const BAGEL_STACK = `'Bagel Fat One', 'Fredoka One', 'Nunito', 'Noto Sans Arabic', 'Open Sans', sans-serif`;
+const FREDOKA_STACK = `'Fredoka', 'Fredoka One', 'Nunito', 'Noto Sans Arabic', 'Open Sans', sans-serif`;
+const PACIFICO_STACK = `'Pacifico', 'Dancing Script', 'Noto Sans Arabic', 'Open Sans', cursive`;
+const CAVEAT_STACK = `'Caveat', 'Shadows Into Light', 'Noto Sans Arabic', 'Open Sans', cursive`;
 
 type MochiAnim = 'pop' | 'drop' | 'rise' | 'spin' | 'jelly';
 const MOCHI_ANIMS: readonly MochiAnim[] = ['pop', 'drop', 'rise', 'spin', 'jelly'];
@@ -656,9 +660,13 @@ function renderMochiLyricsFrame(rc: SpecialPresetRenderContext) {
 
     const appOverride =
       common.fontPreset === 'app' && (customFontName || renderConfig.fontFamily)
-        ? renderConfig.fontFamily === 'CustomFont'
-          ? `'CustomFont', sans-serif`
-          : renderConfig.fontFamily
+        ? ensureRtlFontFallback(
+            renderConfig.fontFamily === 'CustomFont'
+              ? `'CustomFont', sans-serif`
+              : renderConfig.fontFamily,
+            true,
+            true
+          )
         : null;
 
     // Assign deterministic style (never repeating previous word), color, anim, and tilt
@@ -738,14 +746,16 @@ function renderMochiLyricsFrame(rc: SpecialPresetRenderContext) {
     ctx.scale(fitScale, fitScale);
     ctx.translate(-W / 2, -centerY);
 
+    const lineIsRtl = isRtlText(line.text);
     let y = centerY - totalH / 2 + rowHeight / 2;
     for (const row of rows) {
       const rw =
         row.reduce((acc, sw) => acc + sw.w, 0) + Math.max(0, row.length - 1) * wordGap;
       let x = (W - rw) / 2;
+      const visRow = reorderWordsVisually(row, sw => sw.txt, lineIsRtl);
 
-      for (let wi = 0; wi < row.length; wi++) {
-        const sw = row[wi];
+      for (let wi = 0; wi < visRow.length; wi++) {
+        const { item: sw, isRtl: wordIsRtl } = visRow[wi];
         const nextWordStart =
           styledWords[styledWords.indexOf(sw) + 1]?.start ?? Infinity;
         const isOn = time >= sw.start;
@@ -801,6 +811,7 @@ function renderMochiLyricsFrame(rc: SpecialPresetRenderContext) {
         ctx.font = sw.fontCss;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
+        setCanvasDirection(ctx, wordIsRtl);
 
         if (isNow) {
           ctx.shadowColor = hexToRgba(sw.color, 0.35);

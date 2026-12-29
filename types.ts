@@ -17,6 +17,8 @@ export interface LyricLine {
   isBg?: boolean; // Optional standalone background vocal flag
   bgLines?: LyricLine[]; // Optional attached background vocal sub-lines
   agent?: string; // Optional vocal agent (e.g. v1, v2, ch)
+  /** Internal: audio cache key these timestamps were auto-predicted against */
+  predictedForAudioKey?: string;
 }
 
 export interface TranscriptionSegment {

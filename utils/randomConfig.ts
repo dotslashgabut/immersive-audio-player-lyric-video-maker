@@ -10,7 +10,7 @@ import {
     infoStyleGroups,
     channelInfoStyleGroups,
     fullFontGroups,
-} from '../components/RenderSettings';
+} from './renderConfigOptions';
 import { fontGroups, extractPrimaryFontName, singleWeightFonts } from './fonts';
 import {
     analyzeAestheticScore,

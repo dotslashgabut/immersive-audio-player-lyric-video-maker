@@ -8,11 +8,14 @@ import {
   fgRgba,
   formatClipTime,
   getCommonConfig,
+  hasRtlChars,
   hexToRgba,
+  isRtlText,
   resolveSpecialFonts,
   resolveThemeAndAccent,
   roundRectPath,
   sanitizeSpecialSeed,
+  setCanvasDirection,
   type AdaptedSpecialLine,
 } from './shared';
 import {
@@ -114,11 +117,10 @@ const LONG_GAP_THRESHOLD = 2.2;
 const HOLD_AFTER_END = 1.2;
 const GAP_FADE_DURATION = 0.8;
 
-const RTL_CHAR_RE = /[\u0590-\u08FF]/;
-const SYNE_STACK = `'Syne', 'Space Grotesk', 'Archivo Black', 'Inter', sans-serif`;
-const SERIF_STACK = `'Instrument Serif', 'Playfair Display', Georgia, serif`;
-const SANS_STACK = `'Space Grotesk', 'Inter', sans-serif`;
-const MONO_STACK = `'JetBrains Mono', ui-monospace, monospace`;
+const SYNE_STACK = `'Syne', 'Space Grotesk', 'Archivo Black', 'Inter', 'Noto Sans Arabic', 'Open Sans', sans-serif`;
+const SERIF_STACK = `'Instrument Serif', 'Playfair Display', Georgia, 'Noto Sans Arabic', 'Open Sans', serif`;
+const SANS_STACK = `'Space Grotesk', 'Inter', 'Noto Sans Arabic', 'Open Sans', sans-serif`;
+const MONO_STACK = `'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
 
 // ── Optional Online Load for Exact Sample Editorial Fonts (Graceful Offline Fallback) ──
 
@@ -566,7 +568,7 @@ function measureTrackedText(
   trackingPx: number,
   allowSplit: boolean
 ): { totalW: number; parts: string[]; widths: number[] } {
-  if (!allowSplit || RTL_CHAR_RE.test(text)) {
+  if (!allowSplit || hasRtlChars(text)) {
     const w = ctx.measureText(text).width;
     return { totalW: w, parts: [text], widths: [w] };
   }
@@ -640,6 +642,7 @@ function drawGhostWord(
   ctx.scale(scale * fitScale, scale * fitScale);
   ctx.globalAlpha = alpha;
   ctx.fillStyle = style.isAccent ? style.accent : palette.ink;
+  setCanvasDirection(ctx, isRtlText(style.text));
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   drawTrackedTextLeft(ctx, measured.parts, measured.widths, -measured.totalW / 2, 0, trackPx);
@@ -667,7 +670,8 @@ function drawActiveWord(
   // Scale animation duration cleanly on fast songs while matching sample timings on normal words
   const animDur = Math.max(0.14, Math.min(baseDur, Math.max(0.24, wordDur * 1.8)) / speed);
   const rawU = clamp(elapsed / animDur, 0, 1);
-  const isRtl = RTL_CHAR_RE.test(style.text);
+  const isRtl = hasRtlChars(style.text);
+  const wordDirRtl = isRtlText(style.text);
 
   // Measure target font size and auto-fit cleanly inside stage bounds
   const initialSpec = resolveWordFontSpec(style.fontClass, style.fontSize, sharedDisplayFont);
@@ -811,6 +815,7 @@ function drawActiveWord(
 
     ctx.font = spec.font;
     ctx.fillStyle = textColor;
+    setCanvasDirection(ctx, wordDirRtl);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     drawTrackedTextLeft(
@@ -838,11 +843,16 @@ function drawActiveWord(
 
     case 'clipRevealLeft': {
       const p = easeSwiss(rawU);
-      const clipW = (maskW + fSize * 0.5) * p;
+      const fullW = maskW + fSize * 0.5;
+      const clipW = fullW * p;
       ctx.beginPath();
-      ctx.rect(maskLeft - fSize * 0.15, maskTop - 4 * refS, clipW, maskH + 8 * refS);
+      if (wordDirRtl) {
+        ctx.rect(maskLeft - fSize * 0.15 + (fullW - clipW), maskTop - 4 * refS, clipW, maskH + 8 * refS);
+      } else {
+        ctx.rect(maskLeft - fSize * 0.15, maskTop - 4 * refS, clipW, maskH + 8 * refS);
+      }
       ctx.clip();
-      drawTextElement(0.4 + 0.6 * p, finalTrackPx, -(1 - p) * 24 * refS, 0);
+      drawTextElement(0.4 + 0.6 * p, finalTrackPx, (wordDirRtl ? 1 : -1) * (1 - p) * 24 * refS, 0);
       break;
     }
 

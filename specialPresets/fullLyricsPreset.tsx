@@ -16,11 +16,14 @@ import {
   getLyricBackdrop,
   getLyricLayer,
   getLyricScratch,
+  hasArabicChars,
   hexToRgba,
-  lyricWordMetrics,
+  isRtlText,
+  layoutVisualSpecialRow,
   resolveSpecialFonts,
   resolveThemeAndAccent,
   roundRectPath,
+  setCanvasDirection,
   wrapLyricWords,
 } from './shared';
 import { SpecialSharedSettings, SpecialToggleRow } from './SpecialSharedSettings';
@@ -464,11 +467,13 @@ function renderFullLyricsFrame(rc: SpecialPresetRenderContext) {
 
           const rowStep = item.fSize * 1.24;
           let rowY = cy - item.blockH / 2 + item.partH + rowStep / 2;
+          const lineIsRtl = isRtlText(item.line.text);
 
           if (item.partText) {
             ctx.save();
+            setCanvasDirection(ctx, isRtlText(item.partText, lineIsRtl));
             ctx.font = `700 ${item.partSize}px ${displayFont}`;
-            if ('letterSpacing' in ctx) {
+            if ('letterSpacing' in ctx && !hasArabicChars(item.partText)) {
               (ctx as unknown as { letterSpacing: string }).letterSpacing =
                 (item.partSize * 0.16).toFixed(2) + 'px';
             }
@@ -496,33 +501,43 @@ function renderFullLyricsFrame(rc: SpecialPresetRenderContext) {
           }
 
           for (const row of item.rows) {
+            const visualLayout = layoutVisualSpecialRow(
+              ctx,
+              row.words,
+              lineIsRtl,
+              item.wrapFont,
+              item.wScale
+            );
             ctx.font = `${item.line.isBg ? 600 : 700} ${item.fSize}px ${displayFont}`;
-            let curX = getAlignedRowX(W, padX, row.width * item.wScale, align);
+            let curX = getAlignedRowX(W, padX, visualLayout.totalWidth, align);
 
-            for (const w of row.words) {
-              lyricWordMetrics(ctx, w, item.wrapFont);
-              const wWidth = (w._cw || 0) * item.wScale;
-              const trimmedW = (w._ct || 0) * item.wScale;
+            for (const vw of visualLayout.items) {
+              const w = vw.word;
+              const trimmedText = vw.trimmedText;
+              const trimmedW = vw.trimmedW;
 
               if (!item.isCurrent) {
                 if (scr) {
-                  scr.x.fillText(w.text, curX, rowY - scr.top);
+                  setCanvasDirection(scr.x, vw.isRtl);
+                  scr.x.fillText(trimmedText, curX, rowY - scr.top);
                 } else {
                   const isPastLine = trackTime >= item.line.start;
                   ctx.save();
+                  setCanvasDirection(ctx, vw.isRtl);
                   ctx.globalAlpha =
                     edgeAlpha *
                     (isPastLine ? 0.38 + 0.58 * item.act : 0.32) *
                     (item.line.isBg ? 0.85 : 1);
                   ctx.fillStyle = theme.titleColor;
-                  ctx.fillText(w.text, curX, rowY);
+                  ctx.fillText(trimmedText, curX, rowY);
                   ctx.restore();
                 }
               } else if (!fullCfg.wordHighlight) {
                 ctx.save();
+                setCanvasDirection(ctx, vw.isRtl);
                 ctx.globalAlpha = edgeAlpha;
                 ctx.fillStyle = theme.titleColor;
-                ctx.fillText(w.text, curX, rowY);
+                ctx.fillText(trimmedText, curX, rowY);
                 ctx.restore();
               } else {
                 const wDur = Math.max(0.04, w.end - w.start);
@@ -542,6 +557,7 @@ function renderFullLyricsFrame(rc: SpecialPresetRenderContext) {
                 }
 
                 ctx.save();
+                setCanvasDirection(ctx, vw.isRtl);
                 const wordCenterX = curX + trimmedW / 2;
                 ctx.translate(wordCenterX, rowY + liftY);
                 ctx.scale(popScale, popScale);
@@ -549,20 +565,31 @@ function renderFullLyricsFrame(rc: SpecialPresetRenderContext) {
 
                 ctx.globalAlpha = edgeAlpha * (isSung ? 0.96 : 0.34);
                 ctx.fillStyle = theme.titleColor;
-                ctx.fillText(w.text, curX, rowY + liftY);
+                ctx.fillText(trimmedText, curX, rowY + liftY);
 
                 if (isSung || isSinging) {
                   ctx.save();
                   if (isSinging) {
                     const glowPad = Math.max(18, item.fSize * 0.55);
-                    const sweepRight = curX + trimmedW * easeOutCubic(wProg) + glowPad * 0.45;
                     ctx.beginPath();
-                    ctx.rect(
-                      curX - glowPad,
-                      rowY + liftY - item.fSize * 1.3,
-                      sweepRight - (curX - glowPad),
-                      item.fSize * 2.6
-                    );
+                    if (vw.isRtl) {
+                      const sweepLeft = curX + trimmedW * (1 - easeOutCubic(wProg)) - glowPad * 0.45;
+                      ctx.rect(
+                        sweepLeft,
+                        rowY + liftY - item.fSize * 1.3,
+                        (curX + trimmedW + glowPad) - sweepLeft,
+                        item.fSize * 2.6
+                      );
+                    } else {
+                      const sweepRight = curX + trimmedW * easeOutCubic(wProg) + glowPad * 0.45;
+                      ctx.beginPath();
+                      ctx.rect(
+                        curX - glowPad,
+                        rowY + liftY - item.fSize * 1.3,
+                        sweepRight - (curX - glowPad),
+                        item.fSize * 2.6
+                      );
+                    }
                     ctx.clip();
                   }
                   ctx.globalAlpha = edgeAlpha;
@@ -571,14 +598,14 @@ function renderFullLyricsFrame(rc: SpecialPresetRenderContext) {
                     ctx.shadowColor = hexToRgba(accent, 0.36);
                     ctx.shadowBlur = item.fSize * 0.18;
                   }
-                  ctx.fillText(w.text, curX, rowY + liftY);
+                  ctx.fillText(trimmedText, curX, rowY + liftY);
                   ctx.restore();
                 }
 
                 ctx.restore();
               }
 
-              curX += wWidth;
+              curX += vw.advanceW;
             }
             rowY += rowStep;
           }
@@ -606,25 +633,29 @@ function renderFullLyricsFrame(rc: SpecialPresetRenderContext) {
               }
               const bgAlphaBase = edgeAlpha * bgItem.vis;
               const slideOffset = (1 - bgItem.vis) * (bgItem.bgSize * 0.32);
-              ctx.font = `600 ${bgItem.bgSize}px ${displayFont}`;
+              const bgFontStr = `600 ${bgItem.bgSize}px ${displayFont}`;
+              const bgIsRtl = isRtlText(bgItem.bgLine.text, lineIsRtl);
+              ctx.font = bgFontStr;
 
               for (const bgRow of bgItem.bgRows) {
-                let bx = getAlignedRowX(W, padX, bgRow.width, align);
+                const bgVisual = layoutVisualSpecialRow(ctx, bgRow.words, bgIsRtl);
+                let bx = getAlignedRowX(W, padX, bgVisual.totalWidth, align);
                 const by = bgY + slideOffset;
 
-                for (const bw of bgRow.words) {
-                  const bwWidth = ctx.measureText(bw.text).width;
+                for (const bvw of bgVisual.items) {
+                  const bw = bvw.word;
+                  const bTrimmed = bvw.trimmedText;
+                  const bTrimmedW = bvw.trimmedW;
                   if (!fullCfg.wordHighlight) {
                     ctx.save();
+                    setCanvasDirection(ctx, bvw.isRtl);
                     ctx.globalAlpha = bgAlphaBase * 0.85;
                     ctx.fillStyle = theme.titleColor;
-                    ctx.fillText(bw.text, bx, by);
+                    ctx.fillText(bTrimmed, bx, by);
                     ctx.restore();
-                    bx += bwWidth;
+                    bx += bvw.advanceW;
                     continue;
                   }
-                  const bTrimmed = bw.text.replace(/\s+$/, '');
-                  const bTrimmedW = ctx.measureText(bTrimmed).width;
                   const bwDur = Math.max(0.04, bw.end - bw.start);
                   const bwProg = clamp((trackTime - bw.start) / bwDur, 0, 1);
                   const bSinging = trackTime >= bw.start && trackTime <= bw.end;
@@ -639,6 +670,7 @@ function renderFullLyricsFrame(rc: SpecialPresetRenderContext) {
                   }
 
                   ctx.save();
+                  setCanvasDirection(ctx, bvw.isRtl);
                   const bCenterX = bx + bTrimmedW / 2;
                   ctx.translate(bCenterX, by + bLift);
                   ctx.scale(bScale, bScale);
@@ -646,20 +678,30 @@ function renderFullLyricsFrame(rc: SpecialPresetRenderContext) {
 
                   ctx.globalAlpha = bgAlphaBase * (bSung ? 0.85 : 0.34);
                   ctx.fillStyle = theme.artistColor;
-                  ctx.fillText(bw.text, bx, by + bLift);
+                  ctx.fillText(bTrimmed, bx, by + bLift);
 
                   if (bSung || bSinging) {
                     ctx.save();
                     if (bSinging) {
                       const bGlowPad = Math.max(12, bgItem.bgSize * 0.55);
-                      const sweepRight = bx + bTrimmedW * easeOutCubic(bwProg) + bGlowPad * 0.45;
                       ctx.beginPath();
-                      ctx.rect(
-                        bx - bGlowPad,
-                        by + bLift - bgItem.bgSize * 1.3,
-                        sweepRight - (bx - bGlowPad),
-                        bgItem.bgSize * 2.6
-                      );
+                      if (bvw.isRtl) {
+                        const sweepLeft = bx + bTrimmedW * (1 - easeOutCubic(bwProg)) - bGlowPad * 0.45;
+                        ctx.rect(
+                          sweepLeft,
+                          by + bLift - bgItem.bgSize * 1.3,
+                          (bx + bTrimmedW + bGlowPad) - sweepLeft,
+                          bgItem.bgSize * 2.6
+                        );
+                      } else {
+                        const sweepRight = bx + bTrimmedW * easeOutCubic(bwProg) + bGlowPad * 0.45;
+                        ctx.rect(
+                          bx - bGlowPad,
+                          by + bLift - bgItem.bgSize * 1.3,
+                          sweepRight - (bx - bGlowPad),
+                          bgItem.bgSize * 2.6
+                        );
+                      }
                       ctx.clip();
                     }
                     ctx.globalAlpha = bgAlphaBase * 0.94;
@@ -668,12 +710,12 @@ function renderFullLyricsFrame(rc: SpecialPresetRenderContext) {
                       ctx.shadowColor = hexToRgba(accent, 0.32);
                       ctx.shadowBlur = bgItem.bgSize * 0.16;
                     }
-                    ctx.fillText(bw.text, bx, by + bLift);
+                    ctx.fillText(bTrimmed, bx, by + bLift);
                     ctx.restore();
                   }
 
                   ctx.restore();
-                  bx += bwWidth;
+                  bx += bvw.advanceW;
                 }
                 bgY += bgItem.bgRowStep;
               }

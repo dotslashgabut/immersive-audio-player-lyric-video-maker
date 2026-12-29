@@ -5,13 +5,18 @@ import {
   clamp,
   drawBlurBackdrop,
   drawEllipsisText,
+  ensureRtlFontFallback,
   formatClipTime,
   getCommonConfig,
+  hasRtlChars,
   hexToRgba,
+  isRtlText,
+  reorderWordsVisually,
   resolveThemeAndAccent,
   resolveActiveSpecialLineIndex,
   roundRectPath,
   sanitizeSpecialSeed,
+  setCanvasDirection,
 } from './shared';
 import {
   SPECIAL_SLIDER_CLASS,
@@ -59,11 +64,11 @@ const SCENE_LABELS: Record<VectorStageScene, string> = {
 
 const GLYPH_POOL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/#*+-_';
 
-const INTER_STACK = `'Inter', 'Space Grotesk', sans-serif`;
-const SERIF_STACK = `'Instrument Serif', 'Playfair Display', Georgia, serif`;
-const SYNE_STACK = `'Syne', 'Space Grotesk', 'Archivo Black', sans-serif`;
-const GROTESK_STACK = `'Space Grotesk', 'Inter', sans-serif`;
-const MONO_STACK = `'JetBrains Mono', ui-monospace, monospace`;
+const INTER_STACK = `'Inter', 'Space Grotesk', 'Noto Sans Arabic', 'Open Sans', sans-serif`;
+const SERIF_STACK = `'Instrument Serif', 'Playfair Display', Georgia, 'Noto Sans Arabic', 'Open Sans', serif`;
+const SYNE_STACK = `'Syne', 'Space Grotesk', 'Archivo Black', 'Noto Sans Arabic', 'Open Sans', sans-serif`;
+const GROTESK_STACK = `'Space Grotesk', 'Inter', 'Noto Sans Arabic', 'Open Sans', sans-serif`;
+const MONO_STACK = `'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
 
 const FONT_CLASSES = ['inter', 'serif', 'syne', 'grotesk', 'mono'] as const;
 
@@ -468,6 +473,7 @@ function drawTypographicEcho(
   ctx.font = `800 ${fs.toFixed(1)}px ${SYNE_STACK}`;
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
+  setCanvasDirection(ctx, isRtlText(labelWord));
   ctx.fillStyle = theme.isLight
     ? `rgba(14,14,14,${0.035 + bass * 0.05 * reactivity})`
     : `rgba(255,255,255,${0.03 + bass * 0.05 * reactivity})`;
@@ -674,9 +680,13 @@ function renderVectorStageFrame(rc: SpecialPresetRenderContext) {
     const maxW = Math.min(W * 0.86, 1220 * (W / 1280));
     const appOverride =
       common.fontPreset === 'app' && (customFontName || renderConfig.fontFamily)
-        ? renderConfig.fontFamily === 'CustomFont'
-          ? `'CustomFont', sans-serif`
-          : renderConfig.fontFamily
+        ? ensureRtlFontFallback(
+            renderConfig.fontFamily === 'CustomFont'
+              ? `'CustomFont', sans-serif`
+              : renderConfig.fontFamily,
+            true,
+            true
+          )
         : null;
 
     const pickCls = (i: number): (typeof FONT_CLASSES)[number] => {
@@ -704,6 +714,7 @@ function renderVectorStageFrame(rc: SpecialPresetRenderContext) {
       ctx.font = fontCss;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      setCanvasDirection(ctx, isRtlText(text));
       if (treatment === 'pill') {
         const tw = ctx.measureText(text).width;
         const pw = tw + fs * 0.36;
@@ -754,6 +765,7 @@ function renderVectorStageFrame(rc: SpecialPresetRenderContext) {
       return rows;
     };
 
+    const lineIsRtl = isRtlText(cue.text);
     const drawCenterY = H * (displayBgVocals && cue.bgLines.length > 0 ? 0.45 : 0.49);
 
     if (sceneKey === 'slit' || sceneKey === 'spring' || sceneKey === 'orbital') {
@@ -774,7 +786,7 @@ function renderVectorStageFrame(rc: SpecialPresetRenderContext) {
         const rw = row.reduce((acc, it) => acc + it.w, 0) + Math.max(0, row.length - 1) * gapX;
         let x = (W - rw) / 2;
 
-        for (const it of row) {
+        for (const { item: it } of reorderWordsVisually(row, tok => tok.text, lineIsRtl)) {
           const cx = x + it.w / 2;
           ctx.save();
 
@@ -839,9 +851,10 @@ function renderVectorStageFrame(rc: SpecialPresetRenderContext) {
       const rowBY = drawCenterY + baseFs * 0.62;
 
       // Primary marquee row
+      const orderedItems = reorderWordsVisually(items, tok => tok.text, lineIsRtl);
       for (let rep = 0; rep < 3; rep++) {
         let rx = scrollA + rep * singleRowW;
-        for (const it of items) {
+        for (const { item: it } of orderedItems) {
           const isActive = it.i === activeWordIdx;
           ctx.save();
           const cx = rx + it.w / 2;
@@ -867,6 +880,7 @@ function renderVectorStageFrame(rc: SpecialPresetRenderContext) {
       ctx.fillStyle = hexToRgba(theme.muted, 0.5);
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
+      setCanvasDirection(ctx, lineIsRtl);
       const secText = lineWords.map(w => `${w.toUpperCase()} //`).join('   ') + '   ';
       const secW = Math.max(W * 0.6, ctx.measureText(secText).width);
       const secOff = scrollB % secW;
@@ -980,33 +994,60 @@ function renderVectorStageFrame(rc: SpecialPresetRenderContext) {
         const rw = row.reduce((acc, it) => acc + it.w, 0) + Math.max(0, row.length - 1) * gapX;
         let x = (W - rw) / 2;
 
-        for (const it of row) {
+        for (const { item: it } of reorderWordsVisually(row, tok => tok.text, lineIsRtl)) {
           const chars = Array.from(it.text);
           ctx.font = it.css;
           const totalW = it.w;
-          const charW = chars.length > 0 ? totalW / chars.length : 0;
 
-          chars.forEach((ch, ci) => {
+          if (hasRtlChars(it.text)) {
+            // Keep cursive RTL words whole so Arabic ligatures & combining marks stay connected
             const delay = charGlobal * 0.022;
             const settleAt = delay + 0.36;
-            const gx = x + (ci + 0.5) * charW;
+            const gx = x + totalW / 2;
 
             if (tElapsed >= delay) {
               const settled = tElapsed >= settleAt;
-              const displayChar = settled
-                ? ch
-                : GLYPH_POOL[Math.floor(hash01(charGlobal, frameTick, seed) * GLYPH_POOL.length)];
+              const scrambleLen = Math.min(4, Math.max(1, chars.length));
+              const displayWord = settled
+                ? it.text
+                : Array.from({ length: scrambleLen }, (_, k) =>
+                    GLYPH_POOL[Math.floor(hash01(charGlobal + k, frameTick, seed) * GLYPH_POOL.length)]
+                  ).join('');
               const jx = settled ? 0 : (hash01(charGlobal, frameTick, 7) - 0.5) * 4;
               const jy = settled
                 ? -bass * 8 * react
                 : (hash01(charGlobal, frameTick, 13) - 0.5) * 4;
               ctx.save();
               ctx.globalAlpha = settled ? 1 : 0.85;
-              drawStyledToken(displayChar, it.css, it.fs, it.treatment, gx + jx, y + jy);
+              drawStyledToken(displayWord, it.css, it.fs, it.treatment, gx + jx, y + jy);
               ctx.restore();
             }
-            charGlobal++;
-          });
+            charGlobal += Math.max(1, chars.length);
+          } else {
+            const charW = chars.length > 0 ? totalW / chars.length : 0;
+
+            chars.forEach((ch, ci) => {
+              const delay = charGlobal * 0.022;
+              const settleAt = delay + 0.36;
+              const gx = x + (ci + 0.5) * charW;
+
+              if (tElapsed >= delay) {
+                const settled = tElapsed >= settleAt;
+                const displayChar = settled
+                  ? ch
+                  : GLYPH_POOL[Math.floor(hash01(charGlobal, frameTick, seed) * GLYPH_POOL.length)];
+                const jx = settled ? 0 : (hash01(charGlobal, frameTick, 7) - 0.5) * 4;
+                const jy = settled
+                  ? -bass * 8 * react
+                  : (hash01(charGlobal, frameTick, 13) - 0.5) * 4;
+                ctx.save();
+                ctx.globalAlpha = settled ? 1 : 0.85;
+                drawStyledToken(displayChar, it.css, it.fs, it.treatment, gx + jx, y + jy);
+                ctx.restore();
+              }
+              charGlobal++;
+            });
+          }
           x += totalW + gapX;
         }
         y += rowStep;

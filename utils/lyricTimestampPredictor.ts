@@ -1,5 +1,8 @@
 import { LyricLine, LyricWord, RenderConfig } from '../types';
-import { getOrAnalyzeTrackAudio } from '../specialPresets/audioAnalysis';
+import { getOrAnalyzeTrackAudio, resolveTrackAudioCacheKey } from '../specialPresets/audioAnalysis';
+import { splitGraphemesSafe } from './rtl';
+
+export { resolveTrackAudioCacheKey };
 
 export type TimestampPredictScope = 'unsynced-only' | 'unsynced-and-words' | 'force-all';
 export type TimestampPredictProfile = 'auto' | 'music' | 'speech';
@@ -28,6 +31,8 @@ export interface TimestampPredictionMeta {
   vocalCoveragePct: number;
   computeTimeMs: number;
   note?: string;
+  /** True when the loaded lyrics came from a previous Auto Timestamp Prediction Apply */
+  isPreviouslyPredicted?: boolean;
 }
 
 export interface TimestampPredictionResult {
@@ -117,16 +122,70 @@ export function hasWordLevelTiming(lyrics: LyricLine[]): boolean {
 }
 
 /**
- * Determines whether prediction should run on these lyrics given the configured scope.
+ * Marks a lyric list with the audio key it was predicted against so replacing the audio track
+ * automatically re-aligns previously applied predictions (and avoids serving stale timestamps).
+ */
+export function stampPredictedLyricsOrigin(lyrics: LyricLine[], sourceAudioKey: string): LyricLine[] {
+  return lyrics.map((line, idx) =>
+    idx === 0
+      ? { ...line, predictedForAudioKey: sourceAudioKey }
+      : line.predictedForAudioKey
+        ? { ...line, predictedForAudioKey: undefined }
+        : line
+  );
+}
+
+/**
+ * Returns the audio cache key these lyrics were previously auto-predicted for (if any).
+ */
+export function getPredictedLyricsOriginKey(lyrics: LyricLine[]): string | undefined {
+  if (!lyrics || lyrics.length === 0) return undefined;
+  for (const l of lyrics) {
+    if (l.predictedForAudioKey) return l.predictedForAudioKey;
+  }
+  return undefined;
+}
+
+/**
+ * Strips predicted timestamps & word timings back to clean unsynced text lines while keeping
+ * structural metadata (`part`, `isBg`, `agent`) intact — ready to be aligned to a new audio file.
+ */
+export function stripLyricsToUnsyncedText(lyrics: LyricLine[]): LyricLine[] {
+  return lyrics.map(line => {
+    const clean: LyricLine = {
+      time: 0,
+      text: line.text,
+    };
+    if (line.part) clean.part = line.part;
+    if (line.isBg) clean.isBg = line.isBg;
+    if (line.agent) clean.agent = line.agent;
+    return clean;
+  });
+}
+
+/**
+ * Determines whether prediction should run on these lyrics given the configured scope
+ * and (optionally) the active audio track's cache key.
+ *
+ * If the lyrics were previously auto-predicted (`predictedForAudioKey`) for a DIFFERENT audio file,
+ * they are treated as unsynced (`'full'`) so loading/switching to a new audio file automatically
+ * re-predicts timestamps for the new audio instead of getting stuck on `'skip'`.
  */
 export function shouldPredictLyrics(
   lyrics: LyricLine[],
-  scope: TimestampPredictScope = 'unsynced-only'
+  scope: TimestampPredictScope = 'unsynced-only',
+  currentAudioKey?: string
 ): 'full' | 'words-only' | 'skip' {
   if (!lyrics || !lyrics.some(l => l.text.trim().length > 0)) return 'skip';
   const unsynced = isLyricsUnsynced(lyrics);
   if (scope === 'force-all') return 'full';
   if (unsynced) return 'full';
+
+  const originKey = getPredictedLyricsOriginKey(lyrics);
+  if (originKey && currentAudioKey && originKey !== currentAudioKey) {
+    return 'full';
+  }
+
   if (scope === 'unsynced-and-words' && !hasWordLevelTiming(lyrics)) {
     return 'words-only';
   }
@@ -561,37 +620,82 @@ export async function extractAcousticFeatures(
 /**
  * Decodes (reusing SpecialPreset's audio cache) and extracts acoustic features with LRU caching.
  */
+function makeAbortError(): Error {
+  return typeof DOMException !== 'undefined'
+    ? new DOMException('Aborted', 'AbortError')
+    : Object.assign(new Error('Aborted'), { name: 'AbortError' });
+}
+
+/**
+ * Races a shared promise against a caller-owned AbortSignal without cancelling the shared work.
+ */
+function withCallerAbort<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return task;
+  if (signal.aborted) return Promise.reject(makeAbortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(makeAbortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    task.then(
+      v => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      e => {
+        signal.removeEventListener('abort', onAbort);
+        reject(e);
+      }
+    );
+  });
+}
+
 export function getOrExtractAcousticFeatures(
   cacheKey: string,
   source: File | Blob | string | null | undefined,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  forceRefresh = false
 ): Promise<AcousticFeatureTrack | null> {
-  if (!cacheKey || !source) return Promise.resolve(null);
-  const existing = featureCache.get(cacheKey);
-  if (existing) return existing;
+  if (!source) return Promise.resolve(null);
+  const effectiveKey = resolveTrackAudioCacheKey(source, cacheKey);
+  if (!effectiveKey) return Promise.resolve(null);
 
+  if (forceRefresh) {
+    featureCache.delete(effectiveKey);
+  } else {
+    const existing = featureCache.get(effectiveKey);
+    if (existing) {
+      // True LRU: refresh recency on hit
+      featureCache.delete(effectiveKey);
+      featureCache.set(effectiveKey, existing);
+      return withCallerAbort(existing, signal);
+    }
+  }
+
+  // NOTE: the shared extraction is intentionally NOT bound to the caller's AbortSignal.
+  // Callers abort on every settings tweak (sensitivity slider, etc.); binding the signal here
+  // used to kill the cached extraction, force a full re-decode each time, and make concurrent
+  // callers sharing the same promise (e.g. export) receive `null` -> "Could not decode audio".
   const task = (async (): Promise<AcousticFeatureTrack | null> => {
     try {
-      const analyzed = await getOrAnalyzeTrackAudio(cacheKey, source);
-      if (!analyzed?.audioBuffer) return null;
-      return await extractAcousticFeatures(analyzed.audioBuffer, signal);
-    } catch (err: any) {
-      if (err?.name === 'AbortError') {
-        featureCache.delete(cacheKey);
+      const analyzed = await getOrAnalyzeTrackAudio(effectiveKey, source);
+      if (!analyzed?.audioBuffer) {
+        if (featureCache.get(effectiveKey) === task) featureCache.delete(effectiveKey);
         return null;
       }
+      return await extractAcousticFeatures(analyzed.audioBuffer);
+    } catch (err: any) {
       console.warn('[TimestampPredictor] Acoustic feature extraction failed:', err);
-      featureCache.delete(cacheKey);
+      if (featureCache.get(effectiveKey) === task) featureCache.delete(effectiveKey);
       return null;
     }
   })();
 
-  if (featureCache.size >= MAX_FEATURE_CACHE) {
+  while (featureCache.size >= MAX_FEATURE_CACHE) {
     const oldestKey = featureCache.keys().next().value;
-    if (oldestKey) featureCache.delete(oldestKey);
+    if (oldestKey === undefined) break;
+    featureCache.delete(oldestKey);
   }
-  featureCache.set(cacheKey, task);
-  return task;
+  featureCache.set(effectiveKey, task);
+  return withCallerAbort(task, signal);
 }
 
 // ============================================================================
@@ -747,18 +851,171 @@ function buildVocalActivityCurves(
 // 4. MULTILINGUAL LINGUISTIC / PHONETIC DURATION MODEL
 // ============================================================================
 
-const CJK_CHAR_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/;
+export interface MultilingualPhoneticContext {
+  /** True when the track/line contains Japanese Hiragana or Katakana (Kanji averages ~1.75 morae). */
+  hasJapaneseKana?: boolean;
+  /** True when Latin text is predominantly English (enables silent trailing '-e' reduction). */
+  isLikelyEnglish?: boolean;
+}
+
+const HAN_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u{20000}-\u{2FA1F}\u3005]/u;
 const KANA_CHAR_RE = /[\u3040-\u30FF]/;
-const LATIN_VOWEL_GROUP_RE = /[aeiouyà-öø-ÿāēīōūăĕĭŏŭ]+/gi;
-const ELONGATED_VOWEL_RE = /([aeiouy])\1{2,}/gi;
-const SOFT_PUNCT_RE = /[,;:，、；：]/;
-const STRONG_PUNCT_RE = /[.!?…。！？—–]/;
-const INSTRUMENTAL_PART_RE = /\b(instrumental|solo|interlude|break|intro|drop|music)\b/i;
+const SMALL_KANA_GLIDE_RE = /^[ぁぃぅぇぉゃゅょゎゕゖァィゥェォャュョヮヵヶ]$/;
+const SOKUON_RE = /^[っッ]$/;
+const PROLONGED_MARK_RE = /^ー$/;
+const ATTACHABLE_KANA_RE = /^[ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶー]$/;
+const HANGUL_CHAR_RE = /[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/;
+const CJK_CHAR_RE =
+  /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\u{20000}-\u{2FA1F}\u3005]/u;
+
+// Scripts without inter-word spaces that require Intl.Segmenter word segmentation
+const NO_SPACE_SEA_RE = /[\u0E00-\u0E7F\u0E80-\u0EFF\u1780-\u17FF\u1000-\u109F]/;
+const THAI_RE = /[\u0E00-\u0E7F]/;
+const LAO_RE = /[\u0E80-\u0EFF]/;
+const KHMER_RE = /[\u1780-\u17FF]/;
+const MYANMAR_RE = /[\u1000-\u109F]/;
+
+// Unicode script classifiers
+const LATIN_LETTER_RE = /\p{Script=Latin}/u;
+const CYRILLIC_LETTER_RE = /\p{Script=Cyrillic}/u;
+const GREEK_LETTER_RE = /\p{Script=Greek}/u;
+const ARABIC_HEBREW_LETTER_RE = /[\p{Script=Arabic}\p{Script=Hebrew}]/u;
+const INDIC_LETTER_RE =
+  /[\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}]/u;
+const INDIC_TRAILING_VIRAMA_RE = /[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA]$/;
+
+const LATIN_VOWEL_GROUP_RE = /[aeiouy]+/gi;
+const CYRILLIC_VOWEL_RE = /[аеёиоуыэюяіїє]/gi;
+const GREEK_VOWEL_GROUP_RE = /[αεηιουω]+/gi;
+const ELONGATED_CHAR_RE = /([aeiouаеёиоуыэюяαεηιουω])\1{2,}/gi;
+const ARABIC_TATWEEL_RE = /\u0640/g;
+
+const SOFT_PUNCT_RE = /[,;:，、；：،؛]/;
+const STRONG_PUNCT_RE = /[.!?…。！？—–؟।॥～〜]/;
+const PARENTHETICAL_LINE_RE = /^(?:\(.*\)|（.*）|【.*】)$/;
+const INSTRUMENTAL_PART_RE =
+  /\b(instrumental|solo|interlude|break|intro|drop|music|musik|jeda)\b|間奏|イントロ|アウトロ|간주|인스트|инструментал/i;
+
+const ENGLISH_HINT_RE =
+  /\b(the|and|you|that|with|have|this|from|your|what|when|will|they|been|were|there|their|would|could|should|don't|can't|won't|i'm|you're|we're|love|time|heart|night)\b/gi;
+const NON_ENGLISH_LATIN_HINT_RE =
+  /\b(yang|aku|kamu|tidak|dengan|untuk|cinta|hati|saya|kita|bisa|dari|ini|itu|que|por|para|como|pero|todo|noche|coraz[oó]n|amor|siempre|che|per|non|sono|amore|cuore|ich|und|nicht|ein|liebe|les|des|une|avec|mais|dans|n[aã]o|voc[eê]|c[uủ]a|kh[oô]ng|ng[uư][oờ]i|y[eê]u|bir|ve|sen|ben|nie|jest|si[eę])\b/gi;
+
+type WordSegmenterLike = {
+  segment: (s: string) => Iterable<{ segment: string; isWordLike?: boolean }>;
+};
+const seaWordSegmenterCache = new Map<string, WordSegmenterLike | null>();
+
+function getSeaWordSegmenter(locale: string): WordSegmenterLike | null {
+  if (seaWordSegmenterCache.has(locale)) {
+    return seaWordSegmenterCache.get(locale) || null;
+  }
+  let seg: WordSegmenterLike | null = null;
+  try {
+    const SegCtor = (
+      Intl as unknown as {
+        Segmenter?: new (loc?: string, opts?: { granularity: string }) => WordSegmenterLike;
+      }
+    ).Segmenter;
+    if (SegCtor) {
+      seg = new SegCtor(locale, { granularity: 'word' });
+    }
+  } catch {
+    seg = null;
+  }
+  seaWordSegmenterCache.set(locale, seg);
+  return seg;
+}
+
+function segmentNoSpaceSeaRun(run: string): string[] {
+  if (!run) return [];
+  const locale = THAI_RE.test(run)
+    ? 'th'
+    : LAO_RE.test(run)
+      ? 'lo'
+      : KHMER_RE.test(run)
+        ? 'km'
+        : MYANMAR_RE.test(run)
+          ? 'my'
+          : 'und';
+  const seg = getSeaWordSegmenter(locale);
+  if (seg) {
+    const out: string[] = [];
+    for (const item of seg.segment(run)) {
+      const s = item.segment;
+      if (!s) continue;
+      if (item.isWordLike === false && /^[^\p{L}\p{N}\p{M}]+$/u.test(s)) {
+        if (out.length > 0) {
+          out[out.length - 1] += s;
+        } else {
+          out.push(s);
+        }
+      } else {
+        out.push(s);
+      }
+    }
+    if (out.length > 0) return out;
+  }
+
+  // Fallback when Intl.Segmenter is unavailable: chunk into ~3-grapheme pseudo-syllables
+  const graphemes = splitGraphemesSafe(run);
+  if (graphemes.length <= 3) return [run];
+  const out: string[] = [];
+  for (let i = 0; i < graphemes.length; i += 3) {
+    out.push(graphemes.slice(i, i + 3).join(''));
+  }
+  return out;
+}
+
+/**
+ * Detects lightweight track-level linguistic hints (Japanese Kana presence & English Latin dominance)
+ * so Kanji mora weighting and English-specific silent '-e' rules apply only where appropriate.
+ */
+export function detectMultilingualContext(
+  lyrics: readonly LyricLine[]
+): MultilingualPhoneticContext {
+  let hasJapaneseKana = false;
+  let enHits = 0;
+  let nonEnLatinHits = 0;
+
+  for (const line of lyrics) {
+    const txt = line.text;
+    if (!txt) continue;
+    if (!hasJapaneseKana && KANA_CHAR_RE.test(txt)) {
+      hasJapaneseKana = true;
+    }
+    const enMatches = txt.match(ENGLISH_HINT_RE);
+    if (enMatches) enHits += enMatches.length;
+    const nonEnMatches = txt.match(NON_ENGLISH_LATIN_HINT_RE);
+    if (nonEnMatches) nonEnLatinHits += nonEnMatches.length;
+  }
+
+  return {
+    hasJapaneseKana,
+    isLikelyEnglish: enHits >= 2 && enHits > nonEnLatinHits * 1.25,
+  };
+}
+
+function normalizeLatinForSyllables(str: string): string {
+  return str
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/ı/g, 'i')
+    .replace(/[øØ]/g, 'o')
+    .replace(/[æÆ]/g, 'ae')
+    .replace(/[œŒ]/g, 'oe');
+}
 
 /**
  * Estimates relative spoken/sung duration weight (in syllable-equivalents) of a single token.
+ * Supports Latin (including Extended Latin: Vietnamese, Turkish, Polish, Indonesian, European, Romaji),
+ * CJK (Japanese Kana/small-kana/Kanji, Chinese Hanzi, Korean Hangul), Cyrillic, Greek,
+ * Arabic/Hebrew (abjads), Devanagari/Indic (abugidas), and Thai/Lao/Khmer/Myanmar.
  */
-export function estimateTokenPhoneticWeight(token: string): {
+export function estimateTokenPhoneticWeight(
+  token: string,
+  context?: MultilingualPhoneticContext
+): {
   speechWeight: number;
   trailingPauseWeight: number;
 } {
@@ -772,55 +1029,145 @@ export function estimateTokenPhoneticWeight(token: string): {
     trailingPauseWeight = 0.45;
   }
 
-  // Strip surrounding punctuation for core phonetic measurement
-  const core = trimmed.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+  // Strip surrounding punctuation while preserving combining marks (\p{M}) such as
+  // Devanagari matras, Thai vowel/tone marks, Arabic harakat, and NFD Latin accents.
+  const core = trimmed.replace(/^[^\p{L}\p{N}\p{M}]+|[^\p{L}\p{N}\p{M}]+$/gu, '');
   if (!core) {
     return { speechWeight: 0.35, trailingPauseWeight };
   }
 
+  const isJapanese = Boolean(context?.hasJapaneseKana || KANA_CHAR_RE.test(core));
+
   let syllables = 0;
   let latinBuf = '';
+  let cyrillicBuf = '';
+  let greekBuf = '';
+  let abjadCount = 0;
+  let indicSyllables = 0;
+  let seaCount = 0;
   let otherAlphaCount = 0;
 
-  for (const ch of Array.from(core)) {
-    if (CJK_CHAR_RE.test(ch)) {
-      syllables += KANA_CHAR_RE.test(ch) ? 0.9 : 1.15;
-    } else if (/[a-zA-ZÀ-ÿ]/.test(ch)) {
-      latinBuf += ch;
-    } else if (/\p{N}/u.test(ch)) {
+  // Arabic tatweel (kashida) elongation bonus
+  const tatweelMatches = core.match(ARABIC_TATWEEL_RE);
+  if (tatweelMatches) {
+    syllables += Math.min(2.0, tatweelMatches.length * 0.35);
+  }
+
+  const graphemes = splitGraphemesSafe(core);
+  for (const g of graphemes) {
+    if (g === '\u0640') continue;
+
+    if (PROLONGED_MARK_RE.test(g)) {
+      syllables += 0.65;
+    } else if (SOKUON_RE.test(g)) {
+      syllables += 0.55;
+    } else if (SMALL_KANA_GLIDE_RE.test(g)) {
+      // Yōon glide (e.g. きょ) blends into the preceding kana mora rather than adding a full mora
+      syllables += 0.12;
+    } else if (KANA_CHAR_RE.test(g)) {
+      syllables += 0.9;
+    } else if (HANGUL_CHAR_RE.test(g)) {
+      syllables += 1.0;
+    } else if (HAN_CHAR_RE.test(g)) {
+      syllables += isJapanese ? 1.75 : 1.1;
+    } else if (LATIN_LETTER_RE.test(g)) {
+      latinBuf += g;
+    } else if (CYRILLIC_LETTER_RE.test(g)) {
+      cyrillicBuf += g;
+    } else if (GREEK_LETTER_RE.test(g)) {
+      greekBuf += g;
+    } else if (ARABIC_HEBREW_LETTER_RE.test(g)) {
+      abjadCount++;
+    } else if (INDIC_LETTER_RE.test(g)) {
+      // Unicode 15.1 grapheme clusters already merge conjuncts (e.g. "स्ते" = 1 full syllable).
+      // Only a trailing virama (vowelless halant at end of grapheme) suppresses the inherent vowel.
+      indicSyllables += INDIC_TRAILING_VIRAMA_RE.test(g) ? 0.15 : 1.0;
+    } else if (NO_SPACE_SEA_RE.test(g)) {
+      seaCount++;
+    } else if (/\p{N}/u.test(g)) {
       syllables += 1.05;
-    } else if (/\p{L}/u.test(ch)) {
+    } else if (/\p{L}/u.test(g)) {
       otherAlphaCount++;
     }
   }
 
   if (latinBuf.length > 0) {
-    const vowelGroups = latinBuf.match(LATIN_VOWEL_GROUP_RE);
-    let latinSyl = vowelGroups ? vowelGroups.length : Math.max(1, Math.ceil(latinBuf.length / 3.2));
-    // Silent trailing 'e' heuristic for English words >= 4 chars (e.g. "love", "time", "make")
+    const asciiLatin = normalizeLatinForSyllables(latinBuf);
+    // Treat word-initial or intervocalic 'y' before a vowel as a glide consonant so words like
+    // "saya", "sayang", "playa", "sayonara", "player" count 2+ syllables instead of merging "aya".
+    const syllableScan = asciiLatin.replace(/(^|[aeiou])y(?=[aeiou])/gi, '$1j');
+    const vowelGroups = syllableScan.match(LATIN_VOWEL_GROUP_RE);
+    let latinSyl = vowelGroups
+      ? vowelGroups.length
+      : Math.max(1, Math.ceil(asciiLatin.length / 3.2));
+
+    // Silent trailing 'e' heuristic applies only in English-dominant context (not ID/ES/IT/DE/Romaji)
     if (
+      context?.isLikelyEnglish &&
       latinSyl > 1 &&
-      latinBuf.length >= 4 &&
-      /[bcdfghjklmnpqrstvwxz]e$/i.test(latinBuf) &&
-      !/le$/i.test(latinBuf)
+      asciiLatin.length >= 4 &&
+      /[bcdfghjklmnpqrstvwxz]e$/i.test(asciiLatin) &&
+      !/le$/i.test(asciiLatin)
     ) {
       latinSyl -= 0.55;
     }
-    // Elongated singing vowels (e.g., "yeaaaah", "oooooh")
-    const elongMatches = latinBuf.match(ELONGATED_VOWEL_RE);
+
+    // Elongated singing vowels (e.g., "yeaaaah", "oooooh", "áááá")
+    const elongMatches = asciiLatin.match(ELONGATED_CHAR_RE);
     if (elongMatches) {
       for (const m of elongMatches) {
         latinSyl += Math.min(2.5, (m.length - 2) * 0.45);
       }
     }
+
     // Slight consonant-cluster articulation bonus
-    const consonantBonus = Math.max(0, latinBuf.length - latinSyl * 2.5) * 0.08;
+    const consonantBonus = Math.max(0, asciiLatin.length - latinSyl * 2.5) * 0.08;
     syllables += Math.max(0.75, latinSyl + consonantBonus);
   }
 
+  if (cyrillicBuf.length > 0) {
+    const vowels = cyrillicBuf.match(CYRILLIC_VOWEL_RE);
+    let cyrSyl = vowels ? vowels.length : Math.max(1, Math.ceil(cyrillicBuf.length / 3.0));
+    const elongMatches = cyrillicBuf.match(ELONGATED_CHAR_RE);
+    if (elongMatches) {
+      for (const m of elongMatches) {
+        // Subtract extra repeated vowel letters already counted above, then add sustain bonus
+        cyrSyl = cyrSyl - (m.length - 1) + Math.min(2.5, (m.length - 2) * 0.45);
+      }
+    }
+    syllables += Math.max(0.75, cyrSyl);
+  }
+
+  if (greekBuf.length > 0) {
+    const normGreek = greekBuf.normalize('NFD').replace(/\p{M}+/gu, '');
+    const vowels = normGreek.match(GREEK_VOWEL_GROUP_RE);
+    let grSyl = vowels ? vowels.length : Math.max(1, Math.ceil(normGreek.length / 2.8));
+    const elongMatches = normGreek.match(ELONGATED_CHAR_RE);
+    if (elongMatches) {
+      for (const m of elongMatches) {
+        grSyl += Math.min(2.5, (m.length - 2) * 0.45);
+      }
+    }
+    syllables += Math.max(0.75, grSyl);
+  }
+
+  if (abjadCount > 0) {
+    // Arabic / Hebrew omit short vowels in standard script (~1.65 base letters per syllable)
+    syllables += Math.max(0.85, abjadCount / 1.65);
+  }
+
+  if (indicSyllables > 0) {
+    // Account for final inherent-schwa deletion in modern Indic languages
+    syllables += Math.max(0.85, indicSyllables * 0.85);
+  }
+
+  if (seaCount > 0) {
+    // Thai, Lao, Khmer, Myanmar (grapheme clusters already group above/below vowels & tone marks)
+    syllables += Math.max(0.85, seaCount / 2.2);
+  }
+
   if (otherAlphaCount > 0) {
-    // Arabic, Cyrillic, Devanagari, Thai, etc.
-    syllables += Math.max(0.8, otherAlphaCount / 2.4);
+    syllables += Math.max(0.8, otherAlphaCount / 2.2);
   }
 
   return {
@@ -830,8 +1177,12 @@ export function estimateTokenPhoneticWeight(token: string): {
 }
 
 /**
- * Tokenizes a lyric line into display-ready word tokens (preserving trailing spaces for Latin,
- * splitting CJK characters individually even in mixed CJK+Latin code-switched lines).
+ * Tokenizes a lyric line into display-ready word tokens:
+ * - Preserves trailing spaces for spaced scripts (Latin, Cyrillic, Arabic, Indic, Korean, etc.)
+ * - Splits CJK characters individually while attaching Japanese small kana (ゃゅょっ) & prolonged
+ *   sound marks (ー) to their preceding kana
+ * - Segments no-space Southeast Asian scripts (Thai, Lao, Khmer, Myanmar) via Intl.Segmenter
+ * - Uses grapheme clusters so combining diacritics, harakat, and Indic matras never detach
  */
 export function tokenizeLineForAlignment(text: string): string[] {
   const clean = text.replace(/\s+/g, ' ').trim();
@@ -847,36 +1198,56 @@ export function tokenizeLineForAlignment(text: string): string[] {
     }
     if (!part) continue;
 
-    if (!CJK_CHAR_RE.test(part)) {
+    const hasCjk = CJK_CHAR_RE.test(part);
+    const hasSea = NO_SPACE_SEA_RE.test(part);
+
+    if (!hasCjk && !hasSea) {
       tokens.push(part);
       continue;
     }
 
-    // Mixed or pure CJK chunk: split CJK characters individually while keeping contiguous Latin/number runs together
-    const chars = Array.from(part);
+    if (!hasCjk && hasSea) {
+      const seaTokens = segmentNoSpaceSeaRun(part);
+      for (const st of seaTokens) tokens.push(st);
+      continue;
+    }
+
+    // Mixed or pure CJK chunk: split CJK graphemes individually while keeping contiguous non-CJK runs together
+    const graphemes = splitGraphemesSafe(part);
     let nonCjkRun = '';
     const flushRun = () => {
-      if (nonCjkRun) {
+      if (!nonCjkRun) return;
+      if (NO_SPACE_SEA_RE.test(nonCjkRun)) {
+        for (const st of segmentNoSpaceSeaRun(nonCjkRun)) tokens.push(st);
+      } else {
         tokens.push(nonCjkRun);
-        nonCjkRun = '';
       }
+      nonCjkRun = '';
     };
 
-    for (const ch of chars) {
-      if (CJK_CHAR_RE.test(ch)) {
+    for (const g of graphemes) {
+      if (
+        ATTACHABLE_KANA_RE.test(g) &&
+        !nonCjkRun &&
+        tokens.length > 0 &&
+        KANA_CHAR_RE.test(tokens[tokens.length - 1])
+      ) {
+        // Keep Japanese small kana (きょ, きっ) and prolonged marks (ラー) joined with preceding kana
+        tokens[tokens.length - 1] += g;
+      } else if (CJK_CHAR_RE.test(g)) {
         flushRun();
-        tokens.push(ch);
-      } else if (/^[^\p{L}\p{N}]$/u.test(ch)) {
-        // Attach punctuation onto current Latin run or preceding CJK token
+        tokens.push(g);
+      } else if (/^[^\p{L}\p{N}\p{M}]+$/u.test(g)) {
+        // Attach punctuation onto current non-CJK run or preceding CJK token
         if (nonCjkRun) {
-          nonCjkRun += ch;
+          nonCjkRun += g;
         } else if (tokens.length > 0) {
-          tokens[tokens.length - 1] += ch;
+          tokens[tokens.length - 1] += g;
         } else {
-          nonCjkRun += ch;
+          nonCjkRun += g;
         }
       } else {
-        nonCjkRun += ch;
+        nonCjkRun += g;
       }
     }
     flushRun();
@@ -896,7 +1267,11 @@ interface ContentLineSpec {
   isParenthetical: boolean;
 }
 
-function buildContentLineSpecs(lyrics: LyricLine[]): ContentLineSpec[] {
+function buildContentLineSpecs(
+  lyrics: LyricLine[],
+  langCtx?: MultilingualPhoneticContext
+): ContentLineSpec[] {
+  const effectiveCtx = langCtx ?? detectMultilingualContext(lyrics);
   const specs: ContentLineSpec[] = [];
   let sawBlank = false;
   let sawInstrumentalHint = false;
@@ -913,7 +1288,7 @@ function buildContentLineSpecs(lyrics: LyricLine[]): ContentLineSpec[] {
     let speechTotal = 0;
     let pauseTotal = 0;
     for (let t = 0; t < tokens.length; t++) {
-      const est = estimateTokenPhoneticWeight(tokens[t]);
+      const est = estimateTokenPhoneticWeight(tokens[t], effectiveCtx);
       speechTotal += est.speechWeight;
       if (t < tokens.length - 1) {
         pauseTotal += est.trailingPauseWeight;
@@ -921,7 +1296,7 @@ function buildContentLineSpecs(lyrics: LyricLine[]): ContentLineSpec[] {
     }
 
     const isParenthetical = Boolean(
-      line.isBg || (/^\(.*\)$/.test(trimmed) && trimmed.length < 40)
+      line.isBg || (PARENTHETICAL_LINE_RE.test(trimmed) && trimmed.length < 40)
     );
     const baseWeight = Math.max(1.0, speechTotal + pauseTotal * 0.7);
     const weight = isParenthetical ? baseWeight * 0.85 : baseWeight;
@@ -1380,9 +1755,10 @@ function alignLinesViterbi(
     const f1 = clamp(Math.ceil(refined[i].end / hopSec), f0 + 1, numFrames);
     for (let f = f0; f < f1; f++) isInside[f] = 1;
 
-    // Peak onset within ±100ms of line start
-    const oLo = Math.max(0, f0 - 3);
-    const oHi = Math.min(numFrames - 1, f0 + 3);
+    // Peak onset within ±100ms of line start (hop-size independent: 20ms or 40ms frames)
+    const onsetWin = Math.max(1, Math.round(0.1 / hopSec));
+    const oLo = Math.max(0, f0 - onsetWin);
+    const oHi = Math.min(numFrames - 1, f0 + onsetWin);
     let peakOn = 0;
     for (let f = oLo; f <= oHi; f++) {
       if (onset[f] > peakOn) peakOn = onset[f];
@@ -1449,7 +1825,8 @@ function alignWordsInWindow(
   lineEnd: number,
   curves: VocalActivityCurves | null,
   hopSec: number,
-  isBg?: boolean
+  isBg?: boolean,
+  langCtx?: MultilingualPhoneticContext
 ): LyricWord[] {
   if (tokens.length === 0) return [];
   const safeStart = Math.max(0, lineStart);
@@ -1468,7 +1845,7 @@ function alignWordsInWindow(
 
   const K = tokens.length;
   const weights = tokens.map((tok, idx) => {
-    const est = estimateTokenPhoneticWeight(tok);
+    const est = estimateTokenPhoneticWeight(tok, langCtx);
     return {
       speech: est.speechWeight,
       pause: idx < K - 1 ? est.trailingPauseWeight * 0.55 : 0,
@@ -1500,15 +1877,20 @@ function alignWordsInWindow(
       return safeStart + fClamped * (safeEnd - safeStart);
     }
     const target = fClamped * cumAcoustic[localFrames];
-    let lo = 0;
+    let lo = 1;
     let hi = localFrames;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
       if (cumAcoustic[mid] < target) lo = mid + 1;
       else hi = mid;
     }
-    const localSec = (lo / localFrames) * (safeEnd - safeStart);
-    return safeStart + localSec;
+    // Sub-frame linear interpolation on the real frame timeline (frames start at fStart*hopSec,
+    // which is not exactly safeStart because of floor/ceil quantization).
+    const prevMass = cumAcoustic[lo - 1];
+    const frameMass = Math.max(1e-9, cumAcoustic[lo] - prevMass);
+    const within = clamp((target - prevMass) / frameMass, 0, 1);
+    const t = (fStart + lo - 1 + within) * hopSec;
+    return clamp(t, safeStart, safeEnd);
   };
 
   // Compute initial boundaries + onset snapping for internal word starts
@@ -1571,6 +1953,31 @@ function alignWordsInWindow(
   return words;
 }
 
+/**
+ * Moves `end` backward over trailing low-vocal frames (never earlier than `minEnd`).
+ */
+function trimTrailingNonVocal(
+  curves: VocalActivityCurves,
+  hopSec: number,
+  minEnd: number,
+  end: number
+): number {
+  const n = curves.pVocal.length;
+  if (n === 0 || end <= minEnd) return end;
+  const fMin = clamp(Math.ceil(minEnd / hopSec), 0, n - 1);
+  const fEnd = clamp(Math.floor(end / hopSec) - 1, fMin, n - 1);
+  // Skip a short guard zone: smoothed pVocal of the NEXT line's onset bleeds ~0.2-0.3s backwards
+  const guard = Math.max(1, Math.round(0.3 / hopSec));
+  let f = Math.max(fMin, fEnd - guard);
+  if (f > fMin && curves.pVocal[f] >= 0.3) {
+    // Vocals still active right before the guard: the line genuinely runs to the next cue
+    return end;
+  }
+  while (f > fMin && curves.pVocal[f] < 0.3) f--;
+  // Small release tail so the final syllable's decay is kept
+  return clamp((f + 1) * hopSec + 0.12, minEnd, end);
+}
+
 // ============================================================================
 // 7. MAIN ENTRY POINTS (Synchronously from Cached Features or Async from Source)
 // ============================================================================
@@ -1581,7 +1988,8 @@ function alignWordsInWindow(
 export function predictLyricsFromFeatures(
   rawLyrics: LyricLine[],
   features: AcousticFeatureTrack,
-  options: TimestampPredictOptions = {}
+  options: TimestampPredictOptions = {},
+  currentAudioKey?: string
 ): TimestampPredictionResult {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const scope = options.scope || 'unsynced-only';
@@ -1591,9 +1999,11 @@ export function predictLyricsFromFeatures(
   const leadOffset = clamp(options.leadOffset ?? -0.05, -1.0, 1.0);
   const respectStructure = options.respectStructure !== false;
 
-  const action = shouldPredictLyrics(rawLyrics, scope);
+  const originKey = getPredictedLyricsOriginKey(rawLyrics);
+  const action = shouldPredictLyrics(rawLyrics, scope, currentAudioKey);
   if (action === 'skip') {
     const contentLines = rawLyrics.filter(l => l.text.trim().length > 0);
+    const wasPredicted = Boolean(originKey);
     return {
       lyrics: rawLyrics,
       meta: {
@@ -1612,12 +2022,19 @@ export function predictLyricsFromFeatures(
         vocalRegionCount: 0,
         vocalCoveragePct: 0,
         computeTimeMs: 0,
-        note: contentLines.length > 0 ? 'Lyrics already contain timestamps (Skipped in Unsynced Only mode).' : undefined,
+        isPreviouslyPredicted: wasPredicted,
+        note:
+          contentLines.length > 0
+            ? wasPredicted
+              ? 'Predicted timestamps are already applied to this track (Click Re-Align to re-predict).'
+              : 'Lyrics already contain timestamps (Skipped in Unsynced Only mode).'
+            : undefined,
       },
     };
   }
 
   const curves = buildVocalActivityCurves(features, profile, sensitivity);
+  const langCtx = detectMultilingualContext(rawLyrics);
 
   // Mode B: Upgrade existing synced line-only lyrics with acoustic word-level karaoke timing
   if (action === 'words-only') {
@@ -1649,7 +2066,13 @@ export function predictLyricsFromFeatures(
       const trimmed = line.text.trim();
       if (!trimmed) return line;
       totalLines++;
-      if (line.words && line.words.length > 1) {
+      // Only keep existing words if they carry REAL timings. (Parsers may emit word arrays
+      // with all-zero / degenerate timings; previously those were passed through untouched.)
+      if (
+        line.words &&
+        line.words.length > 1 &&
+        line.words.some(w => w.endTime > w.startTime + 0.01)
+      ) {
         totalWords += line.words.length;
         return line;
       }
@@ -1665,13 +2088,29 @@ export function predictLyricsFromFeatures(
       const fallbackEnd = nextTime !== undefined
         ? Math.min(nextTime, lineStart + 7.5)
         : Math.min(features.duration, lineStart + 4.5);
-      const lineEnd =
-        line.endTime !== undefined && line.endTime > lineStart + 0.08
-          ? line.endTime
-          : Math.max(lineStart + 0.25, fallbackEnd);
-
       const tokens = tokenizeLineForAlignment(trimmed);
-      const words = alignWordsInWindow(tokens, lineStart, lineEnd, curves, features.hopSec, line.isBg);
+      const hasExplicitEnd = line.endTime !== undefined && line.endTime > lineStart + 0.08;
+      let lineEnd = hasExplicitEnd
+        ? (line.endTime as number)
+        : Math.max(lineStart + 0.25, fallbackEnd);
+      if (!hasExplicitEnd) {
+        // No explicit end: the gap to the next cue often contains an instrumental tail/break.
+        // Trim trailing non-vocal frames so the last words aren't stretched over the silence.
+        let speech = 0;
+        for (const tok of tokens) speech += estimateTokenPhoneticWeight(tok, langCtx).speechWeight;
+        const minEnd = Math.min(lineEnd, lineStart + clamp(speech * 0.16, 0.4, 3.0));
+        lineEnd = trimTrailingNonVocal(curves, features.hopSec, minEnd, lineEnd);
+      }
+
+      const words = alignWordsInWindow(
+        tokens,
+        lineStart,
+        lineEnd,
+        curves,
+        features.hopSec,
+        line.isBg,
+        langCtx
+      );
       totalWords += words.length;
       return {
         ...line,
@@ -1691,7 +2130,12 @@ export function predictLyricsFromFeatures(
         lineCount: totalLines,
         wordCount: totalWords,
         introSec: upgraded.find(l => l.text.trim())?.time || 0,
-        outroStartSec: upgraded[upgraded.length - 1]?.endTime || features.duration,
+        outroStartSec: (() => {
+          for (let j = upgraded.length - 1; j >= 0; j--) {
+            if (upgraded[j].text.trim()) return upgraded[j].endTime ?? upgraded[j].time;
+          }
+          return features.duration;
+        })(),
         durationSec: features.duration,
         vocalRegionCount: curves.vocalRegionCount,
         vocalCoveragePct: Math.round(curves.vocalCoverageRatio * 100),
@@ -1702,7 +2146,7 @@ export function predictLyricsFromFeatures(
   }
 
   // Mode A: Full Forced Alignment (Lines + Optional Word-Level Karaoke)
-  const specs = buildContentLineSpecs(rawLyrics);
+  const specs = buildContentLineSpecs(rawLyrics, langCtx);
   if (specs.length === 0) {
     return {
       lyrics: rawLyrics,
@@ -1745,11 +2189,15 @@ export function predictLyricsFromFeatures(
   }
 
   // Map aligned spans back onto original rawLyrics (preserving blank stanza lines & metadata!)
-  const specByOriginalIdx = new Map<number, { spec: ContentLineSpec; span: AlignedSpan }>();
+  const specByOriginalIdx = new Map<
+    number,
+    { spec: ContentLineSpec; span: AlignedSpan; acousticSpan: AlignedSpan }
+  >();
   for (let i = 0; i < specs.length; i++) {
     specByOriginalIdx.set(specs[i].originalIndex, {
       spec: specs[i],
       span: adjustedSpans[i],
+      acousticSpan: spans[i],
     });
   }
 
@@ -1764,7 +2212,10 @@ export function predictLyricsFromFeatures(
     if (!matched) {
       // Blank stanza separator: place cleanly at previous line's endTime so Auto Visibility & Static modes work smoothly
       if (output.length > 0 && lastAssignedEnd > 0) {
+        // Keep separator metadata (e.g. `part`), drop stale timing payloads
+        const { words: _w, endTime: _e, bgLines: _b, ...rest } = orig;
         output.push({
+          ...rest,
           time: roundMs(lastAssignedEnd),
           text: '',
         });
@@ -1772,21 +2223,31 @@ export function predictLyricsFromFeatures(
       continue;
     }
 
-    const { spec, span } = matched;
+    const { spec, span, acousticSpan } = matched;
     const startMs = roundMs(span.start);
     const endMs = roundMs(Math.max(span.start + 0.1, span.end));
     lastAssignedEnd = endMs;
 
     let words: LyricWord[] | undefined;
     if (granularity === 'word') {
-      words = alignWordsInWindow(
+      // Align words against the UN-shifted acoustic span (the audio curves live on the true
+      // timeline), then apply leadOffset. Previously words were aligned on the shifted window,
+      // so with a non-zero lead offset onset snapping read the wrong audio region.
+      const rawWords = alignWordsInWindow(
         spec.tokens,
-        startMs,
-        endMs,
+        acousticSpan.start,
+        Math.max(acousticSpan.start + 0.1, acousticSpan.end),
         curves,
         features.hopSec,
-        orig.isBg
+        orig.isBg,
+        langCtx
       );
+      const shift = span.start - acousticSpan.start;
+      words = rawWords.map(w => {
+        const ws = clamp(w.startTime + shift, startMs, endMs);
+        const we = clamp(w.endTime + shift, ws, endMs);
+        return { ...w, startTime: roundMs(ws), endTime: roundMs(we) };
+      });
       totalWordCount += words.length;
     }
 
@@ -1835,16 +2296,20 @@ export async function predictLyricTimestampsForTrack(
   audioSource: File | Blob | string | null | undefined,
   rawLyrics: LyricLine[],
   configOrOptions?: RenderConfig | TimestampPredictOptions | null,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  forceRefreshFeatures = false
 ): Promise<TimestampPredictionResult> {
+  const effectiveKey = resolveTrackAudioCacheKey(audioSource, cacheKey);
   const options: TimestampPredictOptions =
     configOrOptions && 'backgroundSource' in configOrOptions
       ? getTimestampPredictOptionsFromConfig(configOrOptions as RenderConfig)
       : ((configOrOptions as TimestampPredictOptions | null | undefined) || {});
 
-  const action = shouldPredictLyrics(rawLyrics, options.scope || 'unsynced-only');
+  const originKey = getPredictedLyricsOriginKey(rawLyrics);
+  const action = shouldPredictLyrics(rawLyrics, options.scope || 'unsynced-only', effectiveKey);
   if (action === 'skip') {
     const contentCount = rawLyrics.filter(l => l.text.trim().length > 0).length;
+    const wasPredicted = Boolean(originKey);
     return {
       lyrics: rawLyrics,
       meta: {
@@ -1859,12 +2324,23 @@ export async function predictLyricTimestampsForTrack(
         vocalRegionCount: 0,
         vocalCoveragePct: 0,
         computeTimeMs: 0,
-        note: contentCount > 0 ? 'Lyrics already have timestamps.' : undefined,
+        isPreviouslyPredicted: wasPredicted,
+        note:
+          contentCount > 0
+            ? wasPredicted
+              ? 'Predicted timestamps are already applied to this track (Click Re-Align to re-predict).'
+              : 'Lyrics already have timestamps.'
+            : undefined,
       },
     };
   }
 
-  const features = await getOrExtractAcousticFeatures(cacheKey, audioSource, signal);
+  const features = await getOrExtractAcousticFeatures(
+    effectiveKey,
+    audioSource,
+    signal,
+    forceRefreshFeatures
+  );
   if (!features) {
     return {
       lyrics: rawLyrics,
@@ -1885,7 +2361,14 @@ export async function predictLyricTimestampsForTrack(
     };
   }
 
-  return predictLyricsFromFeatures(rawLyrics, features, options);
+  const result = predictLyricsFromFeatures(rawLyrics, features, options, effectiveKey);
+  if (result.meta.status === 'ready' && effectiveKey) {
+    return {
+      ...result,
+      lyrics: stampPredictedLyricsOrigin(result.lyrics, effectiveKey),
+    };
+  }
+  return result;
 }
 
 // ============================================================================

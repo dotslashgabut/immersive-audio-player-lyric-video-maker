@@ -1689,7 +1689,7 @@ const VisualEditor: React.FC<VisualEditorProps> = ({ slides, setSlides, currentT
                   }}
                 >
                   <span className="mr-1 text-zinc-600 font-mono text-[9px]">{formatTime(line.time)}</span>
-                  {line.text}
+                  <span dir="auto">{line.text}</span>
                 </div>
               ))}
             </div>

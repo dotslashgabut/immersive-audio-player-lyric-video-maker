@@ -34,7 +34,7 @@ import {
  * Central Registry of Special Visual Presets.
  *
  * To add a new special visual preset in the future:
- * 1. Add its ID to `SpecialPresetId` in `./types.ts`
+ * 1. Add its ID to `SpecialPresetId` in `./types.ts` and `SPECIAL_PRESET_CATALOG` in `../utils/presetDefinitions.ts`
  * 2. Create `./<yourPreset>.tsx` exporting a `SpecialPresetDefinition`
  * 3. Append it to `SPECIAL_PRESETS` below!
  *

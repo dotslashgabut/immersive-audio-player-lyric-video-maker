@@ -1,6 +1,6 @@
 import { RenderConfig, VideoPreset } from '../types';
 import { extractPrimaryFontName, singleWeightFonts } from './fonts';
-import { PRESET_DEFINITIONS } from './presets';
+import { PRESET_DEFINITIONS } from './presetDefinitions';
 
 export type AestheticGrade = 'S' | 'A' | 'B' | 'C' | 'D';
 
@@ -49,57 +49,130 @@ export interface HSL {
 const clamp = (val: number, min: number, max: number): number =>
     Math.min(max, Math.max(min, val));
 
-export function parseCssColorToRgb(input?: string | null): RGB | null {
+export interface RGBA extends RGB {
+    a: number; // 0 - 1
+}
+
+const NAMED_COLORS: Record<string, RGBA> = {
+    white: { r: 255, g: 255, b: 255, a: 1 },
+    black: { r: 0, g: 0, b: 0, a: 1 },
+    transparent: { r: 0, g: 0, b: 0, a: 0 },
+    red: { r: 255, g: 0, b: 0, a: 1 },
+    green: { r: 0, g: 128, b: 0, a: 1 },
+    blue: { r: 0, g: 0, b: 255, a: 1 },
+    yellow: { r: 255, g: 255, b: 0, a: 1 },
+    orange: { r: 255, g: 165, b: 0, a: 1 },
+    purple: { r: 128, g: 0, b: 128, a: 1 },
+    pink: { r: 255, g: 192, b: 203, a: 1 },
+    cyan: { r: 0, g: 255, b: 255, a: 1 },
+    magenta: { r: 255, g: 0, b: 255, a: 1 },
+    gray: { r: 128, g: 128, b: 128, a: 1 },
+    grey: { r: 128, g: 128, b: 128, a: 1 },
+    gold: { r: 255, g: 215, b: 0, a: 1 },
+    silver: { r: 192, g: 192, b: 192, a: 1 },
+};
+
+const parseChannel = (raw: string, max: number): number => {
+    const v = raw.trim();
+    if (v.endsWith('%')) return clamp((parseFloat(v) / 100) * max, 0, max);
+    return clamp(parseFloat(v), 0, max);
+};
+
+const parseAlpha = (raw?: string): number => {
+    if (raw === undefined || raw === '') return 1;
+    const v = raw.trim();
+    const n = v.endsWith('%') ? parseFloat(v) / 100 : parseFloat(v);
+    return Number.isFinite(n) ? clamp(n, 0, 1) : 1;
+};
+
+function hslToRgbObj(h: number, s: number, l: number): RGB {
+    const hex = hslToHex(h, s, l);
+    return {
+        r: parseInt(hex.slice(1, 3), 16),
+        g: parseInt(hex.slice(3, 5), 16),
+        b: parseInt(hex.slice(5, 7), 16),
+    };
+}
+
+/**
+ * Parses hex (#RGB/#RGBA/#RRGGBB/#RRGGBBAA), rgb()/rgba() (comma or space syntax, % channels),
+ * hsl()/hsla() and a few common named colors. Returns alpha as well.
+ */
+export function parseCssColorToRgba(input?: string | null): RGBA | null {
     if (!input || typeof input !== 'string') return null;
-    const trimmed = input.trim();
+    const trimmed = input.trim().toLowerCase();
 
-    const hex6 = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(trimmed);
-    if (hex6) {
+    const named = NAMED_COLORS[trimmed];
+    if (named) return { ...named };
+
+    const hex = /^#?([a-f\d]{3,8})$/i.exec(trimmed);
+    if (hex && [3, 4, 6, 8].includes(hex[1].length)) {
+        let h = hex[1];
+        if (h.length <= 4) h = h.split('').map(c => c + c).join('');
         return {
-            r: parseInt(hex6[1], 16),
-            g: parseInt(hex6[2], 16),
-            b: parseInt(hex6[3], 16),
+            r: parseInt(h.slice(0, 2), 16),
+            g: parseInt(h.slice(2, 4), 16),
+            b: parseInt(h.slice(4, 6), 16),
+            a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
         };
     }
 
-    const hex3 = /^#?([a-f\d])([a-f\d])([a-f\d])$/i.exec(trimmed);
-    if (hex3) {
-        return {
-            r: parseInt(hex3[1] + hex3[1], 16),
-            g: parseInt(hex3[2] + hex3[2], 16),
-            b: parseInt(hex3[3] + hex3[3], 16),
-        };
-    }
-
-    const rgbMatch = /rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i.exec(trimmed);
-    if (rgbMatch) {
-        return {
-            r: clamp(parseInt(rgbMatch[1], 10), 0, 255),
-            g: clamp(parseInt(rgbMatch[2], 10), 0, 255),
-            b: clamp(parseInt(rgbMatch[3], 10), 0, 255),
-        };
+    const fn = /^(rgba?|hsla?)\(\s*([^)]*)\)/i.exec(trimmed);
+    if (fn) {
+        const parts = fn[2].split(/\s*[,/]\s*|\s+/).filter(Boolean);
+        if (parts.length < 3) return null;
+        if (fn[1].startsWith('rgb')) {
+            return {
+                r: Math.round(parseChannel(parts[0], 255)),
+                g: Math.round(parseChannel(parts[1], 255)),
+                b: Math.round(parseChannel(parts[2], 255)),
+                a: parseAlpha(parts[3]),
+            };
+        }
+        const h = parseFloat(parts[0]);
+        const s = parseFloat(parts[1]) / 100;
+        const l = parseFloat(parts[2]) / 100;
+        if (![h, s, l].every(Number.isFinite)) return null;
+        return { ...hslToRgbObj(h, s, l), a: parseAlpha(parts[3]) };
     }
 
     return null;
 }
 
-export function extractColorsFromGradient(gradient?: string | null): RGB[] {
+export function parseCssColorToRgb(input?: string | null): RGB | null {
+    const parsed = parseCssColorToRgba(input);
+    if (!parsed) return null;
+    return { r: parsed.r, g: parsed.g, b: parsed.b };
+}
+
+const GRADIENT_COLOR_RE = /#[a-f\d]{8}\b|#[a-f\d]{6}\b|#[a-f\d]{4}\b|#[a-f\d]{3}\b|(?:rgba?|hsla?)\([^)]*\)|\b(?:white|black|transparent|red|green|blue|yellow|orange|purple|pink|cyan|magenta|gr[ae]y|gold|silver)\b/gi;
+
+/** Extracts gradient color stops IN ORDER (hex, rgb[a], hsl[a], named) including alpha. */
+export function extractColorStopsFromGradient(gradient?: string | null): RGBA[] {
     if (!gradient || typeof gradient !== 'string') return [];
-    const results: RGB[] = [];
-
-    const hexMatches = gradient.match(/#[a-f\d]{3,6}\b/gi) || [];
-    for (const hex of hexMatches) {
-        const parsed = parseCssColorToRgb(hex);
+    const results: RGBA[] = [];
+    const matches = gradient.match(GRADIENT_COLOR_RE) || [];
+    for (const m of matches) {
+        const parsed = parseCssColorToRgba(m);
         if (parsed) results.push(parsed);
     }
-
-    const rgbMatches = gradient.match(/rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*[\d.]+)?\s*\)/gi) || [];
-    for (const rgbStr of rgbMatches) {
-        const parsed = parseCssColorToRgb(rgbStr);
-        if (parsed) results.push(parsed);
-    }
-
     return results;
+}
+
+export function extractColorsFromGradient(gradient?: string | null): RGB[] {
+    return extractColorStopsFromGradient(gradient)
+        .filter(c => c.a > 0.05)
+        .map(({ r, g, b }) => ({ r, g, b }));
+}
+
+/** Alpha-composites `top` over an opaque `base` color. */
+function blendOver(top: RGBA, base: RGB): RGB {
+    const a = clamp(top.a, 0, 1);
+    return {
+        r: Math.round(top.r * a + base.r * (1 - a)),
+        g: Math.round(top.g * a + base.g * (1 - a)),
+        b: Math.round(top.b * a + base.b * (1 - a)),
+    };
 }
 
 export function rgbToHex({ r, g, b }: RGB): string {
@@ -227,21 +300,64 @@ const INTL_FONTS = new Set([
     'Noto Sans SC', 'Noto Sans JP', 'Noto Sans KR', 'Noto Sans Arabic', 'Noto Sans Devanagari',
 ]);
 
+const lowerSet = (s: Set<string>) => new Set(Array.from(s, v => v.toLowerCase()));
+const SCRIPT_FONTS_L = lowerSet(SCRIPT_FONTS);
+const SERIF_FONTS_L = lowerSet(SERIF_FONTS);
+const DISPLAY_FONTS_L = lowerSet(DISPLAY_FONTS);
+const PLAYFUL_FONTS_L = lowerSet(PLAYFUL_FONTS);
+const MONO_TECH_FONTS_L = lowerSet(MONO_TECH_FONTS);
+const DECORATIVE_FONTS_L = lowerSet(DECORATIVE_FONTS);
+const INTL_FONTS_L = lowerSet(INTL_FONTS);
+
 function classifyFont(fontCss?: string): { primary: string; archetype: FontArchetype } {
     if (!fontCss) return { primary: 'System Sans', archetype: 'sans' };
-    const lower = fontCss.toLowerCase();
     const primary = extractPrimaryFontName(fontCss) || fontCss;
+    const key = primary.toLowerCase();
+    // Generic fallback = last family in the stack (e.g. "..., serif")
+    const stack = fontCss.split(',').map(s => s.trim().replace(/['"]/g, '').toLowerCase());
+    const generic = stack[stack.length - 1];
 
-    if (SCRIPT_FONTS.has(primary)) return { primary, archetype: 'script' };
-    if (DECORATIVE_FONTS.has(primary)) return { primary, archetype: 'decorative' };
-    if (PLAYFUL_FONTS.has(primary)) return { primary, archetype: 'playful' };
-    if (DISPLAY_FONTS.has(primary)) return { primary, archetype: 'display' };
-    if (MONO_TECH_FONTS.has(primary) || lower.includes('monospace')) return { primary, archetype: 'mono' };
-    if (SERIF_FONTS.has(primary) || (lower.includes('serif') && !lower.includes('sans-serif'))) {
+    if (SCRIPT_FONTS_L.has(key) || generic === 'cursive') return { primary, archetype: 'script' };
+    if (DECORATIVE_FONTS_L.has(key) || generic === 'fantasy') return { primary, archetype: 'decorative' };
+    if (PLAYFUL_FONTS_L.has(key)) return { primary, archetype: 'playful' };
+    if (DISPLAY_FONTS_L.has(key)) return { primary, archetype: 'display' };
+    if (MONO_TECH_FONTS_L.has(key) || key.includes('mono') || generic === 'monospace') {
+        return { primary, archetype: 'mono' };
+    }
+    if (INTL_FONTS_L.has(key)) return { primary, archetype: 'intl' };
+    // Only treat as serif based on the primary family name or an explicit generic `serif`
+    // fallback (previously "Foo Serif, sans-serif" vs "Foo, serif, sans-serif" were misjudged).
+    if (
+        SERIF_FONTS_L.has(key) ||
+        (key.includes('serif') && !key.includes('sans')) ||
+        generic === 'serif'
+    ) {
         return { primary, archetype: 'serif' };
     }
-    if (INTL_FONTS.has(primary)) return { primary, archetype: 'intl' };
     return { primary, archetype: 'sans' };
+}
+
+/**
+ * Mirrors canvasRenderer's highlight color resolution (the exported video is the ground truth):
+ * when custom highlight colors are OFF, effect-specific preset colors override the config values.
+ */
+function resolveRenderedHighlightColors(config: RenderConfig): { color: string; bg: string } {
+    let color = config.highlightColor || '#fb923c';
+    let bg = config.highlightBackground || '#ffffff';
+    const effect = config.highlightEffect || 'none';
+    if (!config.useCustomHighlightColors) {
+        if (effect.includes('blue') || effect.includes('cyan')) { color = '#3b82f6'; bg = '#3b82f6'; }
+        else if (effect.includes('purple')) { color = '#a855f7'; bg = '#a855f7'; }
+        else if (effect.includes('green')) { color = '#22c55e'; bg = '#22c55e'; }
+        else if (effect.includes('pink')) { color = '#ec4899'; bg = '#ec4899'; }
+        else if (effect.includes('neon')) { color = '#ffffff'; bg = '#ffffff'; }
+        else if (effect.includes('gold')) { color = '#FFD700'; bg = '#B8860B'; }
+        else if (effect.includes('chrome')) { color = '#E0E0E0'; bg = '#757575'; }
+        else if (effect.includes('fire')) { color = '#FF4500'; bg = '#FF0000'; }
+        else if (effect.includes('glass')) { color = '#ffffff'; bg = 'rgba(255,255,255,0.1)'; }
+        else if (effect === 'karaoke') { color = '#fb923c'; bg = '#fb923c'; }
+    }
+    return { color, bg };
 }
 
 function getEffectiveBackgroundStops(config: RenderConfig): {
@@ -278,7 +394,9 @@ function getEffectiveBackgroundStops(config: RenderConfig): {
     }
 
     if (src === 'gradient') {
-        const parsed = extractColorsFromGradient(config.backgroundGradient);
+        // Semi-transparent stops are composited over the black canvas base
+        const parsed = extractColorStopsFromGradient(config.backgroundGradient)
+            .map(c => blendOver(c, { r: 0, g: 0, b: 0 }));
         const rawStops = parsed.length > 0
             ? parsed
             : [{ r: 49, g: 46, b: 129 }, { r: 88, g: 28, b: 135 }, { r: 0, g: 0, b: 0 }];
@@ -297,7 +415,10 @@ function getEffectiveBackgroundStops(config: RenderConfig): {
             g: Math.round(bg.g * 0.75 + theme.g * 0.25),
             b: Math.round(bg.b * 0.75 + theme.b * 0.25),
         };
-        const stops = [bg, blended].map(s => (realColor ? s : darkenRgb(s, 0.3)));
+        const stops = [bg, blended].map(s => {
+            const d = realColor ? s : darkenRgb(s, 0.3);
+            return overlayExtraDim > 0 ? darkenRgb(d, overlayExtraDim) : d;
+        });
         return { stops, isDynamicMedia: false };
     }
 
@@ -363,9 +484,14 @@ export function analyzeAestheticScore(
     // 1. CONTRAST & READABILITY (30%)
     // =========================================================================
     const { stops: bgStops, isDynamicMedia } = getEffectiveBackgroundStops(config);
-    const fontRgb = parseCssColorToRgb(config.fontColor) || { r: 255, g: 255, b: 255 };
-    const highlightRgb = parseCssColorToRgb(config.highlightColor) || { r: 251, g: 146, b: 60 };
-    const highlightBgRgb = parseCssColorToRgb(config.highlightBackground || config.highlightColor) || highlightRgb;
+    // karaoke-smooth-white forces white base text in the renderer
+    const fontRgb =
+        config.highlightEffect === 'karaoke-smooth-white'
+            ? { r: 255, g: 255, b: 255 }
+            : parseCssColorToRgb(config.fontColor) || { r: 255, g: 255, b: 255 };
+    const renderedHl = resolveRenderedHighlightColors(config);
+    const highlightRgb = parseCssColorToRgb(renderedHl.color) || { r: 251, g: 146, b: 60 };
+    const highlightBgRgba = parseCssColorToRgba(renderedHl.bg) || { ...highlightRgb, a: 1 };
 
     const ratios = bgStops.map(bg => getContrastRatio(fontRgb, bg));
     const minRatio = Math.min(...ratios);
@@ -409,23 +535,26 @@ export function analyzeAestheticScore(
 
     // Highlight legibility & separation
     const hlEffect = config.highlightEffect || 'karaoke';
+    // Canvas renderer draws #000000 text inside pill/box/rounded/fill shapes.
+    // ('background' is NOT one of them: it keeps colored text over a translucent tint.)
     const isShapeFillKaraoke =
-        hlEffect === 'background' ||
         hlEffect.includes('pill') ||
         hlEffect.includes('box') ||
         hlEffect.includes('rounded') ||
-        hlEffect === 'karaoke-fill';
+        hlEffect.includes('fill');
 
     if (hlEffect !== 'none') {
         if (isShapeFillKaraoke) {
-            // Canvas renderer draws #000000 text inside pill/box/rounded/fill shapes
-            const blackOnBox = getContrastRatio({ r: 0, g: 0, b: 0 }, highlightBgRgb);
+            // Composite (possibly translucent) highlight box over each background stop
+            const blackOnBox = Math.min(
+                ...bgStops.map(bg => getContrastRatio({ r: 0, g: 0, b: 0 }, blendOver(highlightBgRgba, bg))),
+            );
             if (blackOnBox < 4.5) {
                 contrastScore -= 14;
                 insights.push({
                     type: 'warning',
                     category: 'contrast',
-                    message: `Dark highlight box (${config.highlightBackground || config.highlightColor}) makes black active text hard to read.`,
+                    message: `Dark highlight box (${renderedHl.bg}) makes black active text hard to read.`,
                 });
             }
         } else if (
@@ -483,7 +612,7 @@ export function analyzeAestheticScore(
 
     contrastScore = Math.round(clamp(contrastScore, 0, 100));
 
-    if (effectiveContrast >= 7.0) {
+    if (effectiveContrast >= 7.0 && contrastScore >= 85) {
         insights.push({
             type: 'positive',
             category: 'contrast',
@@ -552,7 +681,7 @@ export function analyzeAestheticScore(
     // Chromatic colors (exclude near-white, near-black, and neutral grays)
     const chromatic = hslPalette.filter(c => c.s >= 0.22 && c.l >= 0.1 && c.l <= 0.9);
 
-    // Cluster chromatic hues within 22 degrees so near-identical hues count as 1 hue family
+    // Cluster chromatic hues within 24 degrees so near-identical hues count as 1 hue family
     const hueClusters: number[] = [];
     for (const c of chromatic) {
         const match = hueClusters.some(existingHue => hueDistance(existingHue, c.h) <= 24);
@@ -824,6 +953,7 @@ export function analyzeAestheticScore(
 
     const lyricZones = config.showLyrics !== false ? resolveLyricPrimaryZones(config) : [];
     const primaryLyricZone = lyricZones[0];
+    const secondaryLyricZones = new Set(lyricZones.slice(1).filter(z => z !== primaryLyricZone));
 
     let hasOverlap = false;
     occupiedZones.forEach((items, zone) => {
@@ -851,6 +981,15 @@ export function analyzeAestheticScore(
                 type: 'warning',
                 category: 'balance',
                 message: `${items.join(', ')} placed at center-middle competes with lyrics.`,
+            });
+        } else if (secondaryLyricZones.has(zone)) {
+            // Secondary lyric area (wrapped/adjacent lines) was computed but never checked before
+            hasOverlap = true;
+            balanceScore -= 8;
+            insights.push({
+                type: 'tip',
+                category: 'balance',
+                message: `${items.join(', ')} sits near the lyric area (${zone}); long lines may collide.`,
             });
         }
     });

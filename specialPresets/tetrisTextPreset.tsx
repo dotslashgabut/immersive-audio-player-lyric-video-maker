@@ -9,10 +9,14 @@ import {
   fgRgba,
   formatClipTime,
   getCommonConfig,
+  hasRtlChars,
   hexToRgba,
+  isRtlText,
+  reorderWordsVisually,
   resolveSpecialFonts,
   resolveThemeAndAccent,
   sanitizeSpecialSeed,
+  setCanvasDirection,
   type AdaptedSpecialLine,
   type AdaptedSpecialWord,
 } from './shared';
@@ -37,15 +41,14 @@ import {
 
 // ── Constants & Classic Retro Palettes ───────────────────────────────────────
 
-const PIXEL_FONT = `'Press Start 2P', 'JetBrains Mono', ui-monospace, monospace`;
-const VT_FONT = `'VT323', 'JetBrains Mono', ui-monospace, monospace`;
-const MONO_FONT = `'JetBrains Mono', ui-monospace, monospace`;
+const PIXEL_FONT = `'Press Start 2P', 'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
+const VT_FONT = `'VT323', 'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
+const MONO_FONT = `'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
 
 const WELL_COLS = 10;
 const CLEAR_FLASH_DUR = 0.56;
 const LOCK_FLASH_DUR = 0.14;
 const PILE_MAX_LINES = 6;
-const RTL_CHAR_RE = /[\u0590-\u08FF]/;
 
 interface ResolvedTetrisPalette {
   outerBg: string;
@@ -348,7 +351,7 @@ function extractTetrisLines(
       const rotRoll = hash01(gIdx, seed, 17);
       let rotStartDeg = 0;
       // Rotate shorter words +/-90 deg at spawn like classic falling tetrominoes
-      if (txt.length <= 9 && !RTL_CHAR_RE.test(txt)) {
+      if (txt.length <= 9 && !hasRtlChars(txt)) {
         if (rotRoll < 0.22) rotStartDeg = -90;
         else if (rotRoll < 0.44) rotStartDeg = 90;
       }
@@ -433,6 +436,7 @@ function drawTetrisGlyphText(
 ) {
   if (alpha <= 0.01) return;
   ctx.save();
+  setCanvasDirection(ctx, isRtlText(text));
   ctx.globalAlpha = alpha;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -876,14 +880,17 @@ function renderTetrisTextFrame(rc: SpecialPresetRenderContext) {
       const lineBottom = cursorBottomY;
       const lineTop = lineBottom - pl.subRows.length * rowH;
       const isCurrentLine = time >= pl.line.start - dropTime && time <= pl.line.end + 0.12;
+      const lineIsRtl = isRtlText(pl.line.words.map(w => w.text).join(' '));
 
       for (let sr = 0; sr < pl.subRows.length; sr++) {
         const row = pl.subRows[sr];
         const rowCenterY = lineTop + sr * rowH + rowH * 0.5;
+        const visRow = reorderWordsVisually(row.words, w => w.text, lineIsRtl);
         let rx = innerX + (innerW - row.totalW) / 2;
-        for (let wi = 0; wi < row.words.length; wi++) {
-          const w = row.words[wi];
-          const ww = row.widths[wi];
+        for (let vi = 0; vi < visRow.length; vi++) {
+          const vw = visRow[vi];
+          const w = vw.item;
+          const ww = row.widths[vw.logicalIndex];
           rowRenderItems.push({
             word: w,
             targetX: rx + ww / 2,

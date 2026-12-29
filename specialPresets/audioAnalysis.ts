@@ -8,6 +8,30 @@ export interface AnalyzedTrackAudio {
 
 const analysisCache = new Map<string, Promise<AnalyzedTrackAudio | null>>();
 const MAX_CACHE_ENTRIES = 6;
+const blobIdentityMap = new WeakMap<Blob, number>();
+let nextBlobIdentity = 1;
+
+/**
+ * Produces a stable, collision-free cache key for any audio/video `File | Blob | string` source.
+ * Uses a `WeakMap` identity tag for `File`/`Blob` instances so two distinct files that happen to
+ * share the same filename/size/timestamp (or virtual recorded/converted `File` objects) never
+ * collide in the decoded-audio or acoustic-feature caches.
+ */
+export function resolveTrackAudioCacheKey(
+  source: File | Blob | string | null | undefined,
+  fallbackKey?: string | null
+): string {
+  if (!source) return fallbackKey || '';
+  if (typeof source === 'string') return source;
+  let id = blobIdentityMap.get(source);
+  if (!id) {
+    id = nextBlobIdentity++;
+    blobIdentityMap.set(source, id);
+  }
+  const name = 'name' in source && typeof source.name === 'string' ? source.name : 'blob';
+  const lastMod = 'lastModified' in source && typeof source.lastModified === 'number' ? source.lastModified : 0;
+  return `blob#${id}:${name}:${source.size}:${lastMod}`;
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -186,9 +210,16 @@ export function getOrAnalyzeTrackAudio(
   cacheKey: string,
   source: File | Blob | string | null | undefined
 ): Promise<AnalyzedTrackAudio | null> {
-  if (!cacheKey || !source) return Promise.resolve(null);
-  const existing = analysisCache.get(cacheKey);
-  if (existing) return existing;
+  if (!source) return Promise.resolve(null);
+  const effectiveKey = resolveTrackAudioCacheKey(source, cacheKey);
+  if (!effectiveKey) return Promise.resolve(null);
+
+  const existing = analysisCache.get(effectiveKey);
+  if (existing) {
+    analysisCache.delete(effectiveKey);
+    analysisCache.set(effectiveKey, existing);
+    return existing;
+  }
 
   const task = (async (): Promise<AnalyzedTrackAudio | null> => {
     let tempCtx: AudioContext | null = null;
@@ -197,6 +228,7 @@ export function getOrAnalyzeTrackAudio(
       let blobRef: File | Blob | null = null;
       if (typeof source === 'string') {
         const res = await fetch(source);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         blobRef = await res.blob();
         arrayBuffer = await blobRef.arrayBuffer();
       } else {
@@ -212,6 +244,10 @@ export function getOrAnalyzeTrackAudio(
       return { audioBuffer, staticPeaks, audioInfoLine };
     } catch (err) {
       console.warn('[SpecialPresets] Audio analysis fallback:', err);
+      // Evict failed / transient rejections (e.g. revoked blob URL or busy decoder) so retries work
+      if (analysisCache.get(effectiveKey) === task) {
+        analysisCache.delete(effectiveKey);
+      }
       return null;
     } finally {
       if (tempCtx) {
@@ -224,10 +260,11 @@ export function getOrAnalyzeTrackAudio(
     }
   })();
 
-  if (analysisCache.size >= MAX_CACHE_ENTRIES) {
+  while (analysisCache.size >= MAX_CACHE_ENTRIES) {
     const oldestKey = analysisCache.keys().next().value;
-    if (oldestKey) analysisCache.delete(oldestKey);
+    if (oldestKey === undefined) break;
+    analysisCache.delete(oldestKey);
   }
-  analysisCache.set(cacheKey, task);
+  analysisCache.set(effectiveKey, task);
   return task;
 }

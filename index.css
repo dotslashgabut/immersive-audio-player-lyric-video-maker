@@ -751,6 +751,16 @@
   }
 }
 
+@keyframes typewriter-reveal-rtl {
+  from {
+    clip-path: inset(0 0 0 100%);
+  }
+
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
 /* Lyrics Root Dynamic Scaling */
 .lyrics-root {
   --fs-scale: 1;

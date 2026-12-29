@@ -31,6 +31,16 @@ import {
     getSpecialPreset,
     type SpecialAudioRenderData,
 } from '../specialPresets';
+import {
+    detectScriptPresence,
+    ensureRtlFontFallback,
+    hasSpaceBetweenVisualWords,
+    isLyricsPredominantlyRtl,
+    isRtlText,
+    reorderWordsVisually,
+    setCanvasDirection,
+    splitGraphemesSafe,
+} from './rtl';
 
 export const drawCanvasFrame = (
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
@@ -54,6 +64,11 @@ export const drawCanvasFrame = (
     waveformData?: Uint8Array<ArrayBufferLike> | null,
     specialAudioData?: SpecialAudioRenderData
 ) => {
+    const scriptPresence = detectScriptPresence(lyrics, metadata, renderConfig);
+    const isPredominantlyRtl = isLyricsPredominantlyRtl(lyrics);
+    const withRtlFont = (ff: string) =>
+        ensureRtlFontFallback(ff, scriptPresence.hasArabic, scriptPresence.hasHebrew);
+
     // Helper: HEX to RGB
     const hexToRgb = (hex: string) => {
         const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
@@ -107,7 +122,7 @@ export const drawCanvasFrame = (
                 finalLines.push(line);
             } else {
                 let charLine = "";
-                for (const char of line) {
+                for (const char of splitGraphemesSafe(line)) {
                     if (ctx.measureText(charLine + char).width <= maxWidth) {
                         charLine += char;
                     } else {
@@ -121,7 +136,9 @@ export const drawCanvasFrame = (
         return finalLines;
     };
 
-    const drawLineWithEffects = (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, text: string, x: number, y: number, effect?: string, decoration?: string) => {
+    const drawLineWithEffects = (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, text: string, x: number, y: number, effect?: string, decoration?: string, forceRtl?: boolean) => {
+        const prevDirection = 'direction' in ctx ? ctx.direction : undefined;
+        setCanvasDirection(ctx, forceRtl !== undefined ? forceRtl : isRtlText(text, isPredominantlyRtl));
         if (effect === 'vhs' && ctx instanceof CanvasRenderingContext2D) {
             ctx.save();
             ctx.globalCompositeOperation = 'screen';
@@ -286,6 +303,9 @@ export const drawCanvasFrame = (
             ctx.stroke();
             ctx.restore();
         }
+        if (prevDirection !== undefined && 'direction' in ctx) {
+            ctx.direction = prevDirection;
+        }
     };
 
     const drawKaraokeText = (
@@ -340,8 +360,10 @@ export const drawCanvasFrame = (
             .filter(w => w.text === '\n' || w.text.trim().length > 0)
             .map((w, index) => ({ ...w, text: w.text === '\n' ? '\n' : transformText(w.text, index === 0).trim() }));
 
+        const lineIsRtl = isRtlText(line.text, isPredominantlyRtl);
+
         if (renderConfig?.highlightEffect?.includes('cyberpunk') || renderConfig?.textEffect === 'cyberpunk') {
-            fontFamily = "'Orbitron', sans-serif";
+            fontFamily = withRtlFont("'Orbitron', sans-serif");
         }
 
         // Explicitly set font for measurement
@@ -426,25 +448,37 @@ export const drawCanvasFrame = (
 
         lines.forEach((l, i) => {
             const lineY = startY + (i * lineHeight);
+            const hyphenEndRegex = /[-‐‑‒–—―]$/;
+            const hyphenStartRegex = /^[-‐‑‒–—―]/;
+
+            const hasSpaceAfterLogical = l.map((w, k) => {
+                if (k >= l.length - 1) return false;
+                if (w.text.endsWith(' ')) return false;
+                if (hyphenEndRegex.test(w.text.trim())) return false;
+                const nextW = l[k + 1];
+                if (nextW && hyphenStartRegex.test(nextW.text.trim())) return false;
+                return true;
+            });
+
+            // Reorder logical words into left-to-right visual order (UAX #9 Bidi)
+            const visualRow = reorderWordsVisually(l, w => w.text, lineIsRtl);
+            const visualWidths = visualRow.map(vw => ctx.measureText(vw.item.text).width);
+            const visualGaps = visualRow.map((vw, vi) => {
+                if (vi >= visualRow.length - 1) return 0;
+                return hasSpaceBetweenVisualWords(
+                    vw.logicalIndex,
+                    visualRow[vi + 1].logicalIndex,
+                    hasSpaceAfterLogical
+                )
+                    ? spaceWidth
+                    : 0;
+            });
 
             // Calculate line width for alignment
             let totalW = 0;
-            l.forEach((w, j) => {
-                totalW += ctx.measureText(w.text).width;
-                if (j < l.length - 1) {
-                    const hasTrailingSpace = w.text.endsWith(' ');
-                    let addSpace = !hasTrailingSpace;
-
-                    const hyphenEndRegex = /[-‐‑‒–—―]$/;
-                    const hyphenStartRegex = /^[-‐‑‒–—―]/;
-
-                    if (hyphenEndRegex.test(w.text.trim())) addSpace = false;
-                    const nextW = l[j + 1];
-                    if (nextW && hyphenStartRegex.test(nextW.text.trim())) addSpace = false;
-
-                    totalW += (addSpace ? spaceWidth : 0);
-                }
-            });
+            for (let vi = 0; vi < visualRow.length; vi++) {
+                totalW += visualWidths[vi] + visualGaps[vi];
+            }
 
             let currentX = x;
             if (ctx.textAlign === 'center') currentX = x - (totalW / 2);
@@ -456,9 +490,9 @@ export const drawCanvasFrame = (
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle'; // Ensure vertical centering matches lineY calculation
 
-            // Draw words
-            l.forEach((word, j) => {
-                const wWidth = ctx.measureText(word.text).width;
+            // Draw words in visual left-to-right order while preserving each word's logical timing & bidi direction
+            visualRow.forEach(({ item: word, logicalIndex: j, isRtl: wordIsRtl }, vi) => {
+                const wWidth = visualWidths[vi];
                 const isPassed = time >= word.startTime;
                 const isCurrentWord = time >= word.startTime && time < word.endTime;
 
@@ -477,9 +511,11 @@ export const drawCanvasFrame = (
                             const elapsed = time - word.startTime;
                             const progress = Math.max(0, Math.min(1, elapsed / duration));
 
-                            // Create gradient for smooth wipe
+                            // Create gradient for smooth wipe (right-to-left for RTL words, left-to-right for LTR words)
                             // Note: Linear Gradient coordinates are relative to canvas, not text
-                            const grad = ctx.createLinearGradient(currentX, 0, currentX + wWidth, 0);
+                            const grad = wordIsRtl
+                                ? ctx.createLinearGradient(currentX + wWidth, 0, currentX, 0)
+                                : ctx.createLinearGradient(currentX, 0, currentX + wWidth, 0);
                             grad.addColorStop(progress, highlightColor);
                             // Sharp transition
                             grad.addColorStop(Math.min(1, progress + 0.001), baseColor);
@@ -494,6 +530,7 @@ export const drawCanvasFrame = (
 
                 // Effects
                 ctx.save();
+                setCanvasDirection(ctx, wordIsRtl);
                 ctx.fillStyle = fill;
 
                 // --- Background Shapes (Pill/Box/Fill) ---
@@ -587,7 +624,9 @@ export const drawCanvasFrame = (
                     }
 
                     if (effect.includes('gradient')) {
-                        const grad = ctx.createLinearGradient(currentX, lineY - lineHeight / 2, currentX + wWidth, lineY + lineHeight / 2);
+                        const grad = wordIsRtl
+                            ? ctx.createLinearGradient(currentX + wWidth, lineY - lineHeight / 2, currentX, lineY + lineHeight / 2)
+                            : ctx.createLinearGradient(currentX, lineY - lineHeight / 2, currentX + wWidth, lineY + lineHeight / 2);
                         grad.addColorStop(0, highlightColor);
                         grad.addColorStop(1, bgColor);
                         ctx.fillStyle = grad;
@@ -670,8 +709,10 @@ export const drawCanvasFrame = (
                             const elapsed = time - word.startTime;
                             const progress = Math.max(0, Math.min(1, elapsed / duration));
 
-                            // Calculate cutoff point
-                            const cutoff = wordX + (wWidth * progress);
+                            // Calculate cutoff point (sweeps right-to-left for RTL words, left-to-right for LTR words)
+                            const cutoff = wordIsRtl
+                                ? wordX + (wWidth * (1 - progress))
+                                : wordX + (wWidth * progress);
 
                             // Decoration Logic: Handle decoration manually inside clipping to avoid gradient issues
                             const decoration = renderConfig?.textDecoration || 'none';
@@ -693,23 +734,29 @@ export const drawCanvasFrame = (
                                 }
                             };
 
-                            // Highlighted part (Left side)
+                            // Highlighted part (Right side for RTL, Left side for LTR)
                             ctx.save();
                             ctx.beginPath();
-                            // Clip highlight region
-                            ctx.rect(wordX - 50, wordY - lineHeight, (cutoff - (wordX - 50)), lineHeight * 2);
+                            if (wordIsRtl) {
+                                ctx.rect(cutoff, wordY - lineHeight, (wordX + wWidth + 50) - cutoff, lineHeight * 2);
+                            } else {
+                                ctx.rect(wordX - 50, wordY - lineHeight, (cutoff - (wordX - 50)), lineHeight * 2);
+                            }
                             ctx.clip();
                             ctx.fillStyle = highlightColor;
-                            drawLineWithEffects(ctx, word.text, wordX, wordY, textEffect);
+                            drawLineWithEffects(ctx, word.text, wordX, wordY, textEffect, undefined, wordIsRtl);
                             // Draw Highlight Decoration
                             drawSplitDecoration(highlightColor);
                             ctx.restore();
 
-                            // Unhighlighted part (Right side)
+                            // Unhighlighted part (Left side for RTL, Right side for LTR)
                             ctx.save();
                             ctx.beginPath();
-                            // Clip unhighlighted region
-                            ctx.rect(cutoff, wordY - lineHeight, (wordX + wWidth + 50) - cutoff, lineHeight * 2);
+                            if (wordIsRtl) {
+                                ctx.rect(wordX - 50, wordY - lineHeight, (cutoff - (wordX - 50)), lineHeight * 2);
+                            } else {
+                                ctx.rect(cutoff, wordY - lineHeight, (wordX + wWidth + 50) - cutoff, lineHeight * 2);
+                            }
                             ctx.clip();
                             ctx.fillStyle = baseColor;
                             // Draw as standard base text (no effects)
@@ -723,7 +770,7 @@ export const drawCanvasFrame = (
                         } else {
                             // Passed Word (Fully Highlighted)
                             ctx.fillStyle = highlightColor;
-                            drawLineWithEffects(ctx, word.text, wordX, wordY, textEffect);
+                            drawLineWithEffects(ctx, word.text, wordX, wordY, textEffect, undefined, wordIsRtl);
 
                             // Handle decoration here manually to ensure consistency (or let global block handle it?)
                             // If we let global block handle it, it uses '0.45' offset which matches. 
@@ -821,21 +868,33 @@ export const drawCanvasFrame = (
                         // 0 to 1 progress
                         const p = Math.min(1, Math.max(0, elapsed / duration));
 
-                        // Calculate characters to show
-                        const charsToShow = Math.floor(word.text.length * p);
-                        const partialText = word.text.substring(0, charsToShow);
-
-                        // Draw only partial text
-                        if (effect.includes('outline')) {
-                            ctx.strokeStyle = highlightColor;
-                            ctx.strokeText(partialText, wordX, wordY);
+                        if (wordIsRtl) {
+                            // Clip-reveal from right to left so Arabic cursive shaping stays intact
+                            const revealW = wWidth * p;
+                            ctx.save();
+                            ctx.beginPath();
+                            ctx.rect(wordX + wWidth - revealW, wordY - lineHeight, revealW + 24 * scale, lineHeight * 2);
+                            ctx.clip();
+                            if (effect.includes('outline')) {
+                                ctx.strokeStyle = highlightColor;
+                                ctx.strokeText(word.text, wordX, wordY);
+                            } else {
+                                ctx.fillText(word.text, wordX, wordY);
+                            }
+                            ctx.restore();
                         } else {
-                            ctx.fillText(partialText, wordX, wordY);
-                        }
+                            const graphemes = splitGraphemesSafe(word.text);
+                            const charsToShow = Math.floor(graphemes.length * p);
+                            const partialText = graphemes.slice(0, charsToShow).join('');
 
-                        // Optional cursor?
-                        // const tw = ctx.measureText(partialText).width;
-                        // ctx.fillRect(wordX + tw, wordY - fontSize/2, 2, fontSize);
+                            // Draw only partial text
+                            if (effect.includes('outline')) {
+                                ctx.strokeStyle = highlightColor;
+                                ctx.strokeText(partialText, wordX, wordY);
+                            } else {
+                                ctx.fillText(partialText, wordX, wordY);
+                            }
+                        }
                     } else {
                         // Standard Draw
                         if (!effect.includes('neon-multi') && !effect.includes('retro') && !effect.includes('vhs') && !effect.includes('fire')) {
@@ -882,20 +941,8 @@ export const drawCanvasFrame = (
                 ctx.restore(); // Restore transforms
                 ctx.restore(); // Restore styles
 
-                // Advance X (using ORIGINAL width to avoid spacing issues with scale)
-                const hasTrailingSpace = word.text.endsWith(' ');
-
-                let addSpace = !hasTrailingSpace;
-
-                const hyphenEndRegex = /[-‐‑‒–—―]$/;
-                const hyphenStartRegex = /^[-‐‑‒–—―]/;
-
-                if (hyphenEndRegex.test(word.text.trim())) addSpace = false;
-                // Peek next word in this line
-                const nextWordInLine = l[j + 1];
-                if (nextWordInLine && hyphenStartRegex.test(nextWordInLine.text.trim())) addSpace = false;
-
-                currentX += wWidth + (addSpace ? spaceWidth : 0);
+                // Advance X (using ORIGINAL width + visual inter-word gap)
+                currentX += wWidth + visualGaps[vi];
             });
 
             // Restore alignment and other line-specific context settings
@@ -951,6 +998,7 @@ export const drawCanvasFrame = (
 
     if (customFontName) fontFamily = 'CustomFont, sans-serif';
     if (renderConfig && renderConfig.fontFamily !== 'sans-serif') fontFamily = renderConfig.fontFamily;
+    fontFamily = withRtlFont(fontFamily);
 
     const isPortrait = width <= height;
     // Adaptive scale for all resolutions (based on 1080p standard)
@@ -1482,6 +1530,7 @@ export const drawCanvasFrame = (
                             const partFs = Math.max(10 * scale, Math.round(lineFs * 0.55));
                             const partLH = partFs * 1.35;
                             ctx.save();
+                            setCanvasDirection(ctx, isRtlText(line.part, isPredominantlyRtl));
                             ctx.font = `bold ${partFs}px ${fontFamily}`;
                             ctx.fillStyle = partColor;
                             ctx.globalAlpha = 0.85;
@@ -1560,7 +1609,8 @@ export const drawCanvasFrame = (
 
                     columnLines.forEach((colLyrics, colIdx) => {
                         if (colLyrics.length > 0) {
-                            const colLeft = outerPad + colIdx * (colW + colGap);
+                            const visualColIdx = isPredominantlyRtl ? (colCount - 1 - colIdx) : colIdx;
+                            const colLeft = outerPad + visualColIdx * (colW + colGap);
                             drawStaticColumn(colLyrics, resolveColumnAnchorX(colLeft), startTopY, fontSize, colW);
                         }
                     });
@@ -2124,7 +2174,8 @@ export const drawCanvasFrame = (
                     } else if (textAnim === 'typewriter') {
                         const charPerSec = 30;
                         const charsToShow = Math.floor((time - line.time) * charPerSec);
-                        textToDraw = textToDraw.substring(0, Math.max(0, charsToShow));
+                        const graphemes = splitGraphemesSafe(textToDraw);
+                        textToDraw = graphemes.slice(0, Math.max(0, charsToShow)).join('');
                     } else if (textAnim === 'wobble') {
                         animRotation = Math.sin(time * 5) * 0.05;
                         const s = 1 + Math.sin(time * 3) * 0.05; animScaleX = s; animScaleY = s;
@@ -2180,6 +2231,7 @@ export const drawCanvasFrame = (
                 if (entry.partText) {
                     const partY = curBlockY + entry.partLH / 2;
                     ctx.save();
+                    setCanvasDirection(ctx, isRtlText(entry.partText, isPredominantlyRtl));
                     ctx.font = `bold ${entry.partFs}px ${fontFamily}`;
                     ctx.fillStyle = renderConfig?.highlightColor || '#fb923c';
                     ctx.globalAlpha = alpha * (isCurr ? 0.9 : 0.65);
@@ -2550,7 +2602,7 @@ export const drawCanvasFrame = (
                 const titleSize = titleBaseSize * infoScale;
                 const artistSize = artistBaseSize * infoScale;
 
-                const infoFont = renderConfig?.infoFontFamily || fontFamily;
+                const infoFont = withRtlFont(renderConfig?.infoFontFamily || fontFamily);
                 const infoWeight = renderConfig?.infoFontWeight || 'bold';
                 const infoFontStyle = renderConfig?.infoFontStyle || 'normal';
 
@@ -2668,13 +2720,19 @@ export const drawCanvasFrame = (
                             currentY += coverSize + gap;
                         }
                         if (renderConfig?.showTitle ?? true) {
+                            ctx.save();
+                            setCanvasDirection(ctx, isRtlText(metadata.title, isPredominantlyRtl));
                             ctx.fillStyle = mainColor; ctx.font = titleFont; ctx.textBaseline = 'top';
                             ctx.fillText(metadata.title, centerX, currentY);
+                            ctx.restore();
                             currentY += titleSize + 5 * scale;
                         }
                         if (renderConfig?.showArtist ?? true) {
+                            ctx.save();
+                            setCanvasDirection(ctx, isRtlText(metadata.artist, isPredominantlyRtl));
                             ctx.fillStyle = artistColor; ctx.font = artistFont; ctx.textBaseline = 'top';
                             ctx.fillText(metadata.artist, centerX, currentY);
+                            ctx.restore();
                         }
                     } else {
                         // Bottom (Artist -> Title -> Image) (Visual Order Upwards in standard UI, but here we draw downwards?)
@@ -2698,13 +2756,19 @@ export const drawCanvasFrame = (
                             currentY += coverSize + gap;
                         }
                         if (renderConfig?.showTitle ?? true) {
+                            ctx.save();
+                            setCanvasDirection(ctx, isRtlText(metadata.title, isPredominantlyRtl));
                             ctx.fillStyle = mainColor; ctx.font = titleFont; ctx.textBaseline = 'top';
                             ctx.fillText(metadata.title, centerX, currentY);
+                            ctx.restore();
                             currentY += titleSize + 5 * scale;
                         }
                         if (renderConfig?.showArtist ?? true) {
+                            ctx.save();
+                            setCanvasDirection(ctx, isRtlText(metadata.artist, isPredominantlyRtl));
                             ctx.fillStyle = artistColor; ctx.font = artistFont; ctx.textBaseline = 'top';
                             ctx.fillText(metadata.artist, centerX, currentY);
+                            ctx.restore();
                         }
                     }
 
@@ -2748,13 +2812,19 @@ export const drawCanvasFrame = (
                     ctx.textBaseline = 'top';
 
                     if (renderConfig?.showTitle ?? true) {
+                        ctx.save();
+                        setCanvasDirection(ctx, isRtlText(metadata.title, isPredominantlyRtl));
                         ctx.fillStyle = mainColor; ctx.font = titleFont;
                         ctx.fillText(metadata.title, drawX, textStartY);
+                        ctx.restore();
                         textStartY += titleSize + 5 * scale;
                     }
                     if (renderConfig?.showArtist ?? true) {
+                        ctx.save();
+                        setCanvasDirection(ctx, isRtlText(metadata.artist, isPredominantlyRtl));
                         ctx.fillStyle = artistColor; ctx.font = artistFont;
                         ctx.fillText(metadata.artist, drawX, textStartY);
+                        ctx.restore();
                     }
                 }
 
@@ -2767,12 +2837,18 @@ export const drawCanvasFrame = (
 
                     // Note: Custom preset removed from this block, so colors fallback to white/gray as per original logic for themes
                     if (renderConfig?.showTitle ?? true) {
+                        ctx.save();
+                        setCanvasDirection(ctx, isRtlText(metadata.title, isPredominantlyRtl));
                         ctx.font = `bold ${20 * scale}px ${fontFamily}`; ctx.fillStyle = '#ffffff';
                         ctx.fillText((activePreset === 'tech' ? metadata.title.toUpperCase() : metadata.title), width / 2, height - bottomMargin - (30 * scale));
+                        ctx.restore();
                     }
                     if (renderConfig?.showArtist ?? true) {
+                        ctx.save();
+                        setCanvasDirection(ctx, isRtlText(metadata.artist, isPredominantlyRtl));
                         ctx.font = `${16 * scale}px ${fontFamily}`; ctx.fillStyle = '#d4d4d8';
                         ctx.fillText(metadata.artist, width / 2, height - bottomMargin);
+                        ctx.restore();
                     }
                 }
             } else {
@@ -2791,7 +2867,7 @@ export const drawCanvasFrame = (
                     if (showInfo) {
                         ctx.textAlign = 'center'; ctx.textBaseline = 'top';
                         const titleY = imgY + (showCover ? thumbSize + 25 * scale : 0);
-                        const infoFont = renderConfig?.infoFontFamily || fontFamily;
+                        const infoFont = withRtlFont(renderConfig?.infoFontFamily || fontFamily);
                         const infoColor = renderConfig?.infoFontColor || '#ffffff';
                         const artistColor = renderConfig?.infoFontColor || '#d4d4d8'; // Use custom if set
 
@@ -2799,12 +2875,18 @@ export const drawCanvasFrame = (
                         const infoFontStyle = renderConfig?.infoFontStyle || 'normal';
 
                         if (renderConfig?.showTitle ?? true) {
+                            ctx.save();
+                            setCanvasDirection(ctx, isRtlText(metadata.title, isPredominantlyRtl));
                             ctx.font = `${infoFontStyle} ${infoFontWeight} ${(isSq ? 26 : 36) * scale}px ${infoFont}`; ctx.fillStyle = infoColor;
                             ctx.fillText(metadata.title, centerX, titleY);
+                            ctx.restore();
                         }
                         if (renderConfig?.showArtist ?? true) {
+                            ctx.save();
+                            setCanvasDirection(ctx, isRtlText(metadata.artist, isPredominantlyRtl));
                             ctx.font = `${infoFontStyle} ${infoFontWeight} ${(isSq ? 18 : 24) * scale}px ${infoFont}`; ctx.fillStyle = artistColor;
                             ctx.fillText(metadata.artist, centerX, titleY + ((renderConfig?.showTitle ?? true) ? (isSq ? 30 : 40) * scale : 0));
+                            ctx.restore();
                         }
                     }
                 } else {
@@ -2817,7 +2899,7 @@ export const drawCanvasFrame = (
                     }
                     if (showInfo) {
                         ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-                        const infoFont = renderConfig?.infoFontFamily || fontFamily;
+                        const infoFont = withRtlFont(renderConfig?.infoFontFamily || fontFamily);
                         const infoColor = renderConfig?.infoFontColor || '#ffffff';
                         const artistColor = renderConfig?.infoFontColor || '#d4d4d8';
 
@@ -2826,12 +2908,18 @@ export const drawCanvasFrame = (
 
                         const titleX = x + (showCover ? thumbSize + 25 * scale : 0), titleSize = 28 * scale, titleY = y + thumbSize / 2 - titleSize;
                         if (renderConfig?.showTitle ?? true) {
+                            ctx.save();
+                            setCanvasDirection(ctx, isRtlText(metadata.title, isPredominantlyRtl));
                             ctx.font = `${infoFontStyle} ${infoFontWeight} ${titleSize}px ${infoFont}`; ctx.fillStyle = infoColor;
                             ctx.fillText(metadata.title, titleX, titleY);
+                            ctx.restore();
                         }
                         if (renderConfig?.showArtist ?? true) {
+                            ctx.save();
+                            setCanvasDirection(ctx, isRtlText(metadata.artist, isPredominantlyRtl));
                             ctx.font = `${infoFontStyle} ${infoFontWeight} ${18 * scale}px ${infoFont}`; ctx.fillStyle = artistColor;
                             ctx.fillText(metadata.artist, titleX, titleY + ((renderConfig?.showTitle ?? true) ? titleSize + 5 * scale : 0));
+                            ctx.restore();
                         }
                     }
                 }
@@ -2901,7 +2989,7 @@ export const drawCanvasFrame = (
             } else {
                 const cFontWeight = renderConfig.channelInfoFontWeight || 'bold';
                 const cFontStyle = renderConfig.channelInfoFontStyle || 'normal';
-                ctx.font = `${cFontStyle} ${cFontWeight} ${fontSize}px ${renderConfig.channelInfoFontFamily || 'sans-serif'}`;
+                ctx.font = `${cFontStyle} ${cFontWeight} ${fontSize}px ${withRtlFont(renderConfig.channelInfoFontFamily || 'sans-serif')}`;
                 if (cText && cStyle !== 'logo') {
                     textW = ctx.measureText(cText).width;
                 }
@@ -2979,6 +3067,7 @@ export const drawCanvasFrame = (
                     ctx.drawImage(cTextSvgImg, tx, ty, textW, textH);
                 } else {
                     // Text
+                    setCanvasDirection(ctx, isRtlText(label, isPredominantlyRtl));
                     ctx.fillStyle = renderConfig.channelInfoFontColor || '#ffffff';
                     ctx.textAlign = 'left';
                     ctx.textBaseline = 'top';
@@ -3060,6 +3149,7 @@ export const drawCanvasFrame = (
                                 ctx.drawImage(cTextSvgImg, curX, midY - textH / 2, textW, textH);
                                 ctx.shadowColor = 'transparent';
                             } else {
+                                setCanvasDirection(ctx, isRtlText(cText!, isPredominantlyRtl));
                                 ctx.fillStyle = renderConfig.channelInfoFontColor || '#ffffff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
                                 ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 4;
                                 ctx.fillText(cText!, curX, midY + (textH * 0.1));
@@ -3202,7 +3292,7 @@ export const drawCanvasFrame = (
             // Draw Text
             if (hasText && textBox.w > 0 && textBox.h > 0) {
                 ctx.save();
-                const fFontFamily = renderConfig.floatingNotesFontFamily || 'sans-serif';
+                const fFontFamily = withRtlFont(renderConfig.floatingNotesFontFamily || 'sans-serif');
                 const fFontStyle = renderConfig.floatingNotesFontStyle || 'normal';
                 const fFontWeight = renderConfig.floatingNotesFontWeight || 'normal';
                 const fFontColor = renderConfig.floatingNotesFontColor || '#ffffff';
@@ -3221,6 +3311,7 @@ export const drawCanvasFrame = (
 
                 for (const line of wrappedLines) {
                     if (currentY + lineHeight > textBox.y + textBox.h) break; // Clip text if it exceeds box
+                    setCanvasDirection(ctx, isRtlText(line, isPredominantlyRtl));
                     let textX = textBox.x;
                     if (fAlign === 'center') textX = textBox.x + textBox.w / 2;
                     else if (fAlign === 'right') textX = textBox.x + textBox.w;

@@ -5,13 +5,17 @@ import {
   clamp,
   drawBlurBackdrop,
   drawEllipsisText,
+  ensureRtlFontFallback,
   formatClipTime,
   getCommonConfig,
   hexToRgba,
+  isRtlText,
+  reorderWordsVisually,
   resolveThemeAndAccent,
   resolveActiveSpecialLineIndex,
   roundRectPath,
   sanitizeSpecialSeed,
+  setCanvasDirection,
 } from './shared';
 import {
   SPECIAL_SLIDER_CLASS,
@@ -73,9 +77,9 @@ const WORD_ANIM_LABELS: Record<(typeof WORD_ANIMS)[number], string> = {
   'flip-y': 'Flip Y',
 };
 
-const INTER_STACK = `'Inter', 'Space Grotesk', system-ui, sans-serif`;
-const SERIF_STACK = `'Instrument Serif', 'Playfair Display', Georgia, serif`;
-const MONO_STACK = `'JetBrains Mono', ui-monospace, monospace`;
+const INTER_STACK = `'Inter', 'Space Grotesk', 'Noto Sans Arabic', 'Open Sans', system-ui, sans-serif`;
+const SERIF_STACK = `'Instrument Serif', 'Playfair Display', Georgia, 'Noto Sans Arabic', 'Open Sans', serif`;
+const MONO_STACK = `'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
 
 // ── Optional Online Fonts (Graceful Offline Fallback) ────────────────────────
 
@@ -616,9 +620,13 @@ function renderKineticStageFrame(rc: SpecialPresetRenderContext) {
     const maxLineW = Math.min(W * 0.84, 1180 * (W / 1280));
     const appOverride =
       common.fontPreset === 'app' && (customFontName || renderConfig.fontFamily)
-        ? renderConfig.fontFamily === 'CustomFont'
-          ? `'CustomFont', sans-serif`
-          : renderConfig.fontFamily
+        ? ensureRtlFontFallback(
+            renderConfig.fontFamily === 'CustomFont'
+              ? `'CustomFont', sans-serif`
+              : renderConfig.fontFamily,
+            true,
+            true
+          )
         : null;
 
     const styledWords = lineWords.map((w, wi) => {
@@ -700,13 +708,15 @@ function renderKineticStageFrame(rc: SpecialPresetRenderContext) {
     ctx.scale(fitK, fitK);
     ctx.translate(-W / 2, -centerY);
 
+    const lineIsRtl = isRtlText(line.text);
     let y = centerY - totalH / 2 + rowStep / 2;
     for (const row of rows) {
       const rw =
         row.reduce((acc, sw) => acc + sw.totalW, 0) + Math.max(0, row.length - 1) * wordGap;
       let x = (W - rw) / 2;
+      const visRow = reorderWordsVisually(row, sw => sw.txt, lineIsRtl);
 
-      for (const sw of row) {
+      for (const { item: sw, isRtl: wordIsRtl } of visRow) {
         const enterDelay = (sw.wi * 0.065) / speed;
         const enterStart = wordAnimStart + enterDelay;
         const pEnter = clamp((time - enterStart) / wordDur, 0, 1);
@@ -746,8 +756,8 @@ function renderKineticStageFrame(rc: SpecialPresetRenderContext) {
               break;
             }
             case 'slide-side':
-              tx = -q * 44;
-              skewX = q * 0.14;
+              tx = (wordIsRtl ? 1 : -1) * q * 44;
+              skewX = (wordIsRtl ? -1 : 1) * q * 0.14;
               blurPx = q * 6;
               break;
             case 'mask-reveal': {
@@ -791,6 +801,7 @@ function renderKineticStageFrame(rc: SpecialPresetRenderContext) {
           ctx.font = sw.fontCss;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
+          setCanvasDirection(ctx, wordIsRtl);
 
           switch (sw.styleName) {
             case 'solid-pill': {

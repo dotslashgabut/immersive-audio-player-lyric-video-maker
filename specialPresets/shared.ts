@@ -1,10 +1,31 @@
 import type { LyricLine, RenderConfig } from '../types';
 import {
+  ensureRtlFontFallback,
+  hasArabicChars,
+  hasRtlChars,
+  hasSpaceBetweenVisualWords,
+  isRtlText,
+  reorderWordsVisually,
+  setCanvasDirection,
+  splitGraphemesSafe,
+} from '../utils/rtl';
+import {
   DEFAULT_SPECIAL_COMMON_CONFIG,
   type SpecialCommonConfig,
   type SpecialFontPreset,
   type SpecialThemeId,
 } from './types';
+
+export {
+  ensureRtlFontFallback,
+  hasArabicChars,
+  hasRtlChars,
+  hasSpaceBetweenVisualWords,
+  isRtlText,
+  reorderWordsVisually,
+  setCanvasDirection,
+  splitGraphemesSafe,
+};
 
 export interface ResolvedSpecialTheme {
   name: string;
@@ -326,7 +347,7 @@ export function resolveSpecialFonts(
   renderConfig: RenderConfig,
   customFontName: string | null
 ): { displayFont: string; bodyFont: string; monoFont: string } {
-  const monoFont = `'JetBrains Mono', ui-monospace, monospace`;
+  const monoFont = `'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
   const preset: SpecialFontPreset = common.fontPreset || 'space';
 
   if (preset === 'app') {
@@ -336,16 +357,17 @@ export function resolveSpecialFonts(
         appFont = `'CustomFont', 'Space Grotesk', 'Inter', sans-serif`;
       }
     }
+    const withRtl = ensureRtlFontFallback(appFont, true, true);
     return {
-      displayFont: appFont,
-      bodyFont: appFont,
+      displayFont: withRtl,
+      bodyFont: withRtl,
       monoFont,
     };
   }
   if (preset === 'inter') {
     return {
-      displayFont: `'Inter', system-ui, sans-serif`,
-      bodyFont: `'Inter', system-ui, sans-serif`,
+      displayFont: `'Inter', 'Noto Sans Arabic', 'Open Sans', system-ui, sans-serif`,
+      bodyFont: `'Inter', 'Noto Sans Arabic', 'Open Sans', system-ui, sans-serif`,
       monoFont,
     };
   }
@@ -358,16 +380,16 @@ export function resolveSpecialFonts(
   }
   if (preset === 'serif') {
     return {
-      displayFont: `Georgia, 'Times New Roman', serif`,
-      bodyFont: `Georgia, 'Times New Roman', serif`,
+      displayFont: `Georgia, 'Times New Roman', 'Noto Sans Arabic', 'Open Sans', serif`,
+      bodyFont: `Georgia, 'Times New Roman', 'Noto Sans Arabic', 'Open Sans', serif`,
       monoFont,
     };
   }
 
   // Default: 'space' (ClipMaker signature typography)
   return {
-    displayFont: `'Space Grotesk', sans-serif`,
-    bodyFont: `'Inter', system-ui, sans-serif`,
+    displayFont: `'Space Grotesk', 'Noto Sans Arabic', 'Open Sans', sans-serif`,
+    bodyFont: `'Inter', 'Noto Sans Arabic', 'Open Sans', system-ui, sans-serif`,
     monoFont,
   };
 }
@@ -398,18 +420,23 @@ export function drawEllipsisText(
   maxW: number
 ) {
   if (!text || maxW <= 0) return;
+  const prevDir = 'direction' in ctx ? ctx.direction : undefined;
+  setCanvasDirection(ctx, isRtlText(text));
   if (ctx.measureText(text).width <= maxW) {
     ctx.fillText(text, x, y);
+    if (prevDir !== undefined && 'direction' in ctx) ctx.direction = prevDir;
     return;
   }
+  const graphemes = splitGraphemesSafe(text);
   let lo = 0;
-  let hi = text.length;
+  let hi = graphemes.length;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (ctx.measureText(text.slice(0, mid) + '…').width <= maxW) lo = mid;
+    if (ctx.measureText(graphemes.slice(0, mid).join('') + '…').width <= maxW) lo = mid;
     else hi = mid - 1;
   }
-  ctx.fillText(text.slice(0, lo) + '…', x, y);
+  ctx.fillText(graphemes.slice(0, lo).join('') + '…', x, y);
+  if (prevDir !== undefined && 'direction' in ctx) ctx.direction = prevDir;
 }
 
 export function drawCoverFit(
@@ -715,6 +742,7 @@ export interface AdaptedSpecialWord {
   text: string;
   start: number;
   end: number;
+  noSpaceAfter?: boolean;
   _ck?: string;
   _cw?: number;
   _ct?: number;
@@ -803,18 +831,20 @@ function buildWordsForLine(
       let txt = cased.replace(/\s+/g, ' ');
       if (idx === 0) txt = txt.replace(/^\s+/, '');
       const isLast = idx === rawWords.length - 1;
+      let noSpaceAfter = false;
       if (isLast) {
         txt = txt.replace(/\s+$/, '');
       } else {
         const nextTxt = rawWords[idx + 1].text.trim();
         const noSpace = hyphenEnd.test(txt.trim()) || hyphenStart.test(nextTxt);
+        noSpaceAfter = noSpace;
         if (!noSpace && !txt.endsWith(' ')) {
           txt += ' ';
         }
       }
       const st = w.startTime;
       const en = Math.max(st + 0.05, w.endTime || st + 0.3);
-      return { text: txt, start: st, end: en };
+      return { text: txt, start: st, end: en, ...(noSpaceAfter ? { noSpaceAfter: true } : {}) };
     });
   }
 
@@ -824,9 +854,10 @@ function buildWordsForLine(
 
   const hasSpaces = /\s/.test(cleanLine);
   const cjkRe = /[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/;
+  const isCjkCharSplit = !hasSpaces && cjkRe.test(cleanLine) && cleanLine.length > 1;
   let tokens: string[] = [];
 
-  if (!hasSpaces && cjkRe.test(cleanLine) && cleanLine.length > 1) {
+  if (isCjkCharSplit) {
     tokens = Array.from(cleanLine);
   } else {
     const rawParts = cleanLine.split(/(\s+)/);
@@ -850,6 +881,7 @@ function buildWordsForLine(
       text: tok,
       start: cursor,
       end: cursor + share,
+      ...(isCjkCharSplit ? { noSpaceAfter: true } : {}),
     };
     cursor += share;
     return w;
@@ -944,6 +976,68 @@ export function adaptLyricsForSpecialPreset(
 
   adaptedCache = { src: lyrics, durBucket, casing: caseKey, lines: result };
   return result;
+}
+
+export interface VisualSpecialRowWord {
+  word: AdaptedSpecialWord;
+  trimmedText: string;
+  trimmedW: number;
+  advanceW: number;
+  isRtl: boolean;
+}
+
+export function layoutVisualSpecialRow(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  rowWords: readonly AdaptedSpecialWord[],
+  lineIsRtl: boolean,
+  fontKey?: string,
+  wScale = 1
+): { items: VisualSpecialRowWord[]; totalWidth: number } {
+  if (rowWords.length === 0) return { items: [], totalWidth: 0 };
+
+  let spaceBaseW = 0;
+  if (fontKey) {
+    const prevFont = ctx.font;
+    ctx.font = fontKey;
+    spaceBaseW = ctx.measureText(' ').width;
+    ctx.font = prevFont;
+  } else {
+    spaceBaseW = ctx.measureText(' ').width;
+  }
+  const spaceW = spaceBaseW * wScale;
+
+  const hasSpaceAfterLogical = rowWords.map(
+    (w, k) => k < rowWords.length - 1 && !w.noSpaceAfter
+  );
+  const visual = reorderWordsVisually(rowWords, w => w.text, lineIsRtl);
+
+  let totalWidth = 0;
+  const items: VisualSpecialRowWord[] = visual.map((vw, vi) => {
+    const w = vw.item;
+    if (fontKey) lyricWordMetrics(ctx, w, fontKey);
+    const trimmedText = w.text.replace(/\s+$/, '');
+    const trimmedW = fontKey
+      ? (w._ct || 0) * wScale
+      : ctx.measureText(trimmedText).width * wScale;
+    const addSpace =
+      vi < visual.length - 1 &&
+      hasSpaceBetweenVisualWords(
+        vw.logicalIndex,
+        visual[vi + 1].logicalIndex,
+        hasSpaceAfterLogical
+      );
+    const advanceW = trimmedW + (addSpace ? spaceW : 0);
+    totalWidth += advanceW;
+    return {
+      word: w,
+      trimmedText,
+      trimmedW,
+      advanceW,
+      isRtl: vw.isRtl,
+    };
+  });
+
+  return { items, totalWidth };
 }
 
 export function getSpecialLineDisplayBounds(

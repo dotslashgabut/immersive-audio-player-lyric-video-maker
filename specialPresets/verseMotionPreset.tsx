@@ -7,11 +7,14 @@ import {
   drawEllipsisText,
   fgRgba,
   getCommonConfig,
+  hasRtlChars,
   hexToRgba,
+  isRtlText,
   resolveSpecialFonts,
   resolveThemeAndAccent,
   roundRectPath,
   sanitizeSpecialSeed,
+  setCanvasDirection,
   type AdaptedSpecialLine,
 } from './shared';
 import {
@@ -78,11 +81,10 @@ const ANIM_LABELS: Record<VerseAnimation, string> = {
   wordGlitch: 'SOFT GLITCH',
 };
 
-const SANS_STACK = `'DM Sans', 'Inter', 'Space Grotesk', sans-serif`;
-const SERIF_STACK = `'Playfair Display', Georgia, serif`;
-const MONO_STACK = `'DM Mono', 'JetBrains Mono', ui-monospace, monospace`;
+const SANS_STACK = `'DM Sans', 'Inter', 'Space Grotesk', 'Noto Sans Arabic', 'Open Sans', sans-serif`;
+const SERIF_STACK = `'Playfair Display', Georgia, 'Noto Sans Arabic', 'Open Sans', serif`;
+const MONO_STACK = `'DM Mono', 'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
 
-const RTL_CHAR_RE = /[\u0590-\u08FF]/;
 const LONG_GAP_THRESHOLD = 2.2;
 const HOLD_AFTER_END = 1.2;
 const EXIT_DURATION = 0.32;
@@ -265,7 +267,7 @@ function measureTracked(
   trackingPx: number,
   allowSplit: boolean
 ): { totalW: number; parts: string[]; widths: number[] } {
-  if (!allowSplit || RTL_CHAR_RE.test(text)) {
+  if (!allowSplit || hasRtlChars(text)) {
     const w = ctx.measureText(text).width;
     return { totalW: w, parts: [text], widths: [w] };
   }
@@ -627,7 +629,8 @@ function drawHeroWord(
   const fontWeight = style.isSerif ? '600' : '800';
   const fontStyle = style.isSerif || style.isItalicSans ? 'italic' : 'normal';
   const baseTrackEm = style.isSerif ? -0.045 : isSharedFont ? -0.03 : -0.065;
-  const isRtl = RTL_CHAR_RE.test(text);
+  const isRtl = hasRtlChars(text);
+  const wordDirRtl = isRtlText(text);
 
   // Measure and fit long words inside 86% canvas width
   ctx.font = `${fontStyle} ${fontWeight} ${initialSize}px ${fontFamily}`;
@@ -768,6 +771,7 @@ function drawHeroWord(
   }
 
   ctx.textBaseline = 'middle';
+  setCanvasDirection(ctx, wordDirRtl);
 
   // Soft chromatic split channels for wordGlitch entrance
   if (glitchSplit > 0.2) {
@@ -958,7 +962,7 @@ function renderVerseMotionFrame(rc: SpecialPresetRenderContext) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const partRaw = activeWord.part.trim().toUpperCase();
-      const partLabel = RTL_CHAR_RE.test(partRaw) ? partRaw : splitGraphemes(partRaw).join(' ');
+      const partLabel = hasRtlChars(partRaw) ? partRaw : splitGraphemes(partRaw).join(' ');
       drawEllipsisText(ctx, partLabel, centerX, Math.max(46 * refS, eyebrowY), W * 0.8);
       ctx.restore();
     }

@@ -5,12 +5,16 @@ import {
   clamp,
   drawBlurBackdrop,
   drawEllipsisText,
+  ensureRtlFontFallback,
   formatClipTime,
   getCommonConfig,
   hexToRgba,
+  isRtlText,
+  reorderWordsVisually,
   resolveThemeAndAccent,
   resolveActiveSpecialLineIndex,
   sanitizeSpecialSeed,
+  setCanvasDirection,
   type AdaptedSpecialLine,
 } from './shared';
 import {
@@ -43,19 +47,19 @@ const POSTER_FONTS: readonly PosterFontSpec[] = [
   {
     weight: '900',
     style: 'normal',
-    family: `"Big Shoulders Display", "Anton", "Oswald", Impact, sans-serif`,
+    family: `"Big Shoulders Display", "Anton", "Oswald", Impact, "Noto Sans Arabic", "Open Sans", sans-serif`,
     upper: true,
   },
   {
     weight: '800',
     style: 'normal',
-    family: `"Unbounded", "Archivo Black", "Space Grotesk", "Arial Black", sans-serif`,
+    family: `"Unbounded", "Archivo Black", "Space Grotesk", "Arial Black", "Noto Sans Arabic", "Open Sans", sans-serif`,
     upper: true,
   },
   {
     weight: '400',
     style: 'italic',
-    family: `"Instrument Serif", "Playfair Display", Georgia, serif`,
+    family: `"Instrument Serif", "Playfair Display", Georgia, "Noto Sans Arabic", "Open Sans", serif`,
     upper: false,
   },
 ];
@@ -86,7 +90,7 @@ const MOTION_INDEX_MAP: Record<Exclude<LyricPosterMotion, 'random'>, number> = {
   slide: 5,
 };
 
-const MONO_FONT = `'JetBrains Mono', ui-monospace, monospace`;
+const MONO_FONT = `'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
 
 // ── Optional Online Font Loader (Graceful Offline Fallback) ──────────────────
 
@@ -354,12 +358,15 @@ function composePosterLine(
   );
   let y = availTop + (availH - totalTall * fitK) / 2;
 
+  const lineIsRtl = isRtlText(cleanWordTexts.join(' '));
   const out: PosterWord[] = [];
   for (const b of built) {
     const rw = b.rowWidth * fitK;
     let x = alignMode === 0 ? W * 0.08 : alignMode === 1 ? (W - rw) / 2 : W * 0.92 - rw;
     y += b.a * fitK;
-    for (const it of b.items) {
+    const visItems = reorderWordsVisually(b.items, it => it.s, lineIsRtl);
+    for (const vw of visItems) {
+      const it = vw.item;
       out.push({
         s: it.s,
         k: it.k,
@@ -455,9 +462,13 @@ function renderLyricPosterFrame(rc: SpecialPresetRenderContext) {
 
   const forceFont =
     common.fontPreset === 'app' && (customFontName || renderConfig.fontFamily)
-      ? renderConfig.fontFamily === 'CustomFont'
-        ? `'CustomFont', sans-serif`
-        : renderConfig.fontFamily
+      ? ensureRtlFontFallback(
+          renderConfig.fontFamily === 'CustomFont'
+            ? `'CustomFont', sans-serif`
+            : renderConfig.fontFamily,
+          true,
+          true
+        )
       : null;
 
   const safeTopFrac = pCfg.showHud ? 0.11 : 0.08;
@@ -607,6 +618,7 @@ function renderLyricPosterFrame(rc: SpecialPresetRenderContext) {
 
   // 4. Composed Animated Poster Typography
   if (line && lineBounds && composed && composed.words.length > 0) {
+    const lineIsRtl = isRtlText(line.text);
     const lStart = lineBounds.start;
     const lEnd = lineBounds.end;
     const len = Math.max(0.25, lEnd - lStart);
@@ -622,6 +634,7 @@ function renderLyricPosterFrame(rc: SpecialPresetRenderContext) {
       const p = clamp((time - at) / 0.45, 0, 1);
       if (p <= 0) continue;
 
+      const wordDirRtl = isRtlText(w.s, lineIsRtl);
       const e = easeOutQuart(p);
       const q = 1 - e;
       const h = w.a + w.d;
@@ -647,12 +660,14 @@ function renderLyricPosterFrame(rc: SpecialPresetRenderContext) {
         ctx.rotate(q * (w.k % 2 ? 0.12 : -0.12));
         ctx.translate(0, w.a / 2);
       } else if (m === 2) {
-        // Wipe (horizontal clip reveal with italic tail headroom)
+        // Wipe (horizontal clip reveal with italic tail headroom; right-to-left for RTL words)
+        const fullClipW = w.w + padClipX * 2;
+        const clipW = fullClipW * e;
         ctx.beginPath();
         ctx.rect(
-          -w.w / 2 - padClipX,
+          wordDirRtl ? -w.w / 2 - padClipX + (fullClipW - clipW) : -w.w / 2 - padClipX,
           -w.a - padClipY,
-          (w.w + padClipX * 2) * e,
+          clipW,
           h + padClipY * 2
         );
         ctx.clip();
@@ -679,6 +694,7 @@ function renderLyricPosterFrame(rc: SpecialPresetRenderContext) {
       ctx.font = posterFontCss(w.f, w.size);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'alphabetic';
+      setCanvasDirection(ctx, wordDirRtl);
 
       if (w.outline) {
         ctx.strokeStyle = fg;

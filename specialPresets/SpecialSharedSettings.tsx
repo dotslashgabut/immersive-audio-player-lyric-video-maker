@@ -13,7 +13,7 @@ import {
   Plus,
   Minus,
 } from '../components/Icons';
-import { applyFontSizeScaleChange } from '../components/RenderSettings';
+import { applyFontSizeScaleChange } from '../utils/renderConfigOptions';
 import type { RenderConfig } from '../types';
 import {
   createDefaultSpecialPresetsConfig,
