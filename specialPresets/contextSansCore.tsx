@@ -224,6 +224,8 @@ interface LineLayerEntry {
   width: number;
   height: number;
   baselineY: number;
+  padX: number;
+  leftAligned: boolean;
   textMask: HTMLCanvasElement | null;
   squiggleMask: HTMLCanvasElement | null;
   hasSquiggle: boolean;
@@ -300,14 +302,15 @@ function extractLineLayers(
   fontFamily: string,
   fontSize: number,
   lineHeight: number,
-  maxWidth: number,
+  _maxWidth: number,
   cacheNamespace: string
 ): LineLayerEntry | null {
   if (typeof document === 'undefined') return null;
   const roundedFs = Math.max(12, Math.round(fontSize));
   const roundedLh = Math.round(lineHeight);
+  const leftAligned = lines.length === 1 && !isRtlText(lines[0]);
   const textJoined = lines.join('\n');
-  const key = `${cacheNamespace}|${roundedFs}|${roundedLh}|${textJoined}`;
+  const key = `${cacheNamespace}|${roundedFs}|${roundedLh}|${leftAligned ? 'L' : 'C'}|${textJoined}`;
   const cached = lineLayerCache.get(key);
   if (cached) {
     cached.lastUsed = ++cacheTick;
@@ -327,10 +330,9 @@ function extractLineLayers(
   const padX = Math.ceil(roundedFs * 0.35);
   const padTop = Math.ceil(roundedFs * 0.38);
   const padBottom = Math.ceil(roundedFs * 0.56);
-  const w = Math.max(
-    16,
-    Math.min(Math.ceil(maxWidth + padX * 2 + 80), Math.ceil(measuredMax + padX * 2))
-  );
+  // Never clip to viewport maxWidth: keep full unwrapped single-line shaping intact
+  // across aspect-ratio/resolution changes so OpenType `calt` preserves cross-line context.
+  const w = Math.max(16, Math.min(8192, Math.ceil(measuredMax + padX * 2)));
   const h = Math.max(
     16,
     Math.ceil(padTop + roundedLh * (lines.length - 1) + roundedFs + padBottom)
@@ -346,13 +348,13 @@ function extractLineLayers(
   const drawPass = (ctx: CanvasRenderingContext2D, fill: string) => {
     ctx.clearRect(0, 0, w, h);
     ctx.font = `400 ${roundedFs}px ${fontFamily}`;
-    ctx.textAlign = 'center';
+    ctx.textAlign = leftAligned ? 'left' : 'center';
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = fill;
     for (let i = 0; i < lines.length; i++) {
       const ln = lines[i];
       setCanvasDirection(ctx, isRtlText(ln));
-      ctx.fillText(ln, w / 2, baselineY + i * roundedLh);
+      ctx.fillText(ln, leftAligned ? padX : w / 2, baselineY + i * roundedLh);
     }
   };
 
@@ -436,7 +438,7 @@ function extractLineLayers(
 
   const squiggleSpans: Array<[number, number]> = [];
   if (hasSquiggle && lines.length === 1 && measuredMax > 2) {
-    const startX = (w - measuredMax) / 2;
+    const startX = leftAligned ? padX : (w - measuredMax) / 2;
     let inRun = false;
     let runStart = 0;
     const minGapPx = Math.max(2, Math.round(roundedFs * 0.08));
@@ -490,6 +492,8 @@ function extractLineLayers(
     width: w,
     height: h,
     baselineY,
+    padX,
+    leftAligned,
     textMask,
     squiggleMask: hasSquiggle ? squiggleMask : null,
     hasSquiggle,
@@ -1173,6 +1177,9 @@ export function renderContextualFontFrame(
     let slopSpans: Array<[number, number]> = [];
     let heroHasSquiggle = false;
     let origLineY = blockTopY + totalHeroH + gapBetween;
+    let caretFirstBaseline = blockTopY + heroLayout.fontSize * 0.86;
+    let caretLineHeight = heroLayout.lineHeight;
+    let caretFontSize = heroLayout.fontSize;
     let caretText = displayLines[displayLines.length - 1] || '';
     let caretLineIdx = Math.max(0, displayLines.length - 1);
     let caretFontFamily = activeHeroFamily;
@@ -1217,7 +1224,7 @@ export function renderContextualFontFrame(
             ? splitBySentenceWithRanges(drawText)
             : wrapLinesWithRanges(ctx, drawText, contentW * 0.96, Boolean(hooks.keepCommaTogether));
 
-      const resolvedHeroH = stableLayout.lines.length * stableLayout.lineHeight;
+      const resolvedHeroH = wrappedRows.length * stableLayout.lineHeight;
       const resolvedBlockH = resolvedHeroH + (cfg.showOriginalText ? gapBetween + origFs : 0);
       const resolvedTopY = stageCenterY - resolvedBlockH / 2 + offsetY;
       origLineY = resolvedTopY + resolvedHeroH + gapBetween;
@@ -1279,11 +1286,20 @@ export function renderContextualFontFrame(
         ctx.fillRect(caretX, caretY, Math.max(2, stableLayout.fontSize * 0.042), caretH);
       }
     } else if (useLayerExtraction) {
+      const sourceText = activeLine && cfg.animationMode === 'typewriter' ? visibleText : fullText;
+      const alignedFs = Math.max(12, Math.round(heroLayout.fontSize));
+      const alignedLh = Math.round(heroLayout.lineHeight);
+      const canSliceSingleLine = !isRtlText(sourceText) && sourceText.trim().length > 0;
+
+      // Shape the ENTIRE lyric line unwrapped on 1 horizontal line so OpenType `calt`
+      // never loses context (e.g. Sawit Sans `.gov` trigger or Slop Sans multi-word phrases)
+      // when aspect ratio / resolution wraps the text onto 2+ visual rows!
+      const layerLines = canSliceSingleLine ? [sourceText] : displayLines;
       const layers = extractLineLayers(
-        displayLines,
+        layerLines,
         activeHeroFamily,
-        heroLayout.fontSize,
-        heroLayout.lineHeight,
+        alignedFs,
+        alignedLh,
         contentW,
         hooks.cacheKey
       );
@@ -1301,52 +1317,142 @@ export function renderContextualFontFrame(
           }
         }
 
-        const drawX = Math.round(W / 2 - layers.width / 2);
-        const firstLineBaseline = blockTopY + heroLayout.fontSize * 0.86;
-        const drawY = Math.round(firstLineBaseline - layers.baselineY);
+        // Compute wrapped visual row ranges against `sourceText` using the exact font size
+        let wrappedRows: Array<{ text: string; start: number; end: number }> = [];
+        if (canSliceSingleLine && layers.leftAligned) {
+          ctx.font = `400 ${alignedFs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
+          const fullSentCount = splitBySentenceWithRanges(fullText).length;
+          wrappedRows =
+            heroLayout.lines.length <= 1
+              ? [{ text: sourceText, start: 0, end: sourceText.length }]
+              : fullSentCount >= 2 && heroLayout.lines.length === fullSentCount
+                ? splitBySentenceWithRanges(sourceText)
+                : wrapLinesWithRanges(ctx, sourceText, contentW * 0.96, Boolean(hooks.keepCommaTogether));
+        }
 
-        const drawSquiggle = () => {
-          if (layers.tintedSquiggleCanvas && layers.hasSquiggle) {
+        const useMultiRowSlice = canSliceSingleLine && layers.leftAligned && wrappedRows.length > 0;
+        const actualHeroH = useMultiRowSlice ? wrappedRows.length * alignedLh : totalHeroH;
+        const actualBlockH = actualHeroH + (cfg.showOriginalText ? gapBetween + origFs : 0);
+        const actualTopY = stageCenterY - actualBlockH / 2 + offsetY;
+        const firstLineBaseline = actualTopY + alignedFs * 0.86;
+        if (useMultiRowSlice) {
+          origLineY = actualTopY + actualHeroH + gapBetween;
+          caretFirstBaseline = firstLineBaseline;
+          caretLineHeight = alignedLh;
+          caretFontSize = alignedFs;
+          caretText = wrappedRows[wrappedRows.length - 1]?.text || '';
+          caretLineIdx = Math.max(0, wrappedRows.length - 1);
+        }
+
+        if (useMultiRowSlice) {
+          // Measure slice X offsets with the exact same font stack used to render `layers`
+          const measureCanvas = getScratchCanvas('a', 16, 16);
+          const mCtx = measureCanvas?.getContext('2d', { willReadFrequently: true });
+          if (mCtx) {
+            mCtx.font = `400 ${alignedFs}px ${activeHeroFamily}`;
+            setCanvasDirection(mCtx, false);
+          }
+
+          if (layers.hasSquiggle && layers.tintedSquiggleCanvas) {
             heroHasSquiggle = true;
             slopSpans = layers.squiggleSpans;
-            ctx.save();
-            ctx.globalAlpha = enterAlpha * squiggleAlpha;
-            if (squiggleWipe < 0.999) {
-              ctx.beginPath();
-              ctx.rect(drawX, drawY, layers.width * squiggleWipe, layers.height);
-              ctx.clip();
-            }
-            ctx.drawImage(layers.tintedSquiggleCanvas, drawX, drawY);
-            ctx.restore();
           }
-        };
 
-        const drawCleanText = () => {
-          if (hooks.usePlainTextWithColrSquiggle) {
-            const alignedFs = Math.max(12, Math.round(heroLayout.fontSize));
-            const alignedLh = Math.round(heroLayout.lineHeight);
-            ctx.save();
-            ctx.font = `400 ${alignedFs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
-            ctx.fillStyle = palette.ink;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'alphabetic';
-            for (let i = 0; i < displayLines.length; i++) {
-              const ln = displayLines[i];
-              setCanvasDirection(ctx, isRtlText(ln));
-              ctx.fillText(ln, W / 2, firstLineBaseline + i * alignedLh);
+          for (let i = 0; i < wrappedRows.length; i++) {
+            const row = wrappedRows[i];
+            if (!row.text.trim()) continue;
+            const rowBaseline = firstLineBaseline + i * alignedLh;
+            const drawY = Math.round(rowBaseline - layers.baselineY);
+
+            const srcStartX = layers.padX + (mCtx ? mCtx.measureText(sourceText.slice(0, row.start)).width : 0);
+            const srcEndX = layers.padX + (mCtx ? mCtx.measureText(sourceText.slice(0, row.end)).width : layers.textWidth);
+            const sx = Math.max(0, Math.floor(srcStartX) - 1);
+            const sxEnd = Math.min(layers.width, Math.ceil(srcEndX) + 1);
+            const sw = Math.max(1, sxEnd - sx);
+            const dstX = Math.round(W / 2 - sw / 2);
+
+            const drawRowSquiggle = () => {
+              if (!layers.tintedSquiggleCanvas || !layers.hasSquiggle) return;
+              ctx.save();
+              ctx.globalAlpha = enterAlpha * squiggleAlpha;
+              if (squiggleWipe < 0.999) {
+                ctx.beginPath();
+                ctx.rect(dstX, drawY, sw * squiggleWipe, layers.height);
+                ctx.clip();
+              }
+              ctx.drawImage(layers.tintedSquiggleCanvas, sx, 0, sw, layers.height, dstX, drawY, sw, layers.height);
+              ctx.restore();
+            };
+
+            const drawRowText = () => {
+              if (hooks.usePlainTextWithColrSquiggle) {
+                ctx.save();
+                ctx.font = `400 ${alignedFs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
+                ctx.fillStyle = palette.ink;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'alphabetic';
+                setCanvasDirection(ctx, isRtlText(row.text));
+                ctx.fillText(row.text, W / 2, rowBaseline);
+                ctx.restore();
+              } else if (layers.tintedTextCanvas) {
+                ctx.drawImage(layers.tintedTextCanvas, sx, 0, sw, layers.height, dstX, drawY, sw, layers.height);
+              }
+            };
+
+            if (hooks.drawSquiggleUnderText) {
+              drawRowSquiggle();
+              drawRowText();
+            } else {
+              drawRowText();
+              drawRowSquiggle();
             }
-            ctx.restore();
-          } else if (layers.tintedTextCanvas) {
-            ctx.drawImage(layers.tintedTextCanvas, drawX, drawY);
           }
-        };
-
-        if (hooks.drawSquiggleUnderText) {
-          drawSquiggle();
-          drawCleanText();
         } else {
-          drawCleanText();
-          drawSquiggle();
+          // Centered fallback (RTL lines)
+          const drawX = Math.round(W / 2 - layers.width / 2);
+          const drawY = Math.round(firstLineBaseline - layers.baselineY);
+
+          const drawSquiggle = () => {
+            if (layers.tintedSquiggleCanvas && layers.hasSquiggle) {
+              heroHasSquiggle = true;
+              slopSpans = layers.squiggleSpans;
+              ctx.save();
+              ctx.globalAlpha = enterAlpha * squiggleAlpha;
+              if (squiggleWipe < 0.999) {
+                ctx.beginPath();
+                ctx.rect(drawX, drawY, layers.width * squiggleWipe, layers.height);
+                ctx.clip();
+              }
+              ctx.drawImage(layers.tintedSquiggleCanvas, drawX, drawY);
+              ctx.restore();
+            }
+          };
+
+          const drawCleanText = () => {
+            if (hooks.usePlainTextWithColrSquiggle) {
+              ctx.save();
+              ctx.font = `400 ${alignedFs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
+              ctx.fillStyle = palette.ink;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'alphabetic';
+              for (let i = 0; i < displayLines.length; i++) {
+                const ln = displayLines[i];
+                setCanvasDirection(ctx, isRtlText(ln));
+                ctx.fillText(ln, W / 2, firstLineBaseline + i * alignedLh);
+              }
+              ctx.restore();
+            } else if (layers.tintedTextCanvas) {
+              ctx.drawImage(layers.tintedTextCanvas, drawX, drawY);
+            }
+          };
+
+          if (hooks.drawSquiggleUnderText) {
+            drawSquiggle();
+            drawCleanText();
+          } else {
+            drawCleanText();
+            drawSquiggle();
+          }
         }
       } else {
         ctx.font = `400 ${heroLayout.fontSize}px ${activeHeroFamily}`;
@@ -1375,14 +1481,14 @@ export function renderContextualFontFrame(
       displayLines.length > 0 &&
       (doneTypingAgo < 0 || Math.floor(time * 2.2) % 2 === 0)
     ) {
-      ctx.font = `400 ${heroLayout.fontSize}px ${caretFontFamily}`;
+      ctx.font = `400 ${caretFontSize}px ${caretFontFamily}`;
       const lw = caretText.trim().length > 0 ? ctx.measureText(caretText).width : 0;
-      const caretX = W / 2 + lw / 2 + Math.max(4, heroLayout.fontSize * 0.08);
-      const caretH = heroLayout.fontSize * 0.9;
-      const caretY = blockTopY + heroLayout.fontSize * 0.86 + caretLineIdx * heroLayout.lineHeight - heroLayout.fontSize * 0.78;
+      const caretX = W / 2 + lw / 2 + Math.max(4, caretFontSize * 0.08);
+      const caretH = caretFontSize * 0.9;
+      const caretY = caretFirstBaseline + caretLineIdx * caretLineHeight - caretFontSize * 0.78;
       ctx.fillStyle = cfg.showRawInHero ? palette.ink : underlineColor;
       ctx.globalAlpha = enterAlpha * (doneTypingAgo > 0 ? clamp(1 - doneTypingAgo / 1.1, 0, 1) : 0.9);
-      ctx.fillRect(caretX, caretY, Math.max(2, heroLayout.fontSize * 0.042), caretH);
+      ctx.fillRect(caretX, caretY, Math.max(2, caretFontSize * 0.042), caretH);
     }
 
     ctx.restore();
