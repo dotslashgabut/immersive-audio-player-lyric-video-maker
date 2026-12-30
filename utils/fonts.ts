@@ -30,7 +30,9 @@ export const fontGroups = [
             { label: "EB Garamond", value: "'EB Garamond', serif" },
             { label: "Libre Baskerville", value: "'Libre Baskerville', serif" },
             { label: "Instrument Serif", value: "'Instrument Serif', serif" },
-            { label: "Fraunces", value: "'Fraunces', serif" }
+            { label: "Fraunces", value: "'Fraunces', serif" },
+            { label: "Gelasio", value: "'Gelasio', serif" },
+            { label: "Tinos", value: "'Tinos', serif" }
         ]
     },
     {
@@ -88,7 +90,8 @@ export const fontGroups = [
             { label: "Fira Code", value: "'Fira Code', monospace" },
             { label: "JetBrains Mono", value: "'JetBrains Mono', monospace" },
             { label: "DM Mono", value: "'DM Mono', monospace" },
-            { label: "IBM Plex Mono", value: "'IBM Plex Mono', monospace" }
+            { label: "IBM Plex Mono", value: "'IBM Plex Mono', monospace" },
+            { label: "Courier Prime", value: "'Courier Prime', monospace" }
         ]
     },
     {
@@ -163,6 +166,8 @@ const CUSTOM_CSS2_AXIS_SPEC: Record<string, string> = {
     'DM Sans': 'ital,wght@0,200;0,400;0,500;0,700;0,800;1,400;1,700;1,800',
     'Fraunces': 'ital,wght@0,300;0,400;0,600;0,700;1,300;1,400;1,600;1,700',
     'IBM Plex Mono': 'wght@400;500',
+    'Tinos': 'ital,wght@0,400;0,700;1,400;1,700',
+    'Courier Prime': 'ital,wght@0,400;0,700;1,400;1,700',
 };
 
 const GENERIC_FONT_FAMILIES = new Set([
@@ -176,24 +181,127 @@ const GENERIC_FONT_FAMILIES = new Set([
     'ui-serif',
     'ui-monospace',
     'ui-rounded',
+    'math',
+    'emoji',
+    'fangsong',
     '-apple-system',
     'blinkmacsystemfont',
-    'georgia',
     'inherit',
     'initial',
     'unset',
+    'revert',
+    'revert-layer',
     'customfont',
     'channelfont',
     'infofont',
 ]);
 
-// Map lowercase font family name -> canonical family name for all 68 local WOFF2 fonts in public/fonts
+// Built-in Windows / macOS / Linux OS fonts (including emoji & preset fallback stacks).
+// Never request these from Google Fonts CDN or report them as missing/unsupported fonts.
+const SYSTEM_OS_FONT_FAMILIES = new Set([
+    // Serif (classic preset & editorial fallbacks)
+    'georgia',
+    'cambria',
+    'times new roman',
+    'times',
+    'palatino',
+    'palatino linotype',
+    'book antiqua',
+    'constantia',
+    'garamond',
+    'baskerville',
+    'didot',
+    'hoefler text',
+    'liberation serif',
+    'dejavu serif',
+    'ms serif',
+    // Sans-serif (system stacks & common OS fonts)
+    'arial',
+    'arial black',
+    'helvetica',
+    'helvetica neue',
+    'segoe ui',
+    'tahoma',
+    'verdana',
+    'trebuchet ms',
+    'calibri',
+    'candara',
+    'corbel',
+    'bahnschrift',
+    'century gothic',
+    'franklin gothic medium',
+    'gill sans',
+    'optima',
+    'futura',
+    'avenir',
+    'avenir next',
+    'impact',
+    'lucida sans',
+    'lucida sans unicode',
+    'lucida grande',
+    'comic sans ms',
+    'chalkboard',
+    'chalkboard se',
+    'american typewriter',
+    'san francisco',
+    'sf pro',
+    'sf pro display',
+    'sf pro text',
+    'liberation sans',
+    'dejavu sans',
+    'cantarell',
+    'ms sans serif',
+    'yu gothic',
+    'meiryo',
+    'ms gothic',
+    'ms pgothic',
+    'ms mincho',
+    'malgun gothic',
+    'microsoft yahei',
+    'simsun',
+    'simhei',
+    'pingfang sc',
+    'pingfang tc',
+    'hiragino sans',
+    'hiragino kaku gothic pro',
+    // Monospace (monospace preset & OS code fonts)
+    'sfmono-regular',
+    'sf mono',
+    'menlo',
+    'monaco',
+    'consolas',
+    'liberation mono',
+    'courier new',
+    'courier',
+    'lucida console',
+    'andale mono',
+    'dejavu sans mono',
+    'cascadia code',
+    'cascadia mono',
+    // Emoji & symbol fonts (bubbleGamePreset & system fallbacks)
+    'apple color emoji',
+    'segoe ui emoji',
+    'segoe ui symbol',
+    'noto color emoji',
+    'twemoji mozilla',
+    'symbol',
+    'webdings',
+    'wingdings',
+]);
+
+export function isSystemOrGenericFontName(fontName: string | null | undefined): boolean {
+    if (!fontName) return true;
+    const lower = fontName.trim().replace(/['"]/g, '').toLowerCase();
+    return !lower || GENERIC_FONT_FAMILIES.has(lower) || SYSTEM_OS_FONT_FAMILIES.has(lower);
+}
+
+// Map lowercase font family name -> canonical family name for all 71 local WOFF2 fonts in public/fonts
 const LOCAL_BUNDLED_FONTS_MAP: ReadonlyMap<string, string> = (() => {
     const map = new Map<string, string>();
     for (const group of fontGroups) {
         for (const opt of group.options) {
             const primary = opt.value.split(',')[0].trim().replace(/['"]/g, '');
-            if (primary && !GENERIC_FONT_FAMILIES.has(primary.toLowerCase())) {
+            if (primary && !isSystemOrGenericFontName(primary)) {
                 map.set(primary.toLowerCase(), primary);
             }
         }
@@ -303,7 +411,7 @@ function getFamilyLoadSpecs(family: string): Array<{ style: 'normal' | 'italic';
             { style: 'normal', weight: '700' },
         ];
     }
-    if (family === 'Lato') {
+    if (family === 'Lato' || family === 'Tinos' || family === 'Courier Prime') {
         return [
             { style: 'normal', weight: '400' },
             { style: 'normal', weight: '700' },
@@ -445,7 +553,7 @@ export async function activateGoogleFontCdnFallback(
     if (typeof document === 'undefined') return false;
 
     const canonical = resolveLocalBundledFontName(rawFamily) ?? normalizeFamilyKey(rawFamily);
-    if (!canonical || GENERIC_FONT_FAMILIES.has(canonical.toLowerCase())) return false;
+    if (!canonical || isSystemOrGenericFontName(canonical)) return false;
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         pendingOfflineFallbackFamilies.add(canonical);
@@ -604,7 +712,7 @@ export const ensureLocalFontsStylesheet = () => {
 };
 
 /**
- * All 68 built-in Google Fonts are self-hosted locally as .woff2 files in public/fonts/
+ * All 71 built-in Google Fonts are self-hosted locally as .woff2 files in public/fonts/
  * and declared in public/fonts/fonts.css (zero external requests when local files exist,
  * with automatic per-family fallback to Google Fonts CDN if any local font file is missing/deleted).
  */
@@ -689,7 +797,7 @@ async function loadFamilyFaces(family: string, sampleText: string): Promise<bool
 
 /**
  * Loads a Google Font by name:
- * - If it matches any of the 68 locally bundled fonts in public/fonts/fonts.css, activates it
+ * - If it matches any of the 71 locally bundled fonts in public/fonts/fonts.css, activates it
  *   from local WOFF2 files and automatically falls back to Google Fonts CDN if local files were deleted.
  * - Otherwise, loads it from fonts.googleapis.com if online.
  */
@@ -697,6 +805,9 @@ export const loadSingleGoogleFont = (fontName: string): LoadSingleFontResult => 
     ensureLocalFontsStylesheet();
 
     const cleanName = normalizeFamilyKey(fontName);
+    if (isSystemOrGenericFontName(cleanName)) {
+        return { family: cleanName, source: 'local' };
+    }
     const localCanonical = resolveLocalBundledFontName(cleanName);
     if (localCanonical) {
         const alreadyNeedsCdn = localStylesheetFailed || cdnFallbackFamilies.has(localCanonical);
@@ -752,6 +863,8 @@ export interface PreloadRenderFontsInput {
 }
 
 const PRESET_FONT_FAMILY_MAP: Record<string, string> = {
+    classic: 'Tinos',
+    monospace: 'Courier Prime',
     metal: 'Metal Mania',
     kids: 'Fredoka One',
     sad: 'Shadows Into Light',
@@ -829,7 +942,7 @@ function collectCandidateFontFamilies(input: PreloadRenderFontsInput): string[] 
         if (!cssValue) return;
         for (const part of cssValue.split(',')) {
             const cleaned = part.trim().replace(/['"]/g, '');
-            if (!cleaned || GENERIC_FONT_FAMILIES.has(cleaned.toLowerCase())) continue;
+            if (!cleaned || isSystemOrGenericFontName(cleaned)) continue;
             const localMatch = LOCAL_BUNDLED_FONTS_MAP.get(cleaned.toLowerCase());
             families.add(localMatch ?? cleaned);
         }
@@ -840,10 +953,22 @@ function collectCandidateFontFamilies(input: PreloadRenderFontsInput): string[] 
         families.add(PRESET_FONT_FAMILY_MAP[preset]);
     }
 
+    if (preset === 'classic') {
+        families.add('Gelasio');
+    }
+
+    if (preset === 'monospace') {
+        families.add('JetBrains Mono');
+    }
+
     if (preset.startsWith('special_')) {
         families.add('Space Grotesk');
         families.add('Inter');
         families.add('JetBrains Mono');
+        if (input.renderConfig?.specialPresets?.common?.fontPreset === 'serif') {
+            families.add('Gelasio');
+            families.add('Playfair Display');
+        }
     }
 
     if (preset === 'special_kinetik') {

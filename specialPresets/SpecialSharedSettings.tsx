@@ -297,7 +297,7 @@ const FONT_PRESET_OPTIONS: Array<{
   { id: 'space', label: 'Space Grotesk', family: "'Space Grotesk', sans-serif" },
   { id: 'inter', label: 'Inter', family: "'Inter', sans-serif" },
   { id: 'mono', label: 'JetBrains Mono', family: "'JetBrains Mono', monospace" },
-  { id: 'serif', label: 'Serif Editorial', family: 'Georgia, serif' },
+  { id: 'serif', label: 'Serif Editorial', family: "'Gelasio', 'Playfair Display', Georgia, serif" },
   { id: 'app', label: 'App / Custom Font', family: 'inherit' },
 ];
 

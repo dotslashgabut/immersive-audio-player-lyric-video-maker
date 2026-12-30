@@ -8,7 +8,7 @@ import {
     hasAnyRandomizeToggleEnabled,
     RandomizeQualityMode,
 } from '../utils/randomConfig';
-import { fontGroups, extractPrimaryFontName, isLocalBundledFont, loadSingleGoogleFont, preloadFontsForRender, verifyBundledFontListWithFallback } from '../utils/fonts';
+import { fontGroups, extractPrimaryFontName, isLocalBundledFont, isSystemOrGenericFontName, loadSingleGoogleFont, preloadFontsForRender, verifyBundledFontListWithFallback } from '../utils/fonts';
 import { PRESET_DEFINITIONS, videoPresetGroups, getPresetLeaveReset } from '../utils/presets';
 import {
     textEffectGroups,
@@ -75,7 +75,9 @@ const GoogleFontLoader: React.FC<{
         onApply(result.family);
         toast.success(
             result.source === 'local'
-                ? `Applied local font: ${result.family}`
+                ? isSystemOrGenericFontName(result.family)
+                    ? `Applied system font: ${result.family}`
+                    : `Applied local font: ${result.family}`
                 : `Loaded & Applied: ${result.family}`
         );
         setInput('');
@@ -1275,31 +1277,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
     };
 
     const isGenericOrPlaceholderFontName = (fontName: string): boolean => {
-        const lower = fontName.trim().toLowerCase();
-        return (
-            !lower ||
-            [
-                'sans-serif',
-                'serif',
-                'monospace',
-                'cursive',
-                'fantasy',
-                'system-ui',
-                'ui-sans-serif',
-                'ui-serif',
-                'ui-monospace',
-                'ui-rounded',
-                '-apple-system',
-                'blinkmacsystemfont',
-                'georgia',
-                'inherit',
-                'initial',
-                'unset',
-                'customfont',
-                'channelfont',
-                'infofont',
-            ].includes(lower)
-        );
+        return isSystemOrGenericFontName(fontName);
     };
 
     const handleExportSettings = () => {
@@ -1315,7 +1293,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
         //   'CustomFont'  → uploaded file for lyrics     (real name = customFontName)
         //   'ChannelFont' → uploaded file for watermark  (real name = customChannelFontName)
         //   'InfoFont'    → uploaded file for song-info  (real name = customInfoFontName)
-        // Locally bundled WOFF2 fonts (68 built-in families) work 100% offline.
+        // Locally bundled WOFF2 fonts (71 built-in families) work 100% offline.
         // External Google Fonts loaded via GoogleFontLoader require internet on the target machine.
         type FontNote = {
             slot: string;
