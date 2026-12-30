@@ -1,4 +1,5 @@
 import type { AudioMetadata, LyricLine, RenderConfig, VideoPreset } from '../types';
+import { hasArabicChars, hasHebrewChars } from './rtl';
 
 export const fontGroups = [
     {
@@ -14,7 +15,8 @@ export const fontGroups = [
             { label: "Lato", value: "'Lato', sans-serif" },
             { label: "Raleway", value: "'Raleway', sans-serif" },
             { label: "Outfit", value: "'Outfit', sans-serif" },
-            { label: "Nunito", value: "'Nunito', sans-serif" }
+            { label: "Nunito", value: "'Nunito', sans-serif" },
+            { label: "DM Sans", value: "'DM Sans', sans-serif" }
         ]
     },
     {
@@ -26,7 +28,9 @@ export const fontGroups = [
             { label: "Lora", value: "'Lora', serif" },
             { label: "Crimson Text", value: "'Crimson Text', serif" },
             { label: "EB Garamond", value: "'EB Garamond', serif" },
-            { label: "Libre Baskerville", value: "'Libre Baskerville', serif" }
+            { label: "Libre Baskerville", value: "'Libre Baskerville', serif" },
+            { label: "Instrument Serif", value: "'Instrument Serif', serif" },
+            { label: "Fraunces", value: "'Fraunces', serif" }
         ]
     },
     {
@@ -38,7 +42,10 @@ export const fontGroups = [
             { label: "Archivo Black", value: "'Archivo Black', sans-serif" },
             { label: "Staatliches", value: "'Staatliches', cursive" },
             { label: "Righteous", value: "'Righteous', cursive" },
-            { label: "Bungee", value: "'Bungee', cursive" }
+            { label: "Bungee", value: "'Bungee', cursive" },
+            { label: "Syne", value: "'Syne', sans-serif" },
+            { label: "Big Shoulders Display", value: "'Big Shoulders Display', sans-serif" },
+            { label: "Unbounded", value: "'Unbounded', sans-serif" }
         ]
     },
     {
@@ -58,7 +65,9 @@ export const fontGroups = [
     {
         label: "Fun & Playful",
         options: [
+            { label: "Fredoka", value: "'Fredoka', sans-serif" },
             { label: "Fredoka One", value: "'Fredoka One', cursive" },
+            { label: "Bagel Fat One", value: "'Bagel Fat One', cursive" },
             { label: "Bangers", value: "'Bangers', cursive" },
             { label: "Luckiest Guy", value: "'Luckiest Guy', cursive" },
             { label: "Chewy", value: "'Chewy', cursive" },
@@ -77,7 +86,9 @@ export const fontGroups = [
             { label: "VT323", value: "'VT323', monospace" },
             { label: "Press Start 2P", value: "'Press Start 2P', cursive" },
             { label: "Fira Code", value: "'Fira Code', monospace" },
-            { label: "JetBrains Mono", value: "'JetBrains Mono', monospace" }
+            { label: "JetBrains Mono", value: "'JetBrains Mono', monospace" },
+            { label: "DM Mono", value: "'DM Mono', monospace" },
+            { label: "IBM Plex Mono", value: "'IBM Plex Mono', monospace" }
         ]
     },
     {
@@ -109,7 +120,8 @@ export const singleWeightFonts = [
     'Pacifico', 'Great Vibes', 'Satisfy', 'Shadows Into Light', 'Indie Flower', 'Sacramento',
     'Fredoka One', 'Bangers', 'Luckiest Guy', 'Chewy', 'Bubblegum Sans', 'Cherry Cream Soda',
     'Patrick Hand', 'Audiowide', 'Share Tech Mono', 'VT323', 'Press Start 2P',
-    'UnifrakturMaguntia', 'Creepster', 'Pirata One', 'Rubik Moonrocks', 'Nabla'
+    'UnifrakturMaguntia', 'Creepster', 'Pirata One', 'Rubik Moonrocks', 'Nabla',
+    'Bagel Fat One'
 ];
 
 // Bundled multi-weight families that only have a `normal` axis (no `italic` axis on Google Fonts CSS2)
@@ -128,6 +140,12 @@ const NORMAL_ONLY_MULTI_WEIGHT_FONTS = new Set([
     'Noto Sans KR',
     'Noto Sans Arabic',
     'Noto Sans Devanagari',
+    'Syne',
+    'Big Shoulders Display',
+    'Unbounded',
+    'Fredoka',
+    'DM Mono',
+    'IBM Plex Mono',
 ]);
 
 // Discrete static weight overrides for Google Fonts CSS2 strict axis validation
@@ -136,6 +154,15 @@ const CUSTOM_CSS2_AXIS_SPEC: Record<string, string> = {
     'Lato': 'ital,wght@0,400;0,700;1,400;1,700',
     'Crimson Text': 'ital,wght@0,400;0,600;0,700;1,400;1,700',
     'Poppins': 'ital,wght@0,400;0,500;0,600;0,700;1,400;1,700',
+    'Instrument Serif': 'ital@0;1',
+    'Syne': 'wght@400;700;800',
+    'Big Shoulders Display': 'wght@400;700;800;900',
+    'Unbounded': 'wght@400;700;800;900',
+    'Fredoka': 'wght@400;500;600;700',
+    'DM Mono': 'wght@400;500',
+    'DM Sans': 'ital,wght@0,200;0,400;0,500;0,700;0,800;1,400;1,700;1,800',
+    'Fraunces': 'ital,wght@0,300;0,400;0,600;0,700;1,300;1,400;1,600;1,700',
+    'IBM Plex Mono': 'wght@400;500',
 };
 
 const GENERIC_FONT_FAMILIES = new Set([
@@ -160,7 +187,7 @@ const GENERIC_FONT_FAMILIES = new Set([
     'infofont',
 ]);
 
-// Map lowercase font family name -> canonical family name for all 58 local WOFF2 fonts in public/fonts
+// Map lowercase font family name -> canonical family name for all 68 local WOFF2 fonts in public/fonts
 const LOCAL_BUNDLED_FONTS_MAP: ReadonlyMap<string, string> = (() => {
     const map = new Map<string, string>();
     for (const group of fontGroups) {
@@ -208,6 +235,59 @@ function normalizeFamilyKey(name: string): string {
 function getFamilyLoadSpecs(family: string): Array<{ style: 'normal' | 'italic'; weight: string }> {
     if (singleWeightFonts.includes(family)) {
         return [{ style: 'normal', weight: '400' }];
+    }
+    if (family === 'Instrument Serif') {
+        return [
+            { style: 'normal', weight: '400' },
+            { style: 'italic', weight: '400' },
+        ];
+    }
+    if (family === 'Syne') {
+        return [
+            { style: 'normal', weight: '400' },
+            { style: 'normal', weight: '700' },
+            { style: 'normal', weight: '800' },
+        ];
+    }
+    if (family === 'Big Shoulders Display') {
+        return [
+            { style: 'normal', weight: '400' },
+            { style: 'normal', weight: '700' },
+            { style: 'normal', weight: '900' },
+        ];
+    }
+    if (family === 'Unbounded') {
+        return [
+            { style: 'normal', weight: '400' },
+            { style: 'normal', weight: '700' },
+            { style: 'normal', weight: '800' },
+        ];
+    }
+    if (family === 'DM Mono' || family === 'IBM Plex Mono') {
+        return [
+            { style: 'normal', weight: '400' },
+            { style: 'normal', weight: '500' },
+        ];
+    }
+    if (family === 'DM Sans') {
+        return [
+            { style: 'normal', weight: '200' },
+            { style: 'normal', weight: '400' },
+            { style: 'normal', weight: '500' },
+            { style: 'normal', weight: '700' },
+            { style: 'normal', weight: '800' },
+            { style: 'italic', weight: '400' },
+            { style: 'italic', weight: '700' },
+            { style: 'italic', weight: '800' },
+        ];
+    }
+    if (family === 'Fraunces') {
+        return [
+            { style: 'normal', weight: '300' },
+            { style: 'normal', weight: '600' },
+            { style: 'italic', weight: '300' },
+            { style: 'italic', weight: '400' },
+        ];
     }
     if (family === 'Kalam') {
         return [
@@ -524,7 +604,7 @@ export const ensureLocalFontsStylesheet = () => {
 };
 
 /**
- * All 58 built-in Google Fonts are self-hosted locally as .woff2 files in public/fonts/
+ * All 68 built-in Google Fonts are self-hosted locally as .woff2 files in public/fonts/
  * and declared in public/fonts/fonts.css (zero external requests when local files exist,
  * with automatic per-family fallback to Google Fonts CDN if any local font file is missing/deleted).
  */
@@ -609,7 +689,7 @@ async function loadFamilyFaces(family: string, sampleText: string): Promise<bool
 
 /**
  * Loads a Google Font by name:
- * - If it matches any of the 58 locally bundled fonts in public/fonts/fonts.css, activates it
+ * - If it matches any of the 68 locally bundled fonts in public/fonts/fonts.css, activates it
  *   from local WOFF2 files and automatically falls back to Google Fonts CDN if local files were deleted.
  * - Otherwise, loads it from fonts.googleapis.com if online.
  */
@@ -767,11 +847,44 @@ function collectCandidateFontFamilies(input: PreloadRenderFontsInput): string[] 
     }
 
     if (preset === 'special_kinetik') {
+        families.add('Syne');
+        families.add('Instrument Serif');
+        families.add('Archivo Black');
+        families.add('Playfair Display');
+    }
+
+    if (preset === 'special_kinetic_stage') {
+        families.add('Instrument Serif');
+        families.add('Playfair Display');
+    }
+
+    if (preset === 'special_lyric_poster') {
+        families.add('Big Shoulders Display');
+        families.add('Unbounded');
+        families.add('Instrument Serif');
+        families.add('Anton');
+        families.add('Archivo Black');
+        families.add('Playfair Display');
+    }
+
+    if (preset === 'special_mochi_lyrics') {
+        families.add('Bagel Fat One');
+        families.add('Fredoka');
+        families.add('Fredoka One');
+        families.add('Pacifico');
+        families.add('Caveat');
+    }
+
+    if (preset === 'special_vector_stage') {
+        families.add('Syne');
+        families.add('Instrument Serif');
         families.add('Archivo Black');
         families.add('Playfair Display');
     }
 
     if (preset === 'special_verse_motion') {
+        families.add('DM Sans');
+        families.add('DM Mono');
         families.add('Playfair Display');
     }
 
@@ -781,6 +894,10 @@ function collectCandidateFontFamilies(input: PreloadRenderFontsInput): string[] 
     }
 
     if (preset === 'special_verso') {
+        families.add('Syne');
+        families.add('Fraunces');
+        families.add('DM Sans');
+        families.add('IBM Plex Mono');
         families.add('Playfair Display');
     }
 
@@ -815,10 +932,16 @@ export async function preloadFontsForRender(input: PreloadRenderFontsInput): Pro
     ensureLocalFontsStylesheet();
     if (typeof document === 'undefined' || !document.fonts?.load) return;
 
+    const sampleText = collectUniqueCharacters(input);
     const families = collectCandidateFontFamilies(input);
+    if (hasArabicChars(sampleText) && !families.includes('Noto Sans Arabic')) {
+        families.push('Noto Sans Arabic');
+    }
+    if (hasHebrewChars(sampleText) && !families.includes('Open Sans')) {
+        families.push('Open Sans');
+    }
     if (families.length === 0) return;
 
-    const sampleText = collectUniqueCharacters(input);
     const timeoutMs = input.timeoutMs ?? 6000;
 
     const work = (async () => {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shuffle, Sparkles } from '../components/Icons';
+import { Sparkles } from '../components/Icons';
 import {
   adaptLyricsForSpecialPreset,
   clamp,
@@ -7,14 +7,19 @@ import {
   drawEllipsisText,
   fgRgba,
   getCommonConfig,
+  hasRtlChars,
   hexToRgba,
+  isRtlText,
   resolveSpecialFonts,
   resolveThemeAndAccent,
   roundRectPath,
+  sanitizeSpecialSeed,
+  setCanvasDirection,
   type AdaptedSpecialLine,
 } from './shared';
 import {
   SPECIAL_SLIDER_CLASS,
+  SpecialSeedControl,
   SpecialSharedSettings,
   SpecialToggleRow,
 } from './SpecialSharedSettings';
@@ -76,26 +81,50 @@ const ANIM_LABELS: Record<VerseAnimation, string> = {
   wordGlitch: 'SOFT GLITCH',
 };
 
-const SANS_STACK = `'DM Sans', 'Inter', 'Space Grotesk', sans-serif`;
-const SERIF_STACK = `'Playfair Display', Georgia, serif`;
-const MONO_STACK = `'DM Mono', 'JetBrains Mono', ui-monospace, monospace`;
+const SANS_STACK = `'DM Sans', 'Inter', 'Space Grotesk', 'Noto Sans Arabic', 'Open Sans', sans-serif`;
+const SERIF_STACK = `'Playfair Display', Georgia, 'Noto Sans Arabic', 'Open Sans', serif`;
+const MONO_STACK = `'DM Mono', 'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
 
-const RTL_CHAR_RE = /[\u0590-\u08FF]/;
 const LONG_GAP_THRESHOLD = 2.2;
 const HOLD_AFTER_END = 1.2;
 const EXIT_DURATION = 0.32;
 
-// ── Optional Online Load for Exact DM Sans / DM Mono Fonts ───────────────────
+// ── Local Bundled DM Sans / DM Mono (Offline-First, CDN Fallback If Missing) ─
 
 let dmFontsPromise: Promise<void> | null = null;
 
 function ensureVerseFonts(): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve();
   if (dmFontsPromise) return dmFontsPromise;
 
   dmFontsPromise = (async () => {
     try {
+      const loadTargets = async (): Promise<boolean> => {
+        if (!document.fonts?.load) return true;
+        if (document.fonts.ready) {
+          await Promise.race([
+            document.fonts.ready,
+            new Promise<void>(resolve => setTimeout(resolve, 400)),
+          ]);
+        }
+        const results = await Promise.race([
+          Promise.allSettled([
+            document.fonts.load('800 64px "DM Sans"', 'AaBbZz0123456789'),
+            document.fonts.load('500 24px "DM Mono"', 'AaBbZz0123456789'),
+          ]),
+          new Promise<PromiseSettledResult<FontFace[]>[]>(resolve =>
+            setTimeout(() => resolve([]), 1800)
+          ),
+        ]);
+        return (
+          results.length === 2 &&
+          results.every(r => r.status === 'fulfilled' && r.value.length > 0 && r.value.every(f => f.status === 'loaded'))
+        );
+      };
+
+      if (await loadTargets()) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
       if (!document.getElementById('verse-motion-fonts')) {
         if (!document.getElementById('google-fonts-preconnect')) {
           const p1 = document.createElement('link');
@@ -263,7 +292,7 @@ function measureTracked(
   trackingPx: number,
   allowSplit: boolean
 ): { totalW: number; parts: string[]; widths: number[] } {
-  if (!allowSplit || RTL_CHAR_RE.test(text)) {
+  if (!allowSplit || hasRtlChars(text)) {
     const w = ctx.measureText(text).width;
     return { totalW: w, parts: [text], widths: [w] };
   }
@@ -625,7 +654,8 @@ function drawHeroWord(
   const fontWeight = style.isSerif ? '600' : '800';
   const fontStyle = style.isSerif || style.isItalicSans ? 'italic' : 'normal';
   const baseTrackEm = style.isSerif ? -0.045 : isSharedFont ? -0.03 : -0.065;
-  const isRtl = RTL_CHAR_RE.test(text);
+  const isRtl = hasRtlChars(text);
+  const wordDirRtl = isRtlText(text);
 
   // Measure and fit long words inside 86% canvas width
   ctx.font = `${fontStyle} ${fontWeight} ${initialSize}px ${fontFamily}`;
@@ -766,6 +796,7 @@ function drawHeroWord(
   }
 
   ctx.textBaseline = 'middle';
+  setCanvasDirection(ctx, wordDirRtl);
 
   // Soft chromatic split channels for wordGlitch entrance
   if (glitchSplit > 0.2) {
@@ -956,7 +987,7 @@ function renderVerseMotionFrame(rc: SpecialPresetRenderContext) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const partRaw = activeWord.part.trim().toUpperCase();
-      const partLabel = RTL_CHAR_RE.test(partRaw) ? partRaw : splitGraphemes(partRaw).join(' ');
+      const partLabel = hasRtlChars(partRaw) ? partRaw : splitGraphemes(partRaw).join(' ');
       drawEllipsisText(ctx, partLabel, centerX, Math.max(46 * refS, eyebrowY), W * 0.8);
       ctx.restore();
     }
@@ -1419,15 +1450,13 @@ const VerseMotionSettingsPanel: React.FC<SpecialPresetSettingsProps> = ({
         </div>
       </div>
 
-      {/* Re-roll Seed */}
-      <button
-        type="button"
-        onClick={() => updateVerse({ seed: (vCfg.seed + 1) % 99999 || 1 })}
-        className="w-full py-2 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-xs font-medium text-zinc-200 flex items-center justify-center gap-2 transition-colors"
-      >
-        <Shuffle size={13} /> Shuffle Seed
-        <span className="text-[10px] font-mono text-zinc-400">#{vCfg.seed}</span>
-      </button>
+      {/* Motion & Style Seed */}
+      <SpecialSeedControl
+        label="Motion & Style Seed"
+        seed={vCfg.seed}
+        defaultSeed={DEFAULT_VERSE_MOTION_CONFIG.seed}
+        onChange={seed => updateVerse({ seed })}
+      />
 
       {/* Extra Atmosphere Toggles */}
       <div className="space-y-2">
@@ -1598,10 +1627,7 @@ export const verseMotionPreset: SpecialPresetDefinition = {
           src.coverBackdrop !== undefined
             ? Boolean(src.coverBackdrop)
             : DEFAULT_VERSE_MOTION_CONFIG.coverBackdrop,
-        seed:
-          Number.isFinite(seedNum) && seedNum >= 1
-            ? Math.round(seedNum) % 99999 || 1
-            : DEFAULT_VERSE_MOTION_CONFIG.seed,
+        seed: sanitizeSpecialSeed(seedNum, DEFAULT_VERSE_MOTION_CONFIG.seed),
       } satisfies VerseMotionSpecialConfig,
     };
   },

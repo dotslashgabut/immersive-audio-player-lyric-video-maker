@@ -17,10 +17,12 @@ import {
   getCommonConfig,
   getLyricLayer,
   hexToRgba,
-  lyricWordMetrics,
+  isRtlText,
+  layoutVisualSpecialRow,
   resolveSpecialFonts,
   resolveThemeAndAccent,
   roundRectPath,
+  setCanvasDirection,
   wrapLyricWords,
   type ResolvedSpecialTheme,
 } from './shared';
@@ -276,27 +278,38 @@ function drawClassicLyricsBlock(
 
       const rowStep = item.fSize * 1.24;
       let rowY = cy - item.blockH / 2 + rowStep / 2;
+      const lineIsRtl = isRtlText(item.line.text);
       ctx.font = `700 ${item.fSize}px ${displayFont}`;
       const isPast = trackTime >= item.line.start;
 
       for (const row of item.rows) {
-        let curX = rowX(row.width * item.wScale);
-        for (const w of row.words) {
-          lyricWordMetrics(ctx, w, item.wrapFont);
-          const wWidth = (w._cw || 0) * item.wScale;
-          const trimmedW = (w._ct || 0) * item.wScale;
+        const visualLayout = layoutVisualSpecialRow(
+          ctx,
+          row.words,
+          lineIsRtl,
+          item.wrapFont,
+          item.wScale
+        );
+        ctx.font = `700 ${item.fSize}px ${displayFont}`;
+        let curX = rowX(visualLayout.totalWidth);
+        for (const vw of visualLayout.items) {
+          const w = vw.word;
+          const trimmedText = vw.trimmedText;
+          const trimmedW = vw.trimmedW;
 
           if (!item.isCurrent) {
             ctx.save();
+            setCanvasDirection(ctx, vw.isRtl);
             ctx.globalAlpha = edgeAlpha * (isPast ? 0.38 + 0.58 * item.act : 0.32);
             ctx.fillStyle = theme.titleColor;
-            ctx.fillText(w.text, curX, rowY);
+            ctx.fillText(trimmedText, curX, rowY);
             ctx.restore();
           } else if (!wordHl) {
             ctx.save();
+            setCanvasDirection(ctx, vw.isRtl);
             ctx.globalAlpha = edgeAlpha;
             ctx.fillStyle = theme.titleColor;
-            ctx.fillText(w.text, curX, rowY);
+            ctx.fillText(trimmedText, curX, rowY);
             ctx.restore();
           } else {
             const wDur = Math.max(0.04, w.end - w.start);
@@ -313,26 +326,37 @@ function drawClassicLyricsBlock(
               popScale = 1 + 0.012 * (1 - clamp((trackTime - w.end) / 0.18, 0, 1));
             }
             ctx.save();
+            setCanvasDirection(ctx, vw.isRtl);
             const wcx = curX + trimmedW / 2;
             ctx.translate(wcx, rowY + liftY);
             ctx.scale(popScale, popScale);
             ctx.translate(-wcx, -(rowY + liftY));
             ctx.globalAlpha = edgeAlpha * (isSung ? 0.96 : 0.34);
             ctx.fillStyle = theme.titleColor;
-            ctx.fillText(w.text, curX, rowY + liftY);
+            ctx.fillText(trimmedText, curX, rowY + liftY);
 
             if (isSung || isSinging) {
               ctx.save();
               if (isSinging) {
                 const glowPad = Math.max(14, item.fSize * 0.55);
-                const sweepRight = curX + trimmedW * easeOutCubic(wProg) + glowPad * 0.45;
                 ctx.beginPath();
-                ctx.rect(
-                  curX - glowPad,
-                  rowY + liftY - item.fSize * 1.3,
-                  sweepRight - (curX - glowPad),
-                  item.fSize * 2.6
-                );
+                if (vw.isRtl) {
+                  const sweepLeft = curX + trimmedW * (1 - easeOutCubic(wProg)) - glowPad * 0.45;
+                  ctx.rect(
+                    sweepLeft,
+                    rowY + liftY - item.fSize * 1.3,
+                    (curX + trimmedW + glowPad) - sweepLeft,
+                    item.fSize * 2.6
+                  );
+                } else {
+                  const sweepRight = curX + trimmedW * easeOutCubic(wProg) + glowPad * 0.45;
+                  ctx.rect(
+                    curX - glowPad,
+                    rowY + liftY - item.fSize * 1.3,
+                    sweepRight - (curX - glowPad),
+                    item.fSize * 2.6
+                  );
+                }
                 ctx.clip();
               }
               ctx.globalAlpha = edgeAlpha;
@@ -341,12 +365,12 @@ function drawClassicLyricsBlock(
                 ctx.shadowColor = hexToRgba(accent, 0.36);
                 ctx.shadowBlur = item.fSize * 0.18;
               }
-              ctx.fillText(w.text, curX, rowY + liftY);
+              ctx.fillText(trimmedText, curX, rowY + liftY);
               ctx.restore();
             }
             ctx.restore();
           }
-          curX += wWidth;
+          curX += vw.advanceW;
         }
         rowY += rowStep;
       }

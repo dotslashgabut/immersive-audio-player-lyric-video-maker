@@ -1,8 +1,44 @@
-import React, { useRef, useEffect, useState } from 'react';
-import { X, Video, Settings, ImageIcon, Type, Layout, Palette, Music, FileText, Check, ListMusic, Bold, Italic, Underline, Strikethrough, AlignVerticalJustifyCenter, AlignVerticalJustifyStart, AlignVerticalJustifyEnd, Upload, Trash2, ChevronDown, Maximize, RotateCcw, Download, Sparkles, Activity, Shuffle, Sliders, Scissors } from './Icons';
+import React, { useRef, useEffect, useState, useMemo } from 'react';
+import { X, Video, Settings, ImageIcon, Type, Layout, Palette, Music, FileText, Check, ListMusic, Bold, Italic, Underline, Strikethrough, AlignVerticalJustifyCenter, AlignVerticalJustifyStart, AlignVerticalJustifyEnd, Upload, Trash2, ChevronDown, Maximize, RotateCcw, Download, Sparkles, Activity, Shuffle, Sliders, Scissors, CheckCircle2, AlertTriangle, Info, Cpu, Loader2, RefreshCw, Mic } from './Icons';
 import { RenderConfig, VideoPreset, RenderEngine, FFmpegCodec } from '../types';
+import type { TimestampPredictionMeta } from '../utils/lyricTimestampPredictor';
+import { analyzeAestheticScore, AestheticGrade } from '../utils/aestheticScore';
+import {
+    generateRandomRenderConfigWithAnalysis,
+    hasAnyRandomizeToggleEnabled,
+    RandomizeQualityMode,
+} from '../utils/randomConfig';
 import { fontGroups, extractPrimaryFontName, isLocalBundledFont, loadSingleGoogleFont, preloadFontsForRender, verifyBundledFontListWithFallback } from '../utils/fonts';
 import { PRESET_DEFINITIONS, videoPresetGroups, getPresetLeaveReset } from '../utils/presets';
+import {
+    textEffectGroups,
+    textAnimationGroups,
+    transitionGroups,
+    highlightEffectGroups,
+    deriveHighlightColors,
+    applyFontSizeScaleChange,
+    threejsSceneGroups,
+    lyricDisplayGroups,
+    textCaseOptions,
+    infoStyleGroups,
+    channelInfoStyleGroups,
+    fullFontGroups,
+} from '../utils/renderConfigOptions';
+
+export {
+    textEffectGroups,
+    textAnimationGroups,
+    transitionGroups,
+    highlightEffectGroups,
+    deriveHighlightColors,
+    applyFontSizeScaleChange,
+    threejsSceneGroups,
+    lyricDisplayGroups,
+    textCaseOptions,
+    infoStyleGroups,
+    channelInfoStyleGroups,
+    fullFontGroups,
+};
 import { useUI } from '../contexts/UIContext';
 import {
     formatFlexibleTimecode,
@@ -190,6 +226,13 @@ const DEFAULT_CONFIG: RenderConfig = {
     renderRangeEnabled: false,
     renderRangeStart: 0,
     renderRangeEnd: undefined,
+    autoPredictTimestamps: false,
+    timestampPredictScope: 'unsynced-only',
+    timestampPredictProfile: 'auto',
+    timestampPredictGranularity: 'word',
+    timestampPredictSensitivity: 0.5,
+    timestampPredictLeadOffset: -0.05,
+    timestampPredictRespectStructure: true,
     specialPresets: createDefaultSpecialPresetsConfig(),
 };
 
@@ -273,156 +316,6 @@ function buildRandomizeSelectionPatch(
 
 
 
-export const textEffectGroups = [
-    {
-        label: "Basic",
-        options: [
-            { label: "Use Preset Default", value: "preset" },
-            { label: "None", value: "none" },
-            { label: "Drop Shadow", value: "shadow" },
-            { label: "Outline", value: "outline" }
-        ]
-    },
-    {
-        label: "Glow Effects",
-        options: [
-            { label: "Soft Glow", value: "glow" },
-            { label: "Neon Glow", value: "neon" },
-            { label: "Multi-Color Neon", value: "neon-multi" }
-        ]
-    },
-    {
-        label: "3D & Pop",
-        options: [
-            { label: "3D Pop", value: "3d" },
-            { label: "Embossed", value: "emboss" },
-            { label: "Chrome Metallic", value: "chrome" },
-            { label: "Gold Foil", value: "gold" }
-        ]
-    },
-    {
-        label: "Artistic",
-        options: [
-            { label: "Glassmorphism", value: "glass" },
-            { label: "Gradient Fill", value: "gradient" },
-            { label: "Fire", value: "fire" },
-            { label: "Frozen Ice", value: "frozen" },
-            { label: "Rainbow", value: "rainbow" },
-            { label: "Reflection", value: "mirror" }
-        ]
-    },
-    {
-        label: "Retro & Stylized",
-        options: [
-            { label: "VHS Glitch", value: "vhs" },
-            { label: "Retro 80s", value: "retro" },
-            { label: "Cyberpunk", value: "cyberpunk" },
-            { label: "Hologram", value: "hologram" },
-            { label: "Comic Book", value: "comic" },
-            { label: "Digital Glitch", value: "glitch-text" }
-        ]
-    }
-];
-
-export const textAnimationGroups = [
-    {
-        label: "Static",
-        options: [
-            { label: "None (Static)", value: "none" }
-        ]
-    },
-    {
-        label: "Subtle",
-        options: [
-            { label: "Pulse", value: "pulse" },
-            { label: "Breathe", value: "breathe" },
-            { label: "Float", value: "float" },
-            { label: "Sway", value: "sway" },
-            { label: "Flicker", value: "flicker" }
-        ]
-    },
-    {
-        label: "Energetic",
-        options: [
-            { label: "Bounce", value: "bounce" },
-            { label: "Shake", value: "shake" },
-            { label: "Wave", value: "wave" },
-            { label: "Wobble", value: "wobble" },
-            { label: "Jello", value: "jello" },
-            { label: "Rubber Band", value: "rubberband" }
-        ]
-    },
-    {
-        label: "Attention",
-        options: [
-            { label: "Heartbeat", value: "heartbeat" },
-            { label: "Flash", value: "flash" },
-            { label: "Tada!", value: "tada" },
-            { label: "Swing", value: "swing" }
-        ]
-    },
-    {
-        label: "Rotation",
-        options: [
-            { label: "Gentle Rotate", value: "rotate" },
-            { label: "Spin", value: "spin" }
-        ]
-    },
-    {
-        label: "Special",
-        options: [
-            { label: "Glitch", value: "glitch" },
-            { label: "Typewriter", value: "typewriter" }
-        ]
-    }
-];
-
-export const transitionGroups = [
-    {
-        label: "Basic",
-        options: [
-            { label: "Instant", value: "none" },
-            { label: "Smooth Fade", value: "fade" }
-        ]
-    },
-    {
-        label: "Slide & Move",
-        options: [
-            { label: "Slide In", value: "slide" },
-            { label: "Float Up", value: "float" },
-            { label: "Drop In", value: "drop" },
-            { label: "Lightspeed", value: "lightspeed" },
-            { label: "Roll In", value: "roll" }
-        ]
-    },
-    {
-        label: "Scale & Transform",
-        options: [
-            { label: "Zoom In", value: "zoom" },
-            { label: "Bounce In", value: "bounce" },
-            { label: "Elastic Pop", value: "elastic" },
-            { label: "Scale + Rotate", value: "scale-rotate" }
-        ]
-    },
-    {
-        label: "Rotation",
-        options: [
-            { label: "Flip In", value: "flip" },
-            { label: "Rotate In", value: "rotate-in" },
-            { label: "Spiral In", value: "spiral" },
-            { label: "Swing In", value: "swing" }
-        ]
-    },
-    {
-        label: "Special",
-        options: [
-            { label: "Motion Blur", value: "blur" },
-            { label: "Shatter In", value: "shatter" },
-            { label: "Typewriter", value: "typewriter" }
-        ]
-    }
-];
-
 const visualTransitionGroups = [
     {
         label: "Visual Transition",
@@ -433,181 +326,6 @@ const visualTransitionGroups = [
         ]
     }
 ];
-
-export const highlightEffectGroups = [
-    {
-        label: "Basic",
-        options: [
-            { label: "None", value: "none" },
-            { label: "Simple Color", value: "color" },
-            { label: "Scale Up", value: "scale" },
-            { label: "Intense Glow", value: "glow" },
-            { label: "Background Box", value: "background" }
-        ]
-    },
-    {
-        label: "Karaoke Standard",
-        options: [
-            { label: "Default (Line/Fill)", value: "karaoke" },
-            { label: "Smooth Transition", value: "karaoke-smooth" },
-            { label: "Smooth Transition White", value: "karaoke-smooth-white" },
-            { label: "Smooth Transition Plus", value: "karaoke-smooth-plus" },
-            { label: "Fill Background", value: "karaoke-fill" },
-            { label: "Outline Only", value: "karaoke-outline" },
-            { label: "Underline", value: "karaoke-underline" },
-            { label: "Shadow", value: "karaoke-shadow" },
-            { label: "Gradient", value: "karaoke-gradient" }
-        ]
-    },
-    {
-        label: "Animations",
-        options: [
-            { label: "Bounce", value: "karaoke-bounce" },
-            { label: "Wave", value: "karaoke-wave" },
-            { label: "Zoom In", value: "karaoke-scale" }
-        ]
-    },
-    {
-        label: "Neon & Glow",
-        options: [
-            { label: "Neon White", value: "karaoke-neon" },
-            { label: "Glow Blue", value: "karaoke-glow-blue" },
-            { label: "Glow Pink", value: "karaoke-glow-pink" },
-            { label: "Multi-Color Neon", value: "karaoke-neon-multi" },
-            { label: "Soft Glow", value: "karaoke-soft-glow" }
-        ]
-    },
-    {
-        label: "3D & Artistic",
-        options: [
-            { label: "3D Pop", value: "karaoke-3d" },
-            { label: "Embossed", value: "karaoke-emboss" },
-            { label: "Chrome Metallic", value: "karaoke-chrome" },
-            { label: "Gold Foil", value: "karaoke-gold" },
-            { label: "Glassmorphism", value: "karaoke-glass" },
-            { label: "Gradient Fill", value: "karaoke-gradient-fill" },
-            { label: "Fire", value: "karaoke-fire" },
-            { label: "Frozen Ice", value: "karaoke-frozen" },
-            { label: "Rainbow", value: "karaoke-rainbow" },
-            { label: "Reflection", value: "karaoke-mirror" }
-        ]
-    },
-    {
-        label: "Retro & Stylized",
-        options: [
-            { label: "VHS Glitch", value: "karaoke-vhs" },
-            { label: "Retro 80s", value: "karaoke-retro" },
-            { label: "Cyberpunk", value: "karaoke-cyberpunk" },
-            { label: "Hologram", value: "karaoke-hologram" },
-            { label: "Comic Book", value: "karaoke-comic" },
-            { label: "Digital Glitch", value: "karaoke-glitch-text" }
-        ]
-    },
-    {
-        label: "Detailed Animations",
-        options: [
-            { label: "Pulse", value: "karaoke-pulse" },
-            { label: "Breathe", value: "karaoke-breathe" },
-            { label: "Float", value: "karaoke-float" },
-            { label: "Sway", value: "karaoke-sway" },
-            { label: "Flicker", value: "karaoke-flicker" },
-            { label: "Shake", value: "karaoke-shake" },
-            { label: "Wobble", value: "karaoke-wobble" },
-            { label: "Jello", value: "karaoke-jello" },
-            { label: "Rubber Band", value: "karaoke-rubberband" },
-            { label: "Heartbeat", value: "karaoke-heartbeat" },
-            { label: "Flash", value: "karaoke-flash" },
-            { label: "Tada!", value: "karaoke-tada" },
-            { label: "Swing", value: "karaoke-swing" },
-            { label: "Gentle Rotate", value: "karaoke-rotate" },
-            { label: "Spin", value: "karaoke-spin" },
-            { label: "Glitch Anim", value: "karaoke-glitch" },
-            { label: "Typewriter", value: "karaoke-typewriter" }
-        ]
-    },
-    {
-        label: "Motion & Transitions",
-        options: [
-            { label: "Smooth Fade", value: "karaoke-fade" },
-            { label: "Slide In", value: "karaoke-slide" },
-            { label: "Drop In", value: "karaoke-drop" },
-            { label: "Lightspeed", value: "karaoke-lightspeed" },
-            { label: "Roll In", value: "karaoke-roll" },
-            { label: "Zoom In", value: "karaoke-zoom" },
-            { label: "Elastic Pop", value: "karaoke-elastic" },
-            { label: "Scale + Rotate", value: "karaoke-scale-rotate" },
-            { label: "Flip In", value: "karaoke-flip" },
-            { label: "Rotate In", value: "karaoke-rotate-in" },
-            { label: "Spiral In", value: "karaoke-spiral" },
-            { label: "Motion Blur", value: "karaoke-blur" },
-            { label: "Shatter", value: "karaoke-shatter" }
-        ]
-    },
-    {
-        label: "Solid Colors",
-        options: [
-            { label: "Blue", value: "karaoke-blue" },
-            { label: "Purple", value: "karaoke-purple" },
-            { label: "Green", value: "karaoke-green" },
-            { label: "Pink", value: "karaoke-pink" },
-            { label: "Cyan", value: "karaoke-cyan" }
-        ]
-    },
-    {
-        label: "Shapes",
-        options: [
-            { label: "Pill Shape", value: "karaoke-pill" },
-            { label: "Square Box", value: "karaoke-box" },
-            { label: "Rounded Box", value: "karaoke-rounded" }
-        ]
-    }
-];
-
-export const deriveHighlightColors = (effect: string): { color: string, bg: string } | null => {
-    let color = '';
-    let bg = '';
-
-    if (effect.includes('blue') || effect.includes('cyan')) {
-        color = effect.includes('cyan') ? '#06b6d4' : '#3b82f6';
-        bg = color;
-    } else if (effect.includes('purple')) {
-        color = '#a855f7';
-        bg = color;
-    } else if (effect.includes('green')) {
-        color = '#22c55e';
-        bg = color;
-    } else if (effect.includes('pink')) {
-        color = '#ec4899';
-        bg = color;
-    } else if (effect === 'karaoke-pill' || effect === 'karaoke-box' || effect === 'karaoke-rounded') {
-        color = '#fb923c';
-        bg = '#fb923c';
-    }
-
-    if (color) {
-        return { color, bg };
-    }
-    return null;
-};
-
-export const applyFontSizeScaleChange = (config: RenderConfig, nextFontSizeScale: number): RenderConfig => {
-    const clampedCurrent = Math.min(3.0, Math.max(0.1, Math.round(nextFontSizeScale * 10) / 10));
-    if (!config.autoSecondaryFontSize) {
-        return {
-            ...config,
-            fontSizeScale: clampedCurrent,
-        };
-    }
-    const baseCurrent = config.fontSizeScale || 1.0;
-    const ratio = config.secondaryFontSizeRatio ?? ((config.secondaryFontSizeScale ?? 1.0) / baseCurrent);
-    const nextSecondary = Math.min(3.0, Math.max(0.1, Math.round(clampedCurrent * ratio * 10) / 10));
-    return {
-        ...config,
-        fontSizeScale: clampedCurrent,
-        secondaryFontSizeScale: nextSecondary,
-        secondaryFontSizeRatio: ratio,
-    };
-};
 
 const backgroundSourceGroups = [
     {
@@ -621,94 +339,6 @@ const backgroundSourceGroups = [
             { label: "Custom Image", value: "image" },
             { label: "Custom Video (Loops)", value: "video" },
             { label: "Three.js 3D Background", value: "threejs" }
-        ]
-    }
-];
-
-export const threejsSceneGroups = [
-    {
-        label: "Classic",
-        options: [
-            { label: "✦ Stars", value: "stars" },
-            { label: "◇ Rotating Cubes", value: "cubes" },
-            { label: "≈ Wireframe Waves", value: "waves" },
-            { label: "● Particle Flow", value: "particles" }
-        ]
-    },
-    {
-        label: "Cosmic",
-        options: [
-            { label: "🌀 Spiral Galaxy", value: "galaxy" },
-            { label: "☁ Cosmic Nebula", value: "nebula" },
-            { label: "🌌 Aurora Borealis", value: "aurora" },
-            { label: "🚀 Warp Speed", value: "warp" },
-            { label: "🌪 Particle Vortex", value: "vortex" }
-        ]
-    },
-    {
-        label: "Sci-Fi",
-        options: [
-            { label: "🧬 DNA Helix", value: "dna" },
-            { label: "▓ Matrix Rain", value: "matrix" },
-            { label: "◎ Saturn Rings", value: "rings" },
-            { label: "🚇 Infinity Tunnel", value: "tunnel" },
-            { label: "🌐 Cyber Grid", value: "cybergrid" },
-            { label: "💎 Geometric Crystals", value: "crystals" }
-        ]
-    }
-];
-
-export const lyricDisplayGroups = [
-    {
-        label: "Display Modes",
-        options: [
-            { label: "Show All (Default)", value: "all" },
-            { label: "Prev & Next (Centered)", value: "previous-next" },
-            { label: "Current & Next", value: "next-only" },
-            { label: "Current Line Only", value: "active-only" },
-            { label: "Current Word Only", value: "word-only" }
-        ]
-    },
-    {
-        label: "Unsynchronized / Static",
-        options: [
-            { label: "Static Full Text", value: "static-all" },
-            { label: "Static Full Text (2 Columns)", value: "static-all-2col" },
-            { label: "Static Full Text (3 Columns)", value: "static-all-3col" },
-            { label: "Compact ( / line, // verse )", value: "static-compact" },
-            { label: "Compact ( , line, . verse + newline )", value: "static-compact-comma" },
-            { label: "Compact ( . line, . verse + newline )", value: "static-compact-dot" },
-            { label: "Compact ( no symbol, . verse + newline )", value: "static-compact-clean" }
-        ]
-    }
-];
-
-export const textCaseOptions = ['none', 'upper', 'lower', 'title', 'sentence', 'invert'];
-
-export const infoStyleGroups = [
-    {
-        label: "Layout Styles",
-        options: [
-            { label: "Classic (Detailed)", value: "classic" },
-            { label: "Modern + Cover", value: "modern_art" },
-            { label: "Circle Cover", value: "circle_art" },
-            { label: "Modern (Text Only)", value: "modern" },
-            { label: "Boxed Cover", value: "box" },
-            { label: "Minimal (Text Only)", value: "minimal" }
-        ]
-    }
-];
-
-export const channelInfoStyleGroups = [
-    {
-        label: "Layout Styles",
-        options: [
-            { label: "Classic (Row)", value: "classic" },
-            { label: "Modern (Col)", value: "modern" },
-            { label: "Minimal (Text Only)", value: "minimal" },
-            { label: "Circle (Avatar)", value: "circle" },
-            { label: "Logo Only", value: "logo" },
-            { label: "Boxed", value: "box" }
         ]
     }
 ];
@@ -978,27 +608,18 @@ interface RenderSettingsProps {
     duration?: number;
     currentTime?: number;
     onSeek?: (time: number) => void;
+    playerAbStart?: number | null;
+    playerAbEnd?: number | null;
+    // Auto Timestamp Prediction (Forced Align) live status & actions
+    hasAudioLoaded?: boolean;
+    hasLyricsLoaded?: boolean;
+    isRawLyricsUnsynced?: boolean;
+    timestampPredictionMeta?: TimestampPredictionMeta | null;
+    onApplyPredictedLyrics?: () => void;
+    onExportPredictedLrc?: () => void;
+    onRerunTimestampPrediction?: () => void;
+    onOpenTranscribeModal?: () => void;
 }
-
-// Generate font options from presets
-const presetFontOptions = Object.values(PRESET_DEFINITIONS)
-    .filter(p => p.fontFamily)
-    .reduce((acc, p) => {
-        if (!acc.find(x => x.value === p.fontFamily)) {
-            let label = p.fontFamily!.split(',')[0].replace(/['"]/g, '');
-            if (label.includes('ui-serif')) label = "Classic Serif";
-            else if (label.includes('ui-monospace')) label = "Monospace";
-            else if (label === 'sans-serif') label = "Default Sans";
-
-            acc.push({ label: `${label} (Preset)`, value: p.fontFamily! });
-        }
-        return acc;
-    }, [] as { label: string; value: string }[]);
-
-export const fullFontGroups = [
-    { label: "Visual Presets", options: presetFontOptions },
-    ...fontGroups
-];
 
 const RenderSettings: React.FC<RenderSettingsProps> = ({
     config,
@@ -1037,6 +658,16 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
     duration = 0,
     currentTime = 0,
     onSeek,
+    playerAbStart = null,
+    playerAbEnd = null,
+    hasAudioLoaded = false,
+    hasLyricsLoaded = false,
+    isRawLyricsUnsynced = false,
+    timestampPredictionMeta = null,
+    onApplyPredictedLyrics,
+    onExportPredictedLrc,
+    onRerunTimestampPrediction,
+    onOpenTranscribeModal,
 }) => {
     const { toast, confirm } = useUI();
     const activeSpecialPreset = getSpecialPreset(preset);
@@ -1207,6 +838,57 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
         });
     };
 
+    const hasPlayerAbRange =
+        (playerAbStart !== null && playerAbStart !== undefined && Number.isFinite(playerAbStart)) ||
+        (playerAbEnd !== null && playerAbEnd !== undefined && Number.isFinite(playerAbEnd));
+
+    const handleApplyPlayerAbRange = () => {
+        if (!hasPlayerAbRange) {
+            toast.info('Set A - B points on the player first.');
+            return;
+        }
+        const rawA = playerAbStart !== null && playerAbStart !== undefined && Number.isFinite(playerAbStart)
+            ? Math.max(0, playerAbStart)
+            : 0;
+        const rawB = playerAbEnd !== null && playerAbEnd !== undefined && Number.isFinite(playerAbEnd)
+            ? Math.max(0, playerAbEnd)
+            : undefined;
+
+        let nextStart = roundToMs(rawA);
+        let nextEnd = rawB !== undefined ? roundToMs(rawB) : undefined;
+
+        if (loadedDuration > 0) {
+            const minGap = Math.min(0.05, loadedDuration);
+            if (nextEnd !== undefined) {
+                if (nextStart > nextEnd) {
+                    const tmp = nextStart;
+                    nextStart = nextEnd;
+                    nextEnd = tmp;
+                }
+                nextStart = roundToMs(Math.min(nextStart, Math.max(0, loadedDuration - minGap)));
+                nextEnd = roundToMs(Math.min(loadedDuration, Math.max(nextStart + minGap, nextEnd)));
+            } else {
+                nextStart = roundToMs(Math.min(nextStart, Math.max(0, loadedDuration - minGap)));
+            }
+        } else if (nextEnd !== undefined && nextStart > nextEnd) {
+            const tmp = nextStart;
+            nextStart = nextEnd;
+            nextEnd = tmp;
+        }
+
+        setConfig({
+            ...config,
+            renderRangeEnabled: true,
+            renderRangeStart: nextStart,
+            renderRangeEnd: nextEnd,
+        });
+        const displayEnd = nextEnd ?? loadedDuration;
+        const fmtRef = Math.max(refDurationForFormat, nextStart, displayEnd);
+        toast.success(
+            `Applied player A - B: ${formatFlexibleTimecode(nextStart, fmtRef)} → ${formatFlexibleTimecode(displayEnd, fmtRef)}`
+        );
+    };
+
     const handleResetRenderRange = () => {
         setConfig({
             ...config,
@@ -1276,6 +958,22 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
     const floatingNotesMediaInputRef = useRef<HTMLInputElement>(null);
     const settingsInputRef = useRef<HTMLInputElement>(null);
     const [importedFileName, setImportedFileName] = useState<string | null>(null);
+    const [randomizeMode, setRandomizeMode] = useState<RandomizeQualityMode>('aesthetic');
+    const [showAestheticDetails, setShowAestheticDetails] = useState<boolean>(false);
+    const [lastRandomStats, setLastRandomStats] = useState<{
+        delta: number;
+        candidatesEvaluated: number;
+    } | null>(null);
+
+    const aestheticAnalysis = useMemo(
+        () => analyzeAestheticScore(config, preset),
+        [config, preset],
+    );
+
+    const enabledRandomizeCount = useMemo(
+        () => RANDOMIZE_TOGGLE_KEYS.filter((k) => config[k] !== false).length,
+        [config],
+    );
 
 
     const handleChange = (key: keyof RenderConfig, value: any) => {
@@ -1476,200 +1174,61 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
     };
 
     const handleRandomSettings = () => {
-        // Helper: pick a random item from an array
-        const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
-        // Helper: collect all option values from grouped option arrays
-        const allValues = (groups: { options: { value: string }[] }[]): string[] =>
-            groups.flatMap(g => g.options.map(o => o.value));
-        // Helper: random float between min/max, rounded to decimals
-        const randFloat = (min: number, max: number, decimals = 2) =>
-            Number((min + Math.random() * (max - min)).toFixed(decimals));
-        // Helper: random hex color
-        const randColor = () => '#' + Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0');
-        // Helper: random gradient
-        const directions = ['to right', 'to left', 'to bottom', 'to top', 'to bottom right', 'to bottom left', 'to top right', 'to top left'];
-        const randGradient = () => `linear-gradient(${pick(directions)}, ${randColor()}, ${randColor()}, ${randColor()})`;
+        if (!hasAnyRandomizeToggleEnabled(config)) {
+            toast.info('Enable at least one Random checkbox first.');
+            return;
+        }
 
-        // Collect all option values from each group
-        const textEffects = allValues(textEffectGroups).filter(v => v !== 'preset');
-        const textAnimations = allValues(textAnimationGroups);
-        const transitions = allValues(transitionGroups);
-        const highlights = allValues(highlightEffectGroups);
-        const bgSources = ['custom', 'color', 'gradient', 'smart-gradient']; // Skip image/video/threejs/timeline (require uploads)
-        const displayModes = allValues(lyricDisplayGroups).filter(v => !v.startsWith('static-')); // Skip static modes
-        const infoStyles = allValues(infoStyleGroups);
-        const channelStyles = allValues(channelInfoStyleGroups);
-        const textCases: string[] = [...textCaseOptions];
-        const positions: ('top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'top-center' | 'bottom-center' | 'left-middle' | 'center-middle' | 'right-middle')[] = ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'top-center', 'bottom-center', 'left-middle', 'center-middle', 'right-middle'];
-        const contentPositions: ('top' | 'center' | 'bottom')[] = ['top', 'center', 'bottom'];
-        const textAligns: ('left' | 'center' | 'right')[] = ['left', 'center', 'right'];
-        const vizTypes = ['bars', 'wave', 'circular', 'particles', 'pulse-ring', 'waveform', 'spectrogram', 'spectrum', 'stereo-field'];
-        const vizColorModes = ['accent', 'gradient', 'custom', 'rainbow'];
-        const vizPositions = ['bottom', 'top', 'full', 'center'];
+        const prevScore = aestheticAnalysis.overall;
+        const result = generateRandomRenderConfigWithAnalysis(config, {
+            mode: randomizeMode,
+            preset,
+        });
 
-        // Collect all built-in font values (skip custom/uploaded)
-        const fontValues = fullFontGroups.flatMap(g => g.options.map(o => o.value));
-
-        // Pick random highlight + derive colors
-        const randomHighlight = pick(highlights);
-        const derivedColors = deriveHighlightColors(randomHighlight);
-        const highlightColor = derivedColors?.color ?? randColor();
-        const highlightBg = derivedColors?.bg ?? randColor();
-
-        // Random background source
-        const randomBgSource = pick(bgSources);
-
-        // Random booleans
-        const randomBool = () => Math.random() > 0.5;
-
-        // Build the random config
-        // Build the random config
-        const randomConfig: RenderConfig = {
-            ...config,
-        };
-
-        // Background
-        if (config.randomizeBackgroundSource !== false) {
-            randomConfig.backgroundSource = randomBgSource as RenderConfig['backgroundSource'];
-            randomConfig.backgroundColor = randColor();
-            randomConfig.backgroundGradient = randGradient();
-        }
-        if (config.randomizeBackgroundEffects !== false) {
-            randomConfig.backgroundBlurStrength = Math.random() > 0.6 ? Math.floor(Math.random() * 25) : 0;
-            randomConfig.enableGradientOverlay = randomBool();
-        }
-        // Typography
-        if (config.randomizeTypographyStyle !== false) {
-            randomConfig.fontFamily = pick(fontValues);
-            randomConfig.fontSizeScale = randFloat(0.6, 2.0);
-            if (config.autoSecondaryFontSize) {
-                const ratio = config.secondaryFontSizeRatio ?? ((config.secondaryFontSizeScale ?? 1.0) / (config.fontSizeScale || 1.0));
-                randomConfig.secondaryFontSizeScale = Math.min(3.0, Math.max(0.1, Math.round(randomConfig.fontSizeScale * ratio * 10) / 10));
-                randomConfig.secondaryFontSizeRatio = ratio;
-            } else {
-                randomConfig.secondaryFontSizeScale = randFloat(0.6, 1.8);
-            }
-            randomConfig.fontColor = randColor();
-            randomConfig.fontWeight = pick(['normal', 'bold']) as 'normal' | 'bold';
-            randomConfig.fontStyle = pick(['normal', 'italic']) as 'normal' | 'italic';
-            randomConfig.textDecoration = pick(['none', 'none', 'none', 'underline', 'line-through']) as 'none' | 'underline' | 'line-through';
-            randomConfig.textCase = pick(textCases) as RenderConfig['textCase'];
-            randomConfig.lyricLineHeight = randFloat(1.0, 2.0);
-            randomConfig.lyricLineSpacing = randFloat(0.5, 2.0);
-            randomConfig.lyricStyleTarget = pick(['active-only', 'all']) as 'active-only' | 'all';
-            randomConfig.textAlign = pick(textAligns);
-            randomConfig.contentPosition = pick(contentPositions);
-            randomConfig.marginTopScale = randFloat(0.5, 2.5);
-            randomConfig.marginBottomScale = randFloat(0.5, 2.5);
-        }
-        // Lyric Display Mode
-        if (config.randomizeLyricDisplayMode !== false) {
-            randomConfig.lyricDisplayMode = pick(displayModes) as RenderConfig['lyricDisplayMode'];
-        }
-        // Text Effect
-        if (config.randomizeTextEffect !== false) {
-            randomConfig.textEffect = pick(textEffects) as RenderConfig['textEffect'];
-        }
-        // Text Animation
-        if (config.randomizeTextAnimation !== false) {
-            randomConfig.textAnimation = pick(textAnimations) as RenderConfig['textAnimation'];
-        }
-        // Transition
-        if (config.randomizeTransitionEffect !== false) {
-            randomConfig.transitionEffect = pick(transitions) as RenderConfig['transitionEffect'];
-        }
-        // Highlight Effect
-        if (config.randomizeHighlightEffect !== false) {
-            randomConfig.highlightEffect = randomHighlight as RenderConfig['highlightEffect'];
-            randomConfig.highlightColor = highlightColor;
-            randomConfig.highlightBackground = highlightBg;
-            randomConfig.useCustomHighlightColors = false;
-        }
-        // Visible Elements
-        if (config.randomizeVisibleElements !== false) {
-            randomConfig.showTitle = randomBool();
-            randomConfig.showArtist = randomBool();
-            randomConfig.showCover = randomBool();
-            randomConfig.showIntro = randomBool();
-            randomConfig.showLyrics = true;
-        }
-        // Intro Settings
-        if (config.randomizeIntroSettings !== false) {
-            randomConfig.introMode = pick(['auto', 'manual']) as 'auto' | 'manual';
-        }
-        // Channel / Watermark
-        if (config.randomizeChannelInfo !== false) {
-            randomConfig.showChannelInfo = Math.random() > 0.7; // 30% chance
-            randomConfig.channelInfoPosition = pick(positions);
-            randomConfig.channelInfoStyle = pick(channelStyles) as RenderConfig['channelInfoStyle'];
-            randomConfig.channelInfoSizeScale = randFloat(0.6, 1.6);
-            randomConfig.channelInfoMarginScale = randFloat(0.5, 2.0);
-            randomConfig.channelInfoFontFamily = pick(fontValues);
-            randomConfig.channelInfoFontWeight = pick(['normal', 'bold']) as 'normal' | 'bold';
-            randomConfig.channelInfoFontStyle = pick(['normal', 'italic']) as 'normal' | 'italic';
-            randomConfig.channelInfoFontColor = randColor();
-        }
-        // Floating Notes / Media
-        if (config.randomizeFloatingNotes !== false) {
-            randomConfig.showFloatingNotes = Math.random() > 0.7; // 30% chance
-            randomConfig.floatingNotesLayout = pick(['text-only', 'media-only', 'media-left-text', 'media-right-text', 'media-top-text', 'media-bottom-text']) as any;
-            randomConfig.floatingNotesPosition = pick(positions) as any;
-            randomConfig.floatingNotesShape = pick(['none', 'sharp', 'rounded']) as any;
-            randomConfig.floatingNotesFillColor = randColor();
-            randomConfig.floatingNotesOutlineColor = randColor();
-            randomConfig.floatingNotesOutlineSize = Math.floor(Math.random() * 5);
-            randomConfig.floatingNotesOpacity = randFloat(0.3, 1.0);
-            randomConfig.floatingNotesMarginScale = randFloat(0.5, 2.0);
-            randomConfig.floatingNotesWidth = Math.floor(150 + Math.random() * 300);
-            randomConfig.floatingNotesHeight = Math.floor(100 + Math.random() * 200);
-            randomConfig.floatingNotesMediaSizeScale = randFloat(0.2, 0.7);
-            randomConfig.floatingNotesFontSizeScale = randFloat(0.8, 1.8);
-            randomConfig.floatingNotesFontFamily = pick(fontValues);
-            randomConfig.floatingNotesFontStyle = pick(['normal', 'italic']) as any;
-            randomConfig.floatingNotesFontWeight = pick(['normal', 'bold']) as any;
-            randomConfig.floatingNotesFontColor = randColor();
-            randomConfig.floatingNotesTextAlign = pick(['left', 'center', 'right']) as any;
-        }
-        // Song Info Design
-        if (config.randomizeSongInfoDesign !== false) {
-            randomConfig.infoPosition = pick(positions);
-            randomConfig.infoStyle = pick(infoStyles) as RenderConfig['infoStyle'];
-            randomConfig.infoMarginScale = randFloat(0.5, 2.0);
-            randomConfig.infoSizeScale = randFloat(0.6, 1.6);
-            randomConfig.infoFontFamily = pick(fontValues);
-            randomConfig.infoFontWeight = pick(['normal', 'bold']) as 'normal' | 'bold';
-            randomConfig.infoFontStyle = pick(['normal', 'italic']) as 'normal' | 'italic';
-            randomConfig.infoFontColor = randColor();
-        }
-        // Visual Transition
-        if (config.randomizeVisualTransition !== false) {
-            randomConfig.visualTransitionType = pick(['none', 'crossfade', 'fade-to-black']) as RenderConfig['visualTransitionType'];
-            randomConfig.visualTransitionDuration = randFloat(0.5, 2.0);
-        }
-        // Audio Visualizer
-        if (config.randomizeAudioVisualizer !== false) {
-            randomConfig.showVisualization = Math.random() > 0.6; // 40% chance
-            randomConfig.visualizationType = pick(vizTypes) as RenderConfig['visualizationType'];
-            randomConfig.visualizationColorMode = pick(vizColorModes) as RenderConfig['visualizationColorMode'];
-            randomConfig.visualizationColor1 = randColor();
-            randomConfig.visualizationColor2 = randColor();
-            randomConfig.visualizationOpacity = randFloat(0.3, 1.0);
-            randomConfig.visualizationPosition = pick(vizPositions) as RenderConfig['visualizationPosition'];
-            randomConfig.visualizationSensitivity = randFloat(0.5, 3.0);
-            randomConfig.visualizationBarCount = Math.floor(16 + Math.random() * 112); // 16-128
-        }
-        // Keep render mode & A-B time range unchanged
-        randomConfig.renderMode = config.renderMode;
-        randomConfig.renderRangeEnabled = config.renderRangeEnabled;
-        randomConfig.renderRangeStart = config.renderRangeStart;
-        randomConfig.renderRangeEnd = config.renderRangeEnd;
-        // Intro
-        randomConfig.introText = config.introText;
-        randomConfig.introMode = config.introMode;
-
-        setConfig(randomConfig);
+        setConfig(result.config);
         setPreset('custom');
-        toast.success('🎲 Random settings generated!');
+        setLastRandomStats({
+            delta: result.analysis.overall - prevScore,
+            candidatesEvaluated: result.candidatesEvaluated,
+        });
+
+        toast.success(
+            `🎲 Randomized! Aesthetic: ${result.analysis.overall}/100 (${result.analysis.grade} · ${result.analysis.verdict})`,
+            { id: 'random-settings' },
+        );
+    };
+
+    const handleBoostAestheticScore = () => {
+        if (!hasAnyRandomizeToggleEnabled(config)) {
+            toast.info('Enable at least one Random checkbox to optimize.');
+            return;
+        }
+
+        const prevScore = aestheticAnalysis.overall;
+        const result = generateRandomRenderConfigWithAnalysis(config, {
+            mode: 'aesthetic',
+            preset,
+            targetMinScore: prevScore,
+            candidateCount: 40,
+        });
+
+        if (result.analysis.overall > prevScore) {
+            setConfig(result.config);
+            setPreset('custom');
+            setLastRandomStats({
+                delta: result.analysis.overall - prevScore,
+                candidatesEvaluated: result.candidatesEvaluated,
+            });
+            toast.success(
+                `✨ Aesthetic boosted: ${prevScore} → ${result.analysis.overall}/100 (${result.analysis.grade})`,
+                { id: 'random-settings' },
+            );
+        } else {
+            toast.info(
+                `Already near peak aesthetic score (${prevScore}/100) for the active Random toggles.`,
+                { id: 'random-settings' },
+            );
+        }
     };
 
     const handleReset = async () => {
@@ -1710,6 +1269,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
             if (infoFontInputRef.current) infoFontInputRef.current.value = '';
 
             setImportedFileName(null);
+            setLastRandomStats(null);
             toast.success('All settings have been reset to default.');
         }
     };
@@ -1755,7 +1315,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
         //   'CustomFont'  → uploaded file for lyrics     (real name = customFontName)
         //   'ChannelFont' → uploaded file for watermark  (real name = customChannelFontName)
         //   'InfoFont'    → uploaded file for song-info  (real name = customInfoFontName)
-        // Locally bundled WOFF2 fonts (58 built-in families) work 100% offline.
+        // Locally bundled WOFF2 fonts (68 built-in families) work 100% offline.
         // External Google Fonts loaded via GoogleFontLoader require internet on the target machine.
         type FontNote = {
             slot: string;
@@ -1854,6 +1414,8 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
             visualizationSensitivity: fix(config.visualizationSensitivity, 4),
             ...(config.renderRangeStart !== undefined && { renderRangeStart: fix(config.renderRangeStart, 3) }),
             ...(config.renderRangeEnd !== undefined && { renderRangeEnd: fix(config.renderRangeEnd, 3) }),
+            ...(config.timestampPredictSensitivity !== undefined && { timestampPredictSensitivity: fix(config.timestampPredictSensitivity, 3) }),
+            ...(config.timestampPredictLeadOffset !== undefined && { timestampPredictLeadOffset: fix(config.timestampPredictLeadOffset, 3) }),
             // ── Font family keys with inline "comment" companions ─────────────
             // __note_ fields are JSON pseudo-comments (stripped on import).
             // They make the file self-explanatory when opened in a text editor.
@@ -2234,6 +1796,32 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                         newConfig.renderRangeEnd = undefined;
                     }
 
+                    // Validate Auto Timestamp Prediction (Forced Align)
+                    newConfig.autoPredictTimestamps = Boolean(newConfig.autoPredictTimestamps);
+                    if (!newConfig.timestampPredictScope || !['unsynced-only', 'unsynced-and-words', 'force-all'].includes(newConfig.timestampPredictScope)) {
+                        newConfig.timestampPredictScope = 'unsynced-only';
+                    }
+                    if (!newConfig.timestampPredictProfile || !['auto', 'music', 'speech'].includes(newConfig.timestampPredictProfile)) {
+                        newConfig.timestampPredictProfile = 'auto';
+                    }
+                    if (!newConfig.timestampPredictGranularity || !['word', 'line'].includes(newConfig.timestampPredictGranularity)) {
+                        newConfig.timestampPredictGranularity = 'word';
+                    }
+                    if (newConfig.timestampPredictSensitivity !== undefined && Number.isFinite(Number(newConfig.timestampPredictSensitivity))) {
+                        newConfig.timestampPredictSensitivity = Math.min(1.0, Math.max(0.1, Number(newConfig.timestampPredictSensitivity)));
+                    } else {
+                        newConfig.timestampPredictSensitivity = 0.5;
+                    }
+                    if (newConfig.timestampPredictLeadOffset !== undefined && Number.isFinite(Number(newConfig.timestampPredictLeadOffset))) {
+                        newConfig.timestampPredictLeadOffset = Math.min(1.0, Math.max(-1.0, Math.round(Number(newConfig.timestampPredictLeadOffset) * 100) / 100));
+                    } else {
+                        newConfig.timestampPredictLeadOffset = -0.05;
+                    }
+                    newConfig.timestampPredictRespectStructure =
+                        newConfig.timestampPredictRespectStructure !== undefined
+                            ? Boolean(newConfig.timestampPredictRespectStructure)
+                            : true;
+
                     // Auto-activate any remote Google Fonts referenced in the imported config
                     const importedRemoteGoogleFonts: string[] = [];
                     for (const fontCss of [
@@ -2424,59 +2012,278 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                                 <Download size={13} /> Export
                             </button>
                         </div>
-                        {/* Random Settings row */}
-                        <div className="px-3 py-2.5 border-b border-white/5 space-y-2.5">
-                            <div className="flex items-center gap-3">
-                                <div className="flex-1 min-w-0">
-                                    <p className="text-xs font-semibold text-zinc-200">Random Settings</p>
-                                    <p className="text-[10px] text-zinc-500">Generate random visual settings</p>
+                        {/* Random Settings + Aesthetic Score Analyzer row */}
+                        {(() => {
+                            const gradeBadgeStyles: Record<AestheticGrade, string> = {
+                                S: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+                                A: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
+                                B: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
+                                C: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+                                D: 'bg-red-500/20 text-red-300 border-red-500/40',
+                            };
+                            const gradeBarStyles: Record<AestheticGrade, string> = {
+                                S: 'from-emerald-500 to-teal-400',
+                                A: 'from-purple-500 to-fuchsia-400',
+                                B: 'from-sky-500 to-cyan-400',
+                                C: 'from-amber-500 to-yellow-400',
+                                D: 'from-red-500 to-orange-400',
+                            };
+                            const getBarColor = (score: number) =>
+                                score >= 85
+                                    ? 'bg-emerald-400'
+                                    : score >= 70
+                                        ? 'bg-purple-400'
+                                        : score >= 52
+                                            ? 'bg-amber-400'
+                                            : 'bg-red-400';
+
+                            return (
+                                <div className="px-3 py-2.5 border-b border-white/5 space-y-2.5">
+                                    <div className="flex items-center gap-2.5">
+                                        <div className="flex-1 min-w-0">
+                                            <div className="flex items-center gap-1.5">
+                                                <p className="text-xs font-semibold text-zinc-200">Random Settings</p>
+                                                <span
+                                                    className="px-1.5 py-0.5 rounded bg-zinc-900/80 border border-white/10 text-[9px] font-mono text-zinc-400"
+                                                    title={`${enabledRandomizeCount} of ${RANDOMIZE_TOGGLE_KEYS.length} sections enabled for randomization`}
+                                                >
+                                                    {enabledRandomizeCount}/{RANDOMIZE_TOGGLE_KEYS.length}
+                                                </span>
+                                            </div>
+                                            <p className="text-[10px] text-zinc-500 truncate">
+                                                {randomizeMode === 'aesthetic'
+                                                    ? 'Smart aesthetic tournament (28x)'
+                                                    : randomizeMode === 'balanced'
+                                                        ? 'Balanced creative mix (14x)'
+                                                        : 'Unrestricted pure chaos (1x)'}
+                                            </p>
+                                        </div>
+                                        <button
+                                            onClick={handleRandomSettings}
+                                            disabled={enabledRandomizeCount === 0}
+                                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-600/25 hover:bg-purple-600/45 border border-purple-500/35 text-purple-200 hover:text-white text-xs font-semibold transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                                            title="Generate random visual settings and analyze aesthetic score"
+                                        >
+                                            <Shuffle size={13} /> Randomize
+                                        </button>
+                                    </div>
+
+                                    {/* Randomize Quality Mode Selector */}
+                                    <div className="grid grid-cols-3 gap-1 bg-zinc-900/70 p-1 rounded-lg border border-white/5">
+                                        {([
+                                            { id: 'aesthetic', label: 'Smart ✨', tip: 'Evaluates 28 harmonious candidates & picks top aesthetic score' },
+                                            { id: 'balanced', label: 'Balanced', tip: 'Evaluates 14 candidates mixing bold variety with readability' },
+                                            { id: 'chaos', label: 'Chaos', tip: 'Classic pure random with no aesthetic filtering' },
+                                        ] as const).map((m) => (
+                                            <button
+                                                key={m.id}
+                                                type="button"
+                                                onClick={() => setRandomizeMode(m.id)}
+                                                title={m.tip}
+                                                className={`py-1 px-1.5 rounded-md text-[10px] font-semibold transition-all ${
+                                                    randomizeMode === m.id
+                                                        ? 'bg-purple-600/50 text-white border border-purple-400/40 shadow-sm'
+                                                        : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                                                }`}
+                                            >
+                                                {m.label}
+                                            </button>
+                                        ))}
+                                    </div>
+
+                                    {/* Live Aesthetic Score Meter & Expandable Breakdown */}
+                                    <div className="rounded-lg bg-zinc-900/75 border border-white/10 overflow-hidden">
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowAestheticDetails((prev) => !prev)}
+                                            aria-expanded={showAestheticDetails}
+                                            className="w-full px-2.5 py-2 text-left hover:bg-white/5 transition-colors space-y-1.5"
+                                            title="Click to inspect detailed Aesthetic Score breakdown"
+                                        >
+                                            <div className="flex items-center justify-between gap-2">
+                                                <div className="flex items-center gap-1.5 min-w-0">
+                                                    <span
+                                                        className={`w-5 h-5 rounded text-[10px] font-extrabold font-mono border flex items-center justify-center shrink-0 ${gradeBadgeStyles[aestheticAnalysis.grade]}`}
+                                                    >
+                                                        {aestheticAnalysis.grade}
+                                                    </span>
+                                                    <span className="text-[11px] font-bold text-zinc-100 font-mono">
+                                                        {aestheticAnalysis.overall}
+                                                        <span className="text-[9px] text-zinc-500 font-normal">/100</span>
+                                                    </span>
+                                                    <span className="text-[10px] text-zinc-300 font-medium truncate">
+                                                        {aestheticAnalysis.verdict}
+                                                    </span>
+                                                    {lastRandomStats && lastRandomStats.delta !== 0 && (
+                                                        <span
+                                                            className={`px-1 py-0.5 rounded text-[9px] font-mono font-bold shrink-0 ${
+                                                                lastRandomStats.delta > 0
+                                                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                                                    : 'bg-amber-500/15 text-amber-300'
+                                                            }`}
+                                                            title="Score change from previous settings"
+                                                        >
+                                                            {lastRandomStats.delta > 0
+                                                                ? `+${lastRandomStats.delta}`
+                                                                : lastRandomStats.delta}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <span className="inline-flex items-center gap-1 text-[10px] text-purple-300/90 font-medium shrink-0">
+                                                    <span>Analyze</span>
+                                                    <ChevronDown
+                                                        size={12}
+                                                        className={`transition-transform duration-200 ${showAestheticDetails ? 'rotate-180' : ''}`}
+                                                    />
+                                                </span>
+                                            </div>
+                                            <div className="w-full h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                                                <div
+                                                    className={`h-full rounded-full bg-gradient-to-r ${gradeBarStyles[aestheticAnalysis.grade]} transition-all duration-300`}
+                                                    style={{ width: `${aestheticAnalysis.overall}%` }}
+                                                />
+                                            </div>
+                                        </button>
+
+                                        {showAestheticDetails && (
+                                            <div className="px-2.5 pb-2.5 pt-2 border-t border-white/5 space-y-2.5 animate-in fade-in slide-in-from-top-1 duration-150">
+                                                {/* Quick Technical Metrics */}
+                                                <div className="flex items-center justify-between text-[9px] text-zinc-400 font-mono bg-zinc-950/50 px-2 py-1 rounded border border-white/5">
+                                                    <span>WCAG {aestheticAnalysis.contrastRatio.toFixed(1)}:1</span>
+                                                    <span className="text-zinc-600">•</span>
+                                                    <span className="truncate">{aestheticAnalysis.harmonyType}</span>
+                                                    {lastRandomStats && lastRandomStats.candidatesEvaluated > 1 && (
+                                                        <>
+                                                            <span className="text-zinc-600">•</span>
+                                                            <span className="text-purple-300">
+                                                                Top/{lastRandomStats.candidatesEvaluated}
+                                                            </span>
+                                                        </>
+                                                    )}
+                                                </div>
+
+                                                {/* 4 Sub-Score Category Bars */}
+                                                <div className="grid grid-cols-2 gap-1.5">
+                                                    {(
+                                                        [
+                                                            aestheticAnalysis.categories.contrast,
+                                                            aestheticAnalysis.categories.harmony,
+                                                            aestheticAnalysis.categories.typography,
+                                                            aestheticAnalysis.categories.balance,
+                                                        ] as const
+                                                    ).map((cat) => (
+                                                        <div
+                                                            key={cat.key}
+                                                            className="bg-zinc-800/50 border border-white/5 rounded-md p-1.5 space-y-1"
+                                                        >
+                                                            <div className="flex items-center justify-between gap-1">
+                                                                <span className="text-[10px] font-semibold text-zinc-300">
+                                                                    {cat.label}
+                                                                </span>
+                                                                <span className="text-[10px] font-mono font-bold text-zinc-200">
+                                                                    {cat.score}
+                                                                </span>
+                                                            </div>
+                                                            <div className="w-full h-1 rounded-full bg-zinc-900 overflow-hidden">
+                                                                <div
+                                                                    className={`h-full rounded-full ${getBarColor(cat.score)} transition-all duration-300`}
+                                                                    style={{ width: `${cat.score}%` }}
+                                                                />
+                                                            </div>
+                                                            <p className="text-[9px] text-zinc-500 truncate" title={cat.summary}>
+                                                                {cat.summary}
+                                                            </p>
+                                                        </div>
+                                                    ))}
+                                                </div>
+
+                                                {/* Diagnostic Insights */}
+                                                {aestheticAnalysis.insights.length > 0 && (
+                                                    <div className="space-y-1">
+                                                        {aestheticAnalysis.insights.map((item, idx) => (
+                                                            <div
+                                                                key={`${item.category}-${idx}`}
+                                                                className="flex items-start gap-1.5 text-[10px] leading-snug"
+                                                            >
+                                                                {item.type === 'warning' ? (
+                                                                    <AlertTriangle size={11} className="text-amber-400 shrink-0 mt-0.5" />
+                                                                ) : item.type === 'tip' ? (
+                                                                    <Info size={11} className="text-sky-400 shrink-0 mt-0.5" />
+                                                                ) : (
+                                                                    <CheckCircle2 size={11} className="text-emerald-400 shrink-0 mt-0.5" />
+                                                                )}
+                                                                <span
+                                                                    className={
+                                                                        item.type === 'warning'
+                                                                            ? 'text-amber-200/90'
+                                                                            : item.type === 'tip'
+                                                                                ? 'text-zinc-300'
+                                                                                : 'text-emerald-200/90'
+                                                                    }
+                                                                >
+                                                                    {item.message}
+                                                                </span>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                )}
+
+                                                {/* Optimize / Reroll Higher Action */}
+                                                <button
+                                                    type="button"
+                                                    onClick={handleBoostAestheticScore}
+                                                    disabled={enabledRandomizeCount === 0}
+                                                    className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md bg-gradient-to-r from-purple-600/30 to-emerald-600/25 hover:from-purple-600/50 hover:to-emerald-600/40 border border-purple-400/30 text-[10px] font-semibold text-purple-100 hover:text-white transition-all active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed"
+                                                    title="Search 40 aesthetic candidates to beat the current score using checked Random sections"
+                                                >
+                                                    <Sparkles size={11} className="text-emerald-300" />
+                                                    <span>Boost Aesthetic Score</span>
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* Section Checkbox Presets */}
+                                    <div className="flex flex-wrap gap-1.5">
+                                        <button
+                                            onClick={handleRandomizeSelectAll}
+                                            className="px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[10px] text-zinc-300 hover:text-white transition-colors"
+                                            title="Check all random toggles"
+                                        >
+                                            All
+                                        </button>
+                                        <button
+                                            onClick={handleRandomizeSelectNone}
+                                            className="px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[10px] text-zinc-300 hover:text-white transition-colors"
+                                            title="Uncheck all random toggles"
+                                        >
+                                            None
+                                        </button>
+                                        <button
+                                            onClick={handleRandomizeSelectTypography}
+                                            className="px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[10px] text-zinc-300 hover:text-white transition-colors"
+                                            title="Typography & style + text/visual effects only"
+                                        >
+                                            Lyrics
+                                        </button>
+                                        <button
+                                            onClick={handleRandomizeSelectStyleEffect}
+                                            className="px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[10px] text-zinc-300 hover:text-white transition-colors"
+                                            title="Background, visualizer, highlight, visible elements, text & transition effects"
+                                        >
+                                            Style | FX
+                                        </button>
+                                        <button
+                                            onClick={handleRandomizeInvertSelection}
+                                            className="px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[10px] text-zinc-300 hover:text-white transition-colors"
+                                            title="Invert current checkbox selection"
+                                        >
+                                            Invert
+                                        </button>
+                                    </div>
                                 </div>
-                                <button
-                                    onClick={handleRandomSettings}
-                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/40 border border-purple-500/30 text-purple-300 hover:text-purple-100 text-xs font-semibold transition-all active:scale-95 shrink-0"
-                                    title="Generate random visual settings"
-                                >
-                                    <Shuffle size={13} /> Randomize
-                                </button>
-                            </div>
-                            <div className="flex flex-wrap gap-1.5">
-                                <button
-                                    onClick={handleRandomizeSelectAll}
-                                    className="px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[10px] text-zinc-300 hover:text-white transition-colors"
-                                    title="Check all random toggles"
-                                >
-                                    All
-                                </button>
-                                <button
-                                    onClick={handleRandomizeSelectNone}
-                                    className="px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[10px] text-zinc-300 hover:text-white transition-colors"
-                                    title="Uncheck all random toggles"
-                                >
-                                    None
-                                </button>
-                                <button
-                                    onClick={handleRandomizeSelectTypography}
-                                    className="px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[10px] text-zinc-300 hover:text-white transition-colors"
-                                    title="Typography & style + text/visual effects only"
-                                >
-                                    Lyrics
-                                </button>
-                                <button
-                                    onClick={handleRandomizeSelectStyleEffect}
-                                    className="px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[10px] text-zinc-300 hover:text-white transition-colors"
-                                    title="Background, visualizer, highlight, visible elements, text & transition effects"
-                                >
-                                    Style | FX
-                                </button>
-                                <button
-                                    onClick={handleRandomizeInvertSelection}
-                                    className="px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[10px] text-zinc-300 hover:text-white transition-colors"
-                                    title="Invert current checkbox selection"
-                                >
-                                    Invert
-                                </button>
-                            </div>
-                        </div>
+                            );
+                        })()}
                         {/* Reset row */}
                         <div className="flex items-center gap-3 px-3 py-2.5">
                             <div className="flex-1 min-w-0">
@@ -3389,6 +3196,425 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                 </section>
                 </>
                 )}
+
+                {/* Auto Timestamp Prediction (Acoustic Forced Alignment) */}
+                <section className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-bold text-zinc-500 uppercase tracking-wider flex items-center gap-2 min-w-0">
+                            <Cpu size={14} className="text-purple-400 shrink-0" />
+                            <span className="truncate">Timestamp Prediction</span>
+                        </h3>
+                        <span className="px-1.5 py-0.5 rounded bg-purple-500/15 border border-purple-500/30 text-[9px] font-mono font-bold text-purple-300 shrink-0">
+                            FORCED ALIGN
+                        </span>
+                    </div>
+
+                    <div className="bg-zinc-800/30 border border-white/5 rounded-lg p-3 space-y-3">
+                        {/* Master On/Off Toggle */}
+                        <div className="flex items-center justify-between gap-2">
+                            <label
+                                htmlFor="auto-predict-timestamps"
+                                className="flex flex-col min-w-0 cursor-pointer select-none"
+                            >
+                                <span className="text-xs text-zinc-200 font-medium leading-tight">
+                                    Auto Predict Timestamps
+                                </span>
+                                <span className="text-[10px] text-zinc-500 leading-snug mt-0.5">
+                                    Offline acoustic forced-alignment from audio + unsynced text
+                                </span>
+                            </label>
+                            <div className="relative inline-flex items-center cursor-pointer shrink-0">
+                                <input
+                                    type="checkbox"
+                                    id="auto-predict-timestamps"
+                                    name="auto-predict-timestamps"
+                                    aria-label="Enable Auto Timestamp Prediction"
+                                    checked={config.autoPredictTimestamps ?? false}
+                                    onChange={(e) => handleChange('autoPredictTimestamps', e.target.checked)}
+                                    className="sr-only peer"
+                                />
+                                <label
+                                    htmlFor="auto-predict-timestamps"
+                                    className="w-8 h-4 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-purple-600 block cursor-pointer"
+                                />
+                            </div>
+                        </div>
+
+                        {/* Contextual hint when OFF and unsynced lyrics are currently loaded */}
+                        {!config.autoPredictTimestamps && isRawLyricsUnsynced && hasAudioLoaded && (
+                            <div className="flex items-start gap-2 px-2.5 py-2 rounded-md bg-purple-500/10 border border-purple-500/25 text-[10px] text-purple-200/90 leading-snug">
+                                <Sparkles size={12} className="text-purple-300 shrink-0 mt-0.5" />
+                                <span>
+                                    Unsynced lyrics detected! Turn this ON to automatically predict line &amp; karaoke word timestamps from the audio.
+                                </span>
+                            </div>
+                        )}
+
+                        {config.autoPredictTimestamps && (
+                            <div className="space-y-3 pt-2 border-t border-white/5 animate-in slide-in-from-top-1 fade-in duration-200">
+                                {/* Live Alignment Status & Diagnostics */}
+                                {(() => {
+                                    const meta = timestampPredictionMeta;
+                                    const fmtMini = (sec: number) => {
+                                        const s = Math.max(0, sec || 0);
+                                        const m = Math.floor(s / 60);
+                                        const r = Math.floor(s % 60);
+                                        return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+                                    };
+
+                                    if (!hasAudioLoaded || !hasLyricsLoaded) {
+                                        return (
+                                            <div className="px-2.5 py-2 rounded-md bg-zinc-900/70 border border-white/5 text-[10px] text-zinc-400 flex items-center gap-2">
+                                                <Info size={12} className="text-sky-400 shrink-0" />
+                                                <span>
+                                                    {!hasAudioLoaded && !hasLyricsLoaded
+                                                        ? 'Load audio and unsynced lyrics/subtitles (.txt / .lrc / USLT) to predict timestamps.'
+                                                        : !hasAudioLoaded
+                                                            ? 'Load an audio/video file to analyze vocal timing.'
+                                                            : 'Load unsynced lyrics or subtitles text to align with this audio.'}
+                                                </span>
+                                            </div>
+                                        );
+                                    }
+
+                                    if (meta?.status === 'analyzing') {
+                                        return (
+                                            <div className="px-2.5 py-2 rounded-md bg-purple-500/10 border border-purple-500/25 text-[10px] text-purple-200 flex items-center gap-2">
+                                                <Loader2 size={12} className="animate-spin text-purple-300 shrink-0" />
+                                                <span>Analyzing vocal formants &amp; aligning phrases (Viterbi DP)...</span>
+                                            </div>
+                                        );
+                                    }
+
+                                    if (meta?.status === 'error') {
+                                        return (
+                                            <div className="px-2.5 py-2 rounded-md bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-200 flex items-start gap-2">
+                                                <AlertTriangle size={12} className="text-amber-400 shrink-0 mt-0.5" />
+                                                <span>{meta.note || 'Could not predict timestamps for this track.'}</span>
+                                            </div>
+                                        );
+                                    }
+
+                                    if (meta?.status === 'skipped-synced') {
+                                        return (
+                                            <div className="px-2.5 py-2 rounded-md bg-zinc-900/75 border border-white/10 space-y-2">
+                                                <div className="flex items-start gap-1.5 text-[10px] text-zinc-300 leading-snug">
+                                                    <CheckCircle2 size={12} className="text-emerald-400 shrink-0 mt-0.5" />
+                                                    <span>{meta.note || 'Loaded lyrics already contain timestamps.'}</span>
+                                                </div>
+                                                <div className="flex gap-1.5">
+                                                    {meta.isPreviouslyPredicted && onRerunTimestampPrediction ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={onRerunTimestampPrediction}
+                                                            className="flex-1 flex items-center justify-center gap-1 px-2 py-1 rounded bg-purple-600/25 hover:bg-purple-600/40 border border-purple-500/35 text-[10px] font-semibold text-purple-200 transition-colors"
+                                                            title="Re-predict timestamps from the current audio track"
+                                                        >
+                                                            <RefreshCw size={10} /> Re-Align to Current Audio
+                                                        </button>
+                                                    ) : (
+                                                        (config.timestampPredictScope ?? 'unsynced-only') === 'unsynced-only' && (
+                                                            <>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleChange('timestampPredictScope', 'unsynced-and-words')}
+                                                                    className="flex-1 px-2 py-1 rounded bg-purple-600/25 hover:bg-purple-600/40 border border-purple-500/35 text-[10px] font-semibold text-purple-200 transition-colors"
+                                                                >
+                                                                    + Add Word Sync
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleChange('timestampPredictScope', 'force-all')}
+                                                                    className="flex-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[10px] font-semibold text-zinc-300 transition-colors"
+                                                                >
+                                                                    Force Re-Align
+                                                                </button>
+                                                            </>
+                                                        )
+                                                    )}
+                                                </div>
+                                            </div>
+                                        );
+                                    }
+
+                                    if (meta?.status === 'ready') {
+                                        const confColor =
+                                            meta.confidence >= 70
+                                                ? 'text-emerald-300 bg-emerald-500/15 border-emerald-500/35'
+                                                : meta.confidence >= 45
+                                                    ? 'text-amber-300 bg-amber-500/15 border-amber-500/35'
+                                                    : 'text-red-300 bg-red-500/15 border-red-500/35';
+                                        const barColor =
+                                            meta.confidence >= 70
+                                                ? 'from-emerald-500 to-teal-400'
+                                                : meta.confidence >= 45
+                                                    ? 'from-amber-500 to-yellow-400'
+                                                    : 'from-red-500 to-orange-400';
+
+                                        return (
+                                            <div className="rounded-lg bg-zinc-900/80 border border-purple-500/25 p-2.5 space-y-2">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <div className="flex items-center gap-1.5 min-w-0">
+                                                        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-bold ${confColor}`}>
+                                                            {meta.confidence}%
+                                                        </span>
+                                                        <span className="text-[10px] font-semibold text-zinc-200 truncate">
+                                                            {meta.mode === 'upgraded-words' ? 'Word Sync Active' : 'Predicted Active'}
+                                                        </span>
+                                                    </div>
+                                                    <span className="text-[9px] font-mono text-zinc-500 shrink-0">
+                                                        {meta.effectiveProfile === 'speech' ? 'Speech' : 'Music'} · {meta.computeTimeMs}ms
+                                                    </span>
+                                                </div>
+
+                                                <div className="w-full h-1 rounded-full bg-zinc-800 overflow-hidden">
+                                                    <div
+                                                        className={`h-full rounded-full bg-gradient-to-r ${barColor} transition-all duration-300`}
+                                                        style={{ width: `${meta.confidence}%` }}
+                                                    />
+                                                </div>
+
+                                                <div className="grid grid-cols-3 gap-1 text-[9px] font-mono text-zinc-400 bg-zinc-950/60 rounded p-1.5 border border-white/5 text-center">
+                                                    <div title="Aligned lines and karaoke words">
+                                                        <span className="text-zinc-200 font-bold">{meta.lineCount}L</span>
+                                                        {meta.wordCount > 0 && <span className="text-zinc-500"> · {meta.wordCount}W</span>}
+                                                    </div>
+                                                    <div title="Detected vocal start to end span">
+                                                        <span className="text-purple-300">{fmtMini(meta.introSec)}–{fmtMini(meta.outroStartSec)}</span>
+                                                    </div>
+                                                    <div title="Detected active vocal coverage">
+                                                        <span className="text-zinc-200">{meta.vocalCoveragePct}%</span>
+                                                        <span className="text-zinc-500"> voc</span>
+                                                    </div>
+                                                </div>
+
+                                                {meta.note && (
+                                                    <p className="text-[9px] text-amber-200/80 leading-snug">{meta.note}</p>
+                                                )}
+
+                                                <div className="flex gap-1.5 pt-0.5">
+                                                    {onApplyPredictedLyrics && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={onApplyPredictedLyrics}
+                                                            className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-md bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/35 text-[10px] font-semibold text-emerald-200 hover:text-white transition-colors"
+                                                            title="Bake predicted timestamps into the current track & playlist permanently"
+                                                        >
+                                                            <Check size={11} /> Apply
+                                                        </button>
+                                                    )}
+                                                    {onExportPredictedLrc && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={onExportPredictedLrc}
+                                                            className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-md bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/30 text-[10px] font-semibold text-blue-200 hover:text-white transition-colors"
+                                                            title="Download predicted timestamps as an LRC / Enhanced LRC file"
+                                                        >
+                                                            <Download size={11} /> .LRC
+                                                        </button>
+                                                    )}
+                                                    {onRerunTimestampPrediction && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={onRerunTimestampPrediction}
+                                                            className="px-2 py-1.5 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-300 hover:text-white transition-colors"
+                                                            title="Re-run acoustic alignment"
+                                                        >
+                                                            <RefreshCw size={11} />
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        );
+                                    }
+
+                                    return null;
+                                })()}
+
+                                {/* Scope Selector */}
+                                <div className="space-y-1.5">
+                                    <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Target Scope</span>
+                                    <div className="grid grid-cols-3 gap-1 bg-zinc-800 p-1 rounded-lg border border-white/5">
+                                        {([
+                                            { id: 'unsynced-only', label: 'Unsynced', tip: 'Only predict when loaded lyrics/subs have no timestamps' },
+                                            { id: 'unsynced-and-words', label: '+ Word Sync', tip: 'Predict unsynced lyrics AND upgrade line-only synced lyrics with acoustic word-level karaoke' },
+                                            { id: 'force-all', label: 'Force All', tip: 'Ignore existing timestamps and predict all lines & words from scratch' },
+                                        ] as const).map((opt) => (
+                                            <button
+                                                key={opt.id}
+                                                type="button"
+                                                onClick={() => handleChange('timestampPredictScope', opt.id)}
+                                                title={opt.tip}
+                                                className={`py-1.5 px-1 rounded-md text-[10px] font-semibold transition-all ${(config.timestampPredictScope ?? 'unsynced-only') === opt.id
+                                                    ? 'bg-purple-600 text-white shadow-sm'
+                                                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                                                    }`}
+                                            >
+                                                {opt.label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                {/* Acoustic Profile Selector */}
+                                <div className="space-y-1.5">
+                                    <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Audio Profile</span>
+                                    <div className="grid grid-cols-3 gap-1 bg-zinc-800 p-1 rounded-lg border border-white/5">
+                                        {([
+                                            { id: 'auto', label: 'Auto', tip: 'Auto-detects Music vs Speech from silence floor & bass ratio' },
+                                            { id: 'music', label: 'Music', tip: 'Uses vocal formants (220–3400Hz), harmonicity, syllabic modulation & center-channel isolation to skip intros/solos' },
+                                            { id: 'speech', label: 'Speech', tip: 'Optimized for dialogue, podcasts, audiobooks & acapella with sharp silence detection' },
+                                        ] as const).map((opt) => (
+                                            <button
+                                                key={opt.id}
+                                                type="button"
+                                                onClick={() => handleChange('timestampPredictProfile', opt.id)}
+                                                title={opt.tip}
+                                                className={`py-1.5 px-1 rounded-md text-[10px] font-semibold transition-all ${(config.timestampPredictProfile ?? 'auto') === opt.id
+                                                    ? 'bg-purple-600 text-white shadow-sm'
+                                                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                                                    }`}
+                                            >
+                                                {opt.label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                {/* Granularity Selector */}
+                                <div className="space-y-1.5">
+                                    <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Timing Granularity</span>
+                                    <div className="flex bg-zinc-800 p-1 rounded-lg border border-white/5 gap-1">
+                                        <button
+                                            type="button"
+                                            onClick={() => handleChange('timestampPredictGranularity', 'word')}
+                                            className={`flex-1 py-1.5 text-[11px] font-medium rounded-md transition-all ${(config.timestampPredictGranularity ?? 'word') === 'word'
+                                                ? 'bg-purple-600 text-white shadow-sm'
+                                                : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                                                }`}
+                                            title="Predict line start/end + acoustic onset-snapped word karaoke timestamps"
+                                        >
+                                            Word (Karaoke)
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleChange('timestampPredictGranularity', 'line')}
+                                            className={`flex-1 py-1.5 text-[11px] font-medium rounded-md transition-all ${config.timestampPredictGranularity === 'line'
+                                                ? 'bg-zinc-600 text-white shadow-sm'
+                                                : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                                                }`}
+                                            title="Predict line-level start & end timestamps only"
+                                        >
+                                            Line Only
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {/* Vocal Sensitivity Slider */}
+                                <div className="space-y-1.5">
+                                    <div className="flex justify-between items-center">
+                                        <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Vocal Sensitivity</span>
+                                        <span className="text-[10px] text-zinc-400 font-mono">
+                                            {Math.round((config.timestampPredictSensitivity ?? 0.5) * 100)}%
+                                            <span className="text-zinc-500 ml-1">
+                                                {(config.timestampPredictSensitivity ?? 0.5) < 0.35
+                                                    ? '(Strict)'
+                                                    : (config.timestampPredictSensitivity ?? 0.5) > 0.65
+                                                        ? '(Sensitive)'
+                                                        : '(Balanced)'}
+                                            </span>
+                                        </span>
+                                    </div>
+                                    <div className="flex items-center gap-2 bg-zinc-800 border border-white/10 rounded-lg px-2 py-1.5">
+                                        <Activity size={12} className="text-zinc-500 shrink-0" />
+                                        <input
+                                            type="range"
+                                            name="timestamp-predict-sensitivity"
+                                            aria-label="Vocal Detection Sensitivity"
+                                            min="0.1"
+                                            max="1.0"
+                                            step="0.05"
+                                            value={config.timestampPredictSensitivity ?? 0.5}
+                                            onChange={(e) => handleChange('timestampPredictSensitivity', parseFloat(e.target.value))}
+                                            className="w-full h-1 bg-zinc-600 rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:rounded-full hover:[&::-webkit-slider-thumb]:bg-purple-400 transition-all"
+                                        />
+                                    </div>
+                                </div>
+
+                                {/* Timing Offset / Anticipation Bias Slider */}
+                                <div className="space-y-1.5">
+                                    <div className="flex justify-between items-center">
+                                        <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Timing Offset Bias</span>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleChange('timestampPredictLeadOffset', -0.05)}
+                                            className="text-[10px] text-zinc-300 hover:text-purple-300 font-mono transition-colors"
+                                            title="Click to reset to default (-0.05s)"
+                                        >
+                                            {(config.timestampPredictLeadOffset ?? -0.05) > 0 ? '+' : ''}
+                                            {(config.timestampPredictLeadOffset ?? -0.05).toFixed(2)}s
+                                        </button>
+                                    </div>
+                                    <div className="flex items-center gap-2 bg-zinc-800 border border-white/10 rounded-lg px-2 py-1.5">
+                                        <Sliders size={12} className="text-zinc-500 shrink-0" />
+                                        <input
+                                            type="range"
+                                            name="timestamp-predict-offset"
+                                            aria-label="Predicted Timestamp Offset Bias"
+                                            min="-1.0"
+                                            max="1.0"
+                                            step="0.05"
+                                            value={config.timestampPredictLeadOffset ?? -0.05}
+                                            onChange={(e) => handleChange('timestampPredictLeadOffset', parseFloat(e.target.value))}
+                                            className="w-full h-1 bg-zinc-600 rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:rounded-full hover:[&::-webkit-slider-thumb]:bg-purple-400 transition-all"
+                                        />
+                                    </div>
+                                </div>
+
+                                {/* Respect Verse / Song Part Breaks */}
+                                <div className="flex items-center justify-between p-2 rounded-lg bg-zinc-900/50 border border-white/5">
+                                    <label
+                                        htmlFor="timestamp-predict-structure"
+                                        className="flex flex-col min-w-0 cursor-pointer pr-2"
+                                    >
+                                        <span className="text-[11px] text-zinc-300 font-medium">Respect Verse &amp; Section Breaks</span>
+                                        <span className="text-[9px] text-zinc-500 leading-tight">
+                                            Anchor blank lines &amp; [Verse]/[Chorus] tags to instrumental gaps
+                                        </span>
+                                    </label>
+                                    <div className="relative inline-flex items-center cursor-pointer shrink-0">
+                                        <input
+                                            type="checkbox"
+                                            id="timestamp-predict-structure"
+                                            name="timestamp-predict-structure"
+                                            aria-label="Respect Verse and Song Part Structure"
+                                            checked={config.timestampPredictRespectStructure !== false}
+                                            onChange={(e) => handleChange('timestampPredictRespectStructure', e.target.checked)}
+                                            className="sr-only peer"
+                                        />
+                                        <label
+                                            htmlFor="timestamp-predict-structure"
+                                            className="w-8 h-4 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-purple-600 block cursor-pointer"
+                                        />
+                                    </div>
+                                </div>
+
+                                {/* Optional shortcut to Neural AI ASR Forced Alignment modal */}
+                                {onOpenTranscribeModal && (
+                                    <button
+                                        type="button"
+                                        onClick={onOpenTranscribeModal}
+                                        className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md bg-zinc-900/80 hover:bg-zinc-800 border border-white/10 text-[10px] text-zinc-400 hover:text-purple-300 transition-colors"
+                                        title="Open AI ASR Transcription & Cohere Forced Alignment modal for neural phoneme-level alignment"
+                                    >
+                                        <Mic size={11} className="text-purple-400 shrink-0" />
+                                        <span>Need Neural AI ASR? Open Cohere / Gemini / WhisperX / speech.cpp / audio.cpp</span>
+                                    </button>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </section>
 
                 {/* Elements Visibility */}
                 <section className="space-y-3">
@@ -5412,15 +5638,30 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                                                 {formatFlexibleTimecode(selectedClipDuration, refDurationForFormat)}
                                             </span>
                                         </div>
-                                        <button
-                                            type="button"
-                                            onClick={handleResetRenderRange}
-                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-400 hover:text-zinc-200 transition-colors shrink-0"
-                                            title="Reset A - B to full media duration"
-                                        >
-                                            <RotateCcw size={10} />
-                                            <span>Full</span>
-                                        </button>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                            <button
+                                                type="button"
+                                                onClick={handleApplyPlayerAbRange}
+                                                disabled={!hasPlayerAbRange}
+                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/40 text-purple-200 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:border-white/10 disabled:text-zinc-500 transition-colors font-mono font-bold"
+                                                title={
+                                                    hasPlayerAbRange
+                                                        ? `Apply player A - B (${formatFlexibleTimecode(playerAbStart ?? 0, refDurationForFormat)} → ${formatFlexibleTimecode(playerAbEnd ?? loadedDuration, refDurationForFormat)})`
+                                                        : 'Set A - B points on the player first'
+                                                }
+                                            >
+                                                <span>A-B</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={handleResetRenderRange}
+                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-400 hover:text-zinc-200 transition-colors shrink-0"
+                                                title="Reset A - B to full media duration"
+                                            >
+                                                <RotateCcw size={10} />
+                                                <span>Full</span>
+                                            </button>
+                                        </div>
                                     </div>
                                 </div>
                             )}

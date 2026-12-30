@@ -13,7 +13,11 @@ export type SpecialPresetId =
   | 'special_kinetik'
   | 'special_verse_motion'
   | 'special_tetris_text'
-  | 'special_verso';
+  | 'special_verso'
+  | 'special_lyric_poster'
+  | 'special_mochi_lyrics'
+  | 'special_kinetic_stage'
+  | 'special_vector_stage';
 
 export type SpecialThemeId = 'amber' | 'midnight' | 'mono' | 'sunset' | 'neon' | 'custom';
 
@@ -163,6 +167,78 @@ export interface VersoSpecialConfig {
   seed: number;
 }
 
+export type LyricPosterMotion = 'random' | 'rise' | 'slam' | 'wipe' | 'flip' | 'focus' | 'slide';
+export type LyricPosterPalette = 'auto' | 'cobalt' | 'plum' | 'paper' | 'pine' | 'tomato' | 'shared';
+
+export interface LyricPosterSpecialConfig {
+  motion: LyricPosterMotion;
+  palette: LyricPosterPalette;
+  showBars: boolean;
+  showHud: boolean;
+  bassPulse: boolean;
+  allowOutline: boolean;
+  coverBackdrop: boolean;
+  reactivity: number; // 0..2.0
+  seed: number;
+}
+
+export type MochiStageTheme = 'light' | 'dark' | 'shared';
+
+export interface MochiLyricsSpecialConfig {
+  stageTheme: MochiStageTheme;
+  showMochi: boolean;
+  showBars: boolean;
+  showHud: boolean;
+  mixedStyles: boolean;
+  wordSyncHop: boolean;
+  bounceIntensity: number; // 0..2.0
+  coverBackdrop: boolean;
+  seed: number;
+}
+
+export type KineticStageTheme = 'dark' | 'light' | 'shared';
+export type KineticStageVizMode = 'bars' | 'grid' | 'rings' | 'wave' | 'off';
+export type KineticStageAccent = 'lime' | 'white' | 'ember' | 'cyan' | 'shared';
+
+export interface KineticStageSpecialConfig {
+  stageTheme: KineticStageTheme;
+  vizMode: KineticStageVizMode;
+  accentId: KineticStageAccent;
+  randomStyles: boolean;
+  randomAnims: boolean;
+  styleIndex: number; // 0..7 when randomStyles is false
+  animIndex: number; // 0..5 when randomAnims is false
+  intensity: number; // 0..2.2
+  wordSpeed: number; // 0.5..2.0
+  showBgVocals: boolean;
+  filmGrain: boolean;
+  vignette: boolean;
+  showHud: boolean;
+  coverBackdrop: boolean;
+  seed: number;
+}
+
+export type VectorStageTheme = 'dark' | 'light' | 'shared';
+export type VectorStageScene = 'auto' | 'slit' | 'spring' | 'ribbon' | 'poster' | 'elastic' | 'orbital' | 'glyphs';
+export type VectorStageBackdrop = 'guides' | 'contour' | 'slices' | 'echo' | 'off';
+export type VectorStageAccent = 'lime' | 'orange' | 'paper' | 'amber' | 'shared';
+
+export interface VectorStageSpecialConfig {
+  stageTheme: VectorStageTheme;
+  sceneMode: VectorStageScene;
+  backdropMode: VectorStageBackdrop;
+  accentId: VectorStageAccent;
+  fontMixer: boolean;
+  stiffness: number; // 0.4..2.2
+  reactivity: number; // 0..2.4
+  speed: number; // 0.5..2.0
+  showBgVocals: boolean;
+  filmGrain: boolean;
+  showHud: boolean;
+  coverBackdrop: boolean;
+  seed: number;
+}
+
 export interface SpecialPresetsConfig {
   common: SpecialCommonConfig;
   classicCard: ClassicCardSpecialConfig;
@@ -172,6 +248,10 @@ export interface SpecialPresetsConfig {
   verseMotion: VerseMotionSpecialConfig;
   tetrisText: TetrisTextSpecialConfig;
   verso: VersoSpecialConfig;
+  lyricPoster: LyricPosterSpecialConfig;
+  mochiLyrics: MochiLyricsSpecialConfig;
+  kineticStage: KineticStageSpecialConfig;
+  vectorStage: VectorStageSpecialConfig;
   [customPresetKey: string]: unknown;
 }
 
@@ -283,6 +363,64 @@ export const DEFAULT_VERSO_CONFIG: VersoSpecialConfig = {
   seed: 1,
 };
 
+export const DEFAULT_LYRIC_POSTER_CONFIG: LyricPosterSpecialConfig = {
+  motion: 'random',
+  palette: 'auto',
+  showBars: true,
+  showHud: false,
+  bassPulse: true,
+  allowOutline: true,
+  coverBackdrop: false,
+  reactivity: 1.0,
+  seed: 7,
+};
+
+export const DEFAULT_MOCHI_LYRICS_CONFIG: MochiLyricsSpecialConfig = {
+  stageTheme: 'light',
+  showMochi: true,
+  showBars: true,
+  showHud: true,
+  mixedStyles: true,
+  wordSyncHop: true,
+  bounceIntensity: 1.0,
+  coverBackdrop: false,
+  seed: 1,
+};
+
+export const DEFAULT_KINETIC_STAGE_CONFIG: KineticStageSpecialConfig = {
+  stageTheme: 'dark',
+  vizMode: 'bars',
+  accentId: 'lime',
+  randomStyles: true,
+  randomAnims: true,
+  styleIndex: 0,
+  animIndex: 0,
+  intensity: 1.0,
+  wordSpeed: 1.0,
+  showBgVocals: true,
+  filmGrain: true,
+  vignette: true,
+  showHud: true,
+  coverBackdrop: false,
+  seed: 1,
+};
+
+export const DEFAULT_VECTOR_STAGE_CONFIG: VectorStageSpecialConfig = {
+  stageTheme: 'dark',
+  sceneMode: 'auto',
+  backdropMode: 'guides',
+  accentId: 'lime',
+  fontMixer: true,
+  stiffness: 1.0,
+  reactivity: 1.0,
+  speed: 1.0,
+  showBgVocals: true,
+  filmGrain: true,
+  showHud: true,
+  coverBackdrop: false,
+  seed: 1,
+};
+
 export function createDefaultSpecialPresetsConfig(): SpecialPresetsConfig {
   return {
     common: { ...DEFAULT_SPECIAL_COMMON_CONFIG },
@@ -293,6 +431,10 @@ export function createDefaultSpecialPresetsConfig(): SpecialPresetsConfig {
     verseMotion: { ...DEFAULT_VERSE_MOTION_CONFIG },
     tetrisText: { ...DEFAULT_TETRIS_TEXT_CONFIG },
     verso: { ...DEFAULT_VERSO_CONFIG },
+    lyricPoster: { ...DEFAULT_LYRIC_POSTER_CONFIG },
+    mochiLyrics: { ...DEFAULT_MOCHI_LYRICS_CONFIG },
+    kineticStage: { ...DEFAULT_KINETIC_STAGE_CONFIG },
+    vectorStage: { ...DEFAULT_VECTOR_STAGE_CONFIG },
   };
 }
 

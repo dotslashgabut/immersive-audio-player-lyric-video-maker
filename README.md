@@ -1,7 +1,7 @@
 <div align="center">
   <img src="public/icon.svg" width="100" />
   <h1>Immersive Audio Player & Lyric Video Maker</h1>
-  <p><b>Version 2.4.3</b></p>
+  <p><b>Version 2.4.4</b></p>
 </div>
 
 **Immersive Audio Player & Lyric Video Maker** is a powerful all-in-one web tool designed for music lovers and content creators. It combines a distraction-free audio player with a professional-grade timeline editor, allowing you to create stunning, synchronized lyric videos directly in your browser. Whether you want to enjoy your local music library with beautiful visuals or create viral content for TikTok, Instagram, and YouTube, this app delivers high-quality results without watermarks or server uploads.
@@ -19,9 +19,9 @@
 - **Smart Playlist**: Drag & drop multiple files. Intelligently pairs audio/video files with lyric/subtitle files (`.lrc`, `.elrc`, `.lrcx`, `.srt`, `.vtt`, `.ttml`, `.dfxp`, `.xml`, `.applejson`, `.lyricsfile`, `.yaml`/`.yml`, `.srv1`–`.srv3`, `.json`/`.json3`, `.sub`/`.sbv`, `.ass`/`.ssa`, `.smi`/`.sami`, `.audacity`/`.labels`, `.txt`) — prioritizing exact and prefix filename matches first, then falling back to positional pairing for unmatched files.
 - **Broad Audio Format Support**: Handles **25+ audio & video formats** including **MP3**, **M4A/M4B/AAC/ALAC**, **FLAC / Ogg FLAC**, **OGG Vorbis / Opus / Speex**, **WAV / RF64**, **AIFF / AIFC**, **WMA / ASF**, **WavPack (`.wv`) / APE / Musepack (`.mpc`) / TTA**, **DSD (`.dsf` / `.dff`)**, and video files (`MP4`, `WebM`, `MKV`, `MOV`, `AVI`). Uses magic-byte binary container parsing to automatically extract metadata, **embedded cover art**, and **embedded lyrics**.
 - **Interactive Lyric Timeline**: Each playlist item shows a mini-timeline of lyrics. Click any line to play that specific track starting from that time.
-- **Seekbar Time Preview Tooltip (New)**: Hover your mouse or touch/scrub along the player seekbar to preview the exact target timestamp (`MM:SS` / `H:MM:SS`) in a floating tooltip with a live position marker.
+- **Seekbar Time Preview Tooltip & `A–B` Markers**: Hover your mouse or touch/scrub along the GPU-composited player seekbar to preview the exact target timestamp (`MM:SS.mmm` / `HH:MM:SS.mmm`) in a floating tooltip with a live position marker and visual `A–B` loop range ticks.
 - **Sorting & Management**: Sort by Filename, Artist, Title, Album (Ascending/Descending), or Shuffle.
-- **Repeat Modes**: Cycle between **Off**, **Repeat One**, **Play All** (Play playlist once), and **Repeat All** (Loop playlist).
+- **Repeat & `A–B` Loop Modes (Updated)**: Cycle between **Off**, **Loop One**, **Loop A–B** (loop any custom `[Point A, Point B]` segment set via the seekbar `A`/`B` buttons or `A`/`S` hotkeys), **Play All** (Play playlist once), and **Repeat All** (Loop playlist).
 - **Immersive Mode**: UI controls automatically fade out when idle for a distraction-free experience.
 - **Minimal Mode Interaction**: Double-click or double-tap anywhere on the screen to quickly exit Minimal Mode.
 - **Smart Play/Pause**: Clicking the active track in the playlist toggles Play/Pause.
@@ -42,10 +42,18 @@
 - **Click-to-Seek & Copy**: Click any lyric line to instantly jump to that exact time. **Click the active line** to copy its text to the clipboard.
 - **Adjustable Font Size & Line Spacing**: Use **+** / **-** hotkeys to adjust current lyric size, **6** / **7** to adjust Prev/Next lyric font size, and **4** / **5** to adjust vertical line spacing on the fly.
 - **Visual Presets**: Choose from a wide variety of display styles:
-  - **Special Visual Presets ✨ (New)**: Dedicated modular Canvas layouts with live & offline audio waveform analysis, 6 color themes (**Amber Glow**, **Midnight Blue**, **Mono Noir**, **Sunset Punch**, **Neon Pulse**, and **Custom** hex), **Theme + Blur** or **App Background** compositing, **Use Video as Cover**, and preset-specific controls:
+  - **Special Visual Presets ✨ (Expanded — 11 Presets)**: Dedicated modular 60 FPS-ready Canvas 2D layouts with live & offline audio waveform analysis, 6 color themes (**Amber Glow**, **Midnight Blue**, **Mono Noir**, **Sunset Punch**, **Neon Pulse**, and **Custom** hex), **Theme + Blur** or **App Background** compositing, **Use Video as Cover**, deterministic **Layout Seed (`#1–#99999`)** controls (**Sequential**, **Random** `,` hotkey, & **Manual** input), and preset-specific controls:
     - **Classic Card ✨**: Cover art card (**Boxed Card** or **Full Width / Height**) with audio format/sample-rate specs, reactive + static peak waveform bar, timestamp counter, and optional word-swept compact lyrics.
     - **Full Lyrics ✨**: Full-bleed focal-scrolling lyrics with word-level karaoke sweep, optional edge depth blur, Song Part section labels, **Top Track HUD**, and reactive **Bottom Mini Waveform**.
     - **Bubble Game ✨**: Rhythm-game gliding lyric bubbles (`Words` or `Lines` mode, 4 movement directions, customizable **Emoji** list or multiple **Custom PNG / SVG** icon uploads, speech pills, sparkles, and **Game Score & Progress HUD**; auto-recommends 60 FPS).
+    - **Kinetik ✨ (New)**: Swiss editorial kinetic typography visualizer with 10 motion families (`mask`, `spring`, `drift`, `slot`, `cascade`), 4 layouts (`asymmetric`, `stack`, `horizon`, `diagonal`), ghost trails, registration crosshairs, and film grain.
+    - **Verse Motion ✨ (New)**: Centered atmospheric lyric studio with ambient radial glows, 8 word animations (`rise`, `pop`, `blur`, `slide`, `spin`, `float`, `stretch`, `glitch`), grid backdrop, context cues, word counter, and gradient waveform bars.
+    - **Tetris Text ✨ (New)**: Classic arcade Tetris playfield built with falling lyric words instead of blocks, 4 line-clear modes, stepped/smooth gravity, retro palettes (`NES`, `Game Boy`, `Synth`, `CRT Green`), ghost drop previews, scanlines, and cabinet impact shake.
+    - **Verso ✨ (New)**: Asymmetric editorial line compositions (`poster`, `split`, `cascade`, `architectural`) with 8 word treatments, 7 kinetic entrances, `x-bg` vocals, and 4 matte audio visualizers (`Horizon Threads`, `Radial Compass`, `Tonal Curtain`, `Silent Pulse`).
+    - **Lyric Poster ✨ (New)**: Bold typographic poster visualizer turning each lyric line into a stacked editorial print with 5 color palettes (`Cobalt`, `Plum`, `Paper`, `Pine`, `Tomato`), 6 motions, outline strokes, and bass pulse.
+    - **Mochi Lyrics ✨ (New)**: Playful pastel/dark visualizer featuring an expressive blinking mochi mascot with word-synced hops & landing squash, 8 mixed candy word styles, and a rainbow pill bar visualizer.
+    - **Kinetic Stage ✨ (New)**: Minimalist dark/paper editorial stage with 8 word styles, 6 animations, vignette & film grain, `x-bg` vocals, and 4 architectural canvas visualizers (`bars`, `grid`, `rings`, `wave`).
+    - **Vector Stage ✨ (New)**: Procedural motion-design stage with 7 choreography engines (`slit`, `spring`, `ribbon`, `poster`, `elastic`, `orbital`, `glyphs`), damped spring physics, font mixer, and 4 architectural backdrops (`guides`, `contour`, `slices`, `echo`).
   - **Standard**: Default, Big Text, Big Text (UP), Big Center (UP).
   - **Thematic**: Metal, Kids, Sad, Romantic, Tech, Gothic, Classic Serif, Monospace.
   - **Social**: 
@@ -63,14 +71,22 @@
     - **Compact ( , line, . verse + newline )**: Joins lines with commas and groups verses on newlines.
     - **Compact ( . line, . verse + newline ) (New)**: Joins lines with periods and separates verses onto newlines.
     - **Compact ( no symbol, . verse + newline )**: Joins lines with spaces and separates verses with newlines.
+- **Offline Auto Timestamp Prediction (Acoustic Forced Alignment) (New)**:
+  - **Zero-API Multilingual Unsynced Lyric Alignment**: Turn on **Auto Predict Timestamps** in Render Settings to automatically align plain-text / unsynced lyrics (`.txt`, unsynced `.lrc`, embedded `USLT`) or upgrade line-only lyrics (`+ Word Sync`) with word-level karaoke timestamps directly from the audio's vocal formants, harmonicity, syllabic modulation, stereo center channel, and Viterbi dynamic programming — 100% offline, with a shared LRU acoustic feature cache that survives live slider/offset tweaks without re-decoding audio. Includes multilingual phonetic/syllable weighting for **Latin** (English vs non-English), **CJK/Japanese morae**, **Korean Hangul**, **Thai/Lao/Khmer/Myanmar** (`Intl.Segmenter`), **Devanagari/Indic**, and **Arabic/Hebrew** (harakat & tatweel).
+  - **Customizable, Origin-Tracked & Export-Ready**: Choose **Target Scope** (`Unsynced`, `+ Word Sync`, `Force All`), **Audio Profile** (`Auto`, `Music`, `Speech`), **Timing Granularity** (`Word (Karaoke)` / `Line Only`), **Vocal Sensitivity**, **Timing Offset Bias** (applied cleanly after true-timeline word alignment), and **Respect Verse & Section Breaks** (with automatic trailing non-vocal trimming on `+ Word Sync` lines). Applied timestamps record their source audio key (`predictedForAudioKey`) to avoid stale cross-track matches, offer a one-click **Re-Align** button, download as **`.LRC`**, or bake automatically into single/playlist video exports.
+- **Full Right-to-Left (RTL) & Bidirectional (BiDi) Script Support (New)**:
+  - **Arabic, Hebrew & Mixed RTL/LTR Rendering**: Added a dedicated Unicode BiDi utility (`utils/rtl.ts`) with UAX #9 word reordering (`reorderWordsVisually`), `Intl.Segmenter` grapheme-safe splitting, cursive-safe letter-spacing guards, right-to-left karaoke wipes and `typewriter-reveal-rtl` animation, and mirrored multi-column static reading order across the Web Player, Playlist Editor, Visual Timeline Editor, Canvas 2D renderer, and all **11 Special Visual Presets ✨**.
+  - **Automatic Bundled RTL Font Fallback**: Automatically inserts locally bundled **`Noto Sans Arabic`** and **`Open Sans`** fallbacks ahead of generic CSS font families (and preloads them in `preloadFontsForRender`) so Latin-only display fonts render Arabic/Hebrew lyrics cleanly offline and online.
 - **AI & Local API Transcription (Updated)**:
-  - **Config & Transcription Popup (`Mic` Header Button)**: Dedicated modal to configure and run **Google Gemini AI**, **Cohere Transcribe 2** (local API), and **WhisperX Local** (`v2` async progress polling & `v1` sync OpenAI-compatible) — complete with API health indicator, **microphone recording** (mono PCM WAV), file drop override, synced word/line click-to-seek preview, `Raw JSON` tab, line-break rules (`Line Pause`, `Max Words`, `Break at "."`, `Break at ","`), and `Apply Lyrics to Player` / `Load Audio + Lyrics`.
-  - **Google Gemini Fixes & Live Models**: Switched default from deprecated models to **`gemini-flash-latest`** (with `gemini-3.8-flash`, `gemini-3.5-flash-lite`, custom model ID override, and live **Refresh Models**), fixed `thinkingLevel` compatibility for Gemini 3+/4 with automatic retry fallback, and added audio MIME type inference.
+  - **Config & Transcription Popup (`Mic` Header Button)**: Dedicated modal to configure and run **Cohere Transcribe 2** (local API), **WhisperX Local** (`v2` async progress polling & `v1` sync OpenAI-compatible), **`speech.cpp`** (`speech serve` local API), **`audio.cpp`** (`audiocpp_server` local API), and **Google Gemini AI** — complete with API health indicator, **microphone recording** (mono PCM WAV), file drop override, synced word/line click-to-seek preview, `Raw JSON` tab, line-break rules (`Line Pause`, `Max Words`, `Break at "."`, `Break at ","`), and `Apply Lyrics to Player` / `Load Audio + Lyrics`.
+  - **`audio.cpp` Local Server Support (New)**: Full integration with `audiocpp_server` (`GET /v1/models` live ASR/Align model discovery, `POST /v1/audio/transcriptions/details` with automatic fallback to `/v1/audio/transcriptions`, `POST /v1/audio/alignments` Forced Alignment with optional **≤ 90s batched alignment** for Qwen3 safety, automatic client-side 16-bit mono WAV conversion & configurable chunking up to `300s`, 37 languages, `speaker_turns`, `start_sample`/`end_sample` JSON parsing, `Keep audio.cpp segments`, custom Advanced options JSON, and optional in-memory `Authorization: Bearer` API key).
+  - **`speech.cpp` Local Server Support (New)**: Full integration with `speech serve` (`GET /v1/models` live capability probe, automatic client-side 16-bit mono WAV resampling & 24 MB chunk stitching for files up to 250 MB, 37 languages, **VAD Chunking** via `silero-vad`, `transcript_mode`, `beam`/`greedy` decoding, `verbose_json` word timestamps, speaker `diarize`, `noiseReduction`, custom `prompt` & `keywords[]`, and one-click `speech serve --cors-origin` CLI command copy).
+  - **Google Gemini & Security Hardening**: Defaults to **`gemini-flash-lite-latest`** (with `gemini-flash-latest`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`, custom model ID override, and live **Refresh Models** via `x-goog-api-key` header). All API keys (`Gemini`, `Cohere`, `speech.cpp`, `audio.cpp`) are kept strictly in memory only and never saved to `localStorage` or production bundles.
   - **Cohere Transcribe 2 & WhisperX Local**: Supports Cohere Transcribe & Forced Align (`POST /models/switch`, 14 languages, `10ms`/`80ms`, `X-API-Key`, abort) and WhisperX Transcribe/Translate (model cache detection, device/precision/batch size, word alignment, auto-fallback, and optional speaker diarization with in-memory HF token).
-  - **Playlist Editor Controls**: Keeps the quick **API Key** form alongside synced **Provider**, **Model**, **Mode**, and live **Online / Offline** status check button — with zero 20MB limit or internet requirement when using local APIs.
+  - **Playlist Editor Controls**: Keeps the quick **API Key** form alongside synced **Provider**, **Model**, **Mode / VAD**, **Language** (for Forced Align), and live **Online / Offline** status check button — with zero 20MB limit or internet requirement when using local APIs.
   - **Mixed-Language Support**: Expertly handles code-switching (e.g., K-Pop, J-Pop with English) and preserves native scripts (No forced transliteration).
   - **Line/Word**: Use **Line** for standard formats, and **Word** for precise karaoke highlighting (Enhanced).
-- **Import Lyrics / Raw Transcription JSON**: Paste, drag & drop, or browse files in the **Playlist Editor** or **Transcription Popup** to auto-detect and import raw transcription JSON (**Cohere Transcribe 2**, **WhisperX v1/v2**, **Gemini**) as well as common lyrics/subtitle formats (**LRC**, **eLRC**, **SRT**, **WebVTT**, **TTML**, **Apple JSON**, **LyricsFile YAML**, **ASS/SSA**, **YouTube SRV1–3 / JSON3**, **SAMI**, **TXT**). Also supported automatically when uploading or dropping `.json`/`.txt` files.
+- **Import Lyrics / Raw Transcription JSON**: Paste, drag & drop, or browse files in the **Playlist Editor** or **Transcription Popup** to auto-detect and import raw transcription JSON (**Cohere Transcribe 2**, **WhisperX v1/v2**, **`speech.cpp`**, **`audio.cpp`**, **Gemini**) as well as common lyrics/subtitle formats (**LRC**, **eLRC**, **SRT**, **WebVTT**, **TTML**, **Apple JSON**, **LyricsFile YAML**, **ASS/SSA**, **YouTube SRV1–3 / JSON3**, **SAMI**, **TXT**). Also supported automatically when uploading or dropping `.json`/`.txt` files.
 - **Export Lyrics**: Save your transcribed or edited lyrics as `.lrc` (Standard or **Enhanced/Karaoke**), `.srt`, `.vtt` (Standard or **Karaoke**), `.json`, or `.txt` files.
 - **Online Lyric Search**: Built-in search engine to find and download synchronized lyrics from **LRCLIB** with a single click. **Netease** and **Musixmatch** (maybe not working).
 - **Manual Management**: Manually load external `.lrc` / `.srt` files or clear existing lyrics for any track.
@@ -133,11 +149,11 @@
   - **1:2** (Vertical - Split Screen)
 - **Rendering Scope & A–B Time Range**:
   - **Full Song or Batch Playlist**: Export the current song or batch-render the entire playlist queue.
-  - **Render Time Range (`A - B`)**: Trim and export a specific `[Point A, Point B]` clip segment in Current Song mode using an interactive draggable `A`–`B` timeline bar, **Set A** / **Set B** playhead capture buttons, click-to-seek badges, and millisecond-accurate timecode inputs (`MM:SS.mmm` / `HH:MM:SS.mmm`) — supported across **MediaRecorder**, **WebCodecs**, and **FFmpeg WASM**.
-  - **Single-Frame Canvas Image Capture (New)**: Click the **Camera** icon next to the Export Video button in the player footer to instantly capture and download a full-resolution `.png` snapshot (`720p` / `1080p` in your selected aspect ratio) of the rendered Canvas frame at the current seekbar timestamp — complete with active visualizers, Special Visual Presets, 3D backgrounds, timeline video frames, and overlays.
-- **Settings Management**:
-  - **Random Settings Generator**: Click "Randomize" in the Render Settings panel to instantly generate random styling combinations across backgrounds, typography, alignments, text effects, visualizations, transition effects, and layouts.
-  - **JSON Import/Export**: Backup, share, or restore your exact render configurations (including custom fonts, colors, and layouts) with a single click.
+  - **Render Time Range (`A - B`)**: Trim and export a specific `[Point A, Point B]` clip segment in Current Song mode using an interactive draggable `A`–`B` timeline bar, **Set A** / **Set B** playhead capture buttons, one-click **`A-B`** sync from the player's active `A–B` loop markers, click-to-seek badges, and millisecond-accurate timecode inputs (`MM:SS.mmm` / `HH:MM:SS.mmm`) — supported across **MediaRecorder**, **WebCodecs**, and **FFmpeg WASM**.
+  - **Single-Frame Canvas Image Capture**: Click the **Camera** icon next to the Export Video button in the player footer (or press **`E`**) to instantly capture and download a full-resolution `.png` snapshot (`720p` / `1080p` in your selected aspect ratio) of the rendered Canvas frame at the current seekbar timestamp — complete with active visualizers, Special Visual Presets, 3D backgrounds, timeline video frames, and overlays.
+- **Settings Management & Aesthetic Score Analyzer (Updated)**:
+  - **Smart Randomizer & Live Aesthetic Score (`0–100`, Grade `S`–`D`)**: Evaluates your visual configuration in real time across **WCAG Contrast & Readability** (aligned directly with `canvasRenderer`'s effective highlight presets, alpha-composited translucent boxes/gradient stops, and `karaoke-smooth-white` overrides), **Color Harmony**, **Typography & Hierarchy**, and **Layout & Motion Balance** (primary + secondary lyric zone collision checks). Choose between **Smart ✨** (28-candidate harmonious tournament), **Balanced** (14-candidate creative mix), or **Chaos** randomization modes, inspect diagnostic tips, or click **Boost Aesthetic Score** to search 40 candidates for an even higher-scoring look.
+  - **JSON Import/Export**: Backup, share, or restore your exact render configurations (including custom fonts, colors, timestamp prediction options, and Special Preset layouts/seeds) with a single click.
   - **Reset to Defaults**: Improved reset functionality to verify and clear all custom font selections and return to factory defaults.
 - **Audio Visualization**:
   - **Live & Export**: Real-time frequency analysis that works in the player AND is baked into your exported videos (WebCodecs/FFmpeg).
@@ -158,7 +174,7 @@
   - **Intro Overlay**: 
     - **Modes**: Toggle 'Auto' (MetaData triggers on every song) or 'Manual' (Custom text triggers only on first playlist song).
 - **Typography & Visual Effects**:
-  - **Font Freedom (58 Bundled Offline Fonts)**: Huge self-hosted library of **58 locally bundled WOFF2 Google Font families** (Sans, Serif, Display, Handwritten, Playful, Tech, Decorative, and International CJK/Arabic/Devanagari — 100% offline-ready with zero startup CDN requests), **Custom Font Upload**, and **Individual Google Font** loading for separate elements.
+  - **Font Freedom (68 Bundled Offline Fonts)**: Huge self-hosted library of **68 locally bundled WOFF2 Google Font families** (`693` subsets — including all Special Visual Preset display/editorial fonts such as **Instrument Serif**, **Syne**, **Big Shoulders Display**, **Unbounded**, **Bagel Fat One**, **Fredoka**, **DM Mono**, **DM Sans**, **Fraunces**, and **IBM Plex Mono**, plus upgraded **`Inter` 200–900** variable weights, CJK/Arabic/Devanagari — 100% offline-ready and selectable directly in the main `FontSelector` dropdown with zero startup CDN requests), **Custom Font Upload**, and **Individual Google Font** loading for separate elements.
   - **Text Styling**: Controls for alignment, vertical position (**adjustable Top/Bottom margins**), **Current Font Size**, dedicated **Prev / Next Font Size** (with optional **Auto** proportional sync toggle), **Current Line Height**, **Line Spacing (Prev / Curr / Next)** vertical gap control, and color — synchronized across both live Web View and Video Export.
   - **Text Transformations**: **Uppercase**, **Lowercase**, **Title Case**, **Sentence Case**, and **Invert Case** overrides.
   - **Effects Library**: 
@@ -191,9 +207,9 @@
   - **Offline Persistence**: Leverages PWA Service Workers with an expanded 50MB cache limit to ensure professional rendering is available anywhere.
   - **Smart Fallback**: Automatically switches between Multi-threaded (SharedArrayBuffer) and Single-threaded cores based on browser capabilities and server headers (COOP/COEP).
 - **Typography Engine**:
-  - **Self-Hosted WOFF2 Fonts, Unicode Preloader & Auto CDN Fallback**: All **58 built-in Google Font families** are bundled locally in `public/fonts/` with on-demand Workbox `CacheFirst` caching for CJK unicode-range slices, automatic character-aware preloading (`preloadFontsForRender`) before Canvas snapshots and video exports, and automatic per-family fallback to **Google Fonts CDN** whenever any local `.woff2` file is missing or deleted.
+  - **Self-Hosted WOFF2 Fonts, Unicode Preloader & Auto CDN Fallback**: All **68 built-in Google Font families** (`693` `.woff2` subsets) are bundled locally in `public/fonts/` with offline-first loading across all **Special Visual Presets ✨**, on-demand Workbox `CacheFirst` caching for CJK unicode-range slices, automatic character-aware preloading (`preloadFontsForRender`) before Canvas snapshots and video exports, automatic bundled RTL fallback (`Noto Sans Arabic` / `Open Sans`) via `utils/rtl.ts`, and automatic per-family fallback to **Google Fonts CDN** whenever any local `.woff2` file is missing or deleted.
 - **Rendering Pipeline**: Highly optimized **Canvas 2D** pipeline. Text rendering is handled natively by the browser, ensuring perfect clarity. Advanced effects (Fire, VHS, etc.) are simulated in Canvas to match CSS visuals during export.
-- **OffscreenCanvas Ready**: The application structure decouples rendering logic from the UI thread (`utils/canvasRenderer.ts`). This architecture supports `OffscreenCanvas` and Web Workers.
+- **OffscreenCanvas & Worker Ready**: The application structure decouples rendering logic, preset metadata (`utils/presetDefinitions.ts`), and pure render option helpers (`utils/renderConfigOptions.ts`) from React UI components (`utils/canvasRenderer.ts`), eliminating circular module dependencies and supporting `OffscreenCanvas`, Web Workers, and standalone headless testing.
 - **WebGPU Note**: While not currently used, the modular design allows for a hybrid approach in the future (e.g., using WebGPU for background visualizers while keeping Canvas 2D for crisp text overlays).
 
 ## Related Tools
@@ -208,30 +224,35 @@ Check out our other AI-powered tools for music and visuals:
 | :--- | :--- |
 | **N** | Play Next Song |
 | **B** | Play Previous Song |
-| **Space / K** | Play / Pause |
+| **Space** | Play / Pause |
+| **V** | Stop & Reset (Jumps to Point A when Loop A–B is active) |
+| **A / S** | Set Point A / Set Point B at Current Playback Time |
+| **.** | Clear A–B Loop Points |
 | **Arrow Left / Right** | Rewind / Forward 5s (Player) OR Nudge Slide (Editor) |
+| **Ctrl/Cmd + Arrow Left / Right** | Fine Rewind / Forward 1s (Player) |
 | **Arrow Up / Down**| Navigate Playlist Tracks (Playlist) OR Scroll Lyrics (Player) |
+| **Ctrl/Cmd + Arrow Up / Down** | Seek to Previous / Next Lyric Line |
 | **M** | Toggle Mute |
-| **R** | Toggle Repeat Mode (Off -> All -> One) |
+| **R** | Cycle Repeat Mode (Off -> Loop One -> Loop A–B -> Play All -> Loop All) |
 | **J** | Next Visual Preset |
 | **+ / -**| Increase / Decrease Current Lyric Font Size |
 | **6 / 7** | Decrease / Increase Prev & Next Lyric Font Size |
 | **4 / 5** | Decrease / Increase Lyric Line Spacing |
-| **S** | Stop & Reset |
-| **X** | Split Clip at Playhead (Timeline Editor) |
+| **X** | Split Clip at Playhead (Timeline Editor) / Toggle Highlight Effect (Player) |
+| **Z** | Cycle Next Highlight Effect |
 | **H** | Toggle UI Auto-Hide Inhibit |
 | **G** | Cycle Lyric Display Mode |
 | **C** | Cycle Text Case |
-| **L** | Random Settings (Generate Random Style) |
+| **L** | Random Settings (Generate Aesthetic-Scored Style) |
+| **,** | Randomize Layout Seed (Seeded Special Visual Presets) |
 | **Q** | Toggle Lyric Visibility Mode: Default / Auto |
 | **T** | Open/Close Timeline Editor |
 | **D** | Toggle Render Settings Panel |
+| **P** | Toggle Playlist Panel |
 | **I** | Toggle Header Info |
+| **Y** | Toggle Player Controls |
 | **O** | Toggle Minimal Mode |
-| **Y** | Toggle Shortcut Info Overlay |
-| **P** | Toggle Player Controls |
-| **X** | Toggle Highlight Effect On/Off |
-| **Z** | Cycle Next Highlight Effect |
+| **K** | Toggle Shortcut Info Overlay |
 | **F** | Toggle Fullscreen *(Note: may be blocked if a browser dialog is open — use **F11** or **Fn+F** for native browser fullscreen instead)* |
 | **1** | Load Audio / Video File |
 | **2** | Load Lyrics / Subtitle File |
@@ -245,6 +266,7 @@ Check out our other AI-powered tools for music and visuals:
 | **Ctrl + C / X / V** | Copy / Cut / Paste (Editor) |
 | **Escape** | Abort Video Rendering / Close Modal |
 | **Enter** | Confirm Dialog Action |
+| **E** | Capture Image at Current Seekbar Time |
 | **Ctrl/Cmd + Shift + E** | Export / Render Video |
 
 ### Mouse & Touch Gestures
@@ -276,21 +298,23 @@ This application is built with React + Vite and requires **Node.js** to run.
 
 ## Configuration (Optional)
 
- To use the **AI Transcription** feature, you can use **Google Gemini** (cloud) or a local API (**Cohere Transcribe 2** / **WhisperX Local**).
+ To use the **AI Transcription** feature, you can use a local API (**Cohere Transcribe 2**, **WhisperX Local**, **`speech.cpp`**, or **`audio.cpp`**) or **Google Gemini** (cloud).
 
- **Option A — Google Gemini (Cloud)**:
+ **Option A — Local API (No Internet / No 20MB Limit)**:
+ - **Cohere Transcribe 2**: Start your local server (default `http://127.0.0.1:8000`, optional `X-API-Key`).
+ - **WhisperX Local**: Start your local server (default `http://127.0.0.1:8765`, supports `v2` async progress & `v1` sync).
+ - **`speech.cpp` (`speech serve`)**: Start your local server with CORS enabled (default `http://127.0.0.1:8080`, e.g., `speech serve cohere-transcribe-2.0-nano silero-vad --host 127.0.0.1 --port 8080 --cors-origin http://localhost:5173`).
+ - **`audio.cpp` (`audiocpp_server`)**: Start your local server with `"cors_origins": "*"` in `server.json` (default `http://127.0.0.1:8080`, e.g., `audiocpp_server.exe --config server.json`, optional `Authorization: Bearer` API key).
+ - Select the provider in the **Mic** header popup or **Playlist Editor**, and click **Status** to verify Online/Offline connectivity.
+
+ **Option B — Google Gemini (Cloud)**:
  1.  Get a free API Key from [Google AI Studio](https://aistudio.google.com/app/apikey).
  2.  Create a file named `.env.local` in the root directory and add (used for local `npm run dev` only; never bundled into production builds):
      ```env
      GEMINI_API_KEY=your_api_key_here
      ```
      _Alternatively, enter your API Key directly in the **Mic** header popup or the **Key** icon in the Playlist Editor (kept in memory only; never saved to `localStorage`)._
- 3.  Click **Refresh Models** in the popup to pull the latest active Gemini models available for your key.
-
- **Option B — Local API (No Internet / No 20MB Limit)**:
- - **Cohere Transcribe 2**: Start your local server (default `http://127.0.0.1:8000`, optional `X-API-Key`).
- - **WhisperX Local**: Start your local server (default `http://127.0.0.1:8765`, supports `v2` async progress & `v1` sync).
- - Select the provider in the **Mic** header popup or **Playlist Editor**, and click **Status** to verify Online/Offline connectivity.
+ 3.  Click **Refresh Models** in the popup to pull the latest active Gemini models (default: `gemini-flash-lite-latest`).
 
 
 ## How to Use
@@ -313,14 +337,20 @@ This application is built with React + Vite and requires **Node.js** to run.
 ## Panduan Pengguna (Bahasa Indonesia)
 
 ### Fitur Utama Baru
-- **Local API Transcribe (Cohere Transcribe 2 & WhisperX) + Popup Konfigurasi (`Mic`) (Baru)**: Tombol ikon **`Mic`** di header membuka popup terpadu untuk **Google Gemini AI**, **Cohere Transcribe 2** (transcribe & forced align, `POST /models/switch`, optional `X-API-Key`), dan **WhisperX Local** (`v2` async progress polling & `v1` sync, auto-cache daftar model, opsional speaker diarization). Dilengkapi indikator status Online/Offline, rekam audio langsung dari mikrofon (WAV mono), preview interaktif click-to-seek, aturan pemenggalan baris (`Line Pause`, `Max Words`, `Break at "."`, `Break at ","`), dan sinkronisasi otomatis dengan `Playlist Editor` (tetap mempertahankan form API Key + dropdown Provider/Model/Mode + tombol cek status **Online/Offline**).
-- **Perbaikan Gemini Service (Baru)**: Model default diperbarui ke `gemini-flash-latest` (dengan `gemini-3.8-flash`, `gemini-3.5-flash-lite`, custom model ID, dan tombol **Refresh Models** live dari API), perbaikan parameter `thinkingLevel` untuk Gemini 3+/4 dengan retry fallback otomatis, serta deteksi MIME type audio otomatis.
-- **Import Raw Transcription JSON & Paste Lirik/Subtitle (Baru)**: Mendukung paste, drag & drop, atau load file untuk raw JSON hasil transkripsi (**Cohere 2**, **WhisperX v1/v2**, **Gemini**) sekaligus format lirik/subtitle umum (**LRC**, **eLRC**, **SRT**, **VTT**, **TTML**, **Apple JSON**, **LyricsFile YAML**, **ASS**, **SRV1–3**, **TXT**) lewat tombol `FileCode` di setiap track `Playlist Editor`, popup `Config & Transcription`, maupun parser otomatis `parseJSON` / `parseLyricFileContent`.
-- **Tooltip Waktu Seekbar (Hover & Sentuh)**: Arahkan kursor mouse atau sentuh/geser pada seekbar player untuk menampilkan tooltip penunjuk waktu (`MM:SS` / `H:MM:SS`) secara real-time tepat di posisi kursor atau jari.
-- **Capture Image Frame (`PNG` Snapshot) (Baru)**: Tombol **Kamera** baru di sebelah tombol Export Video pada footer player untuk memotret dan mengunduh frame Canvas beresolusi penuh (`720p` / `1080p` sesuai rasio aspek aktif) tepat di posisi waktu seekbar saat ini — lengkap dengan Audio Visualizer, Special Visual Presets, background video/timeline, watermark SVG, dan Floating Notes.
-- **Mode Lirik Baru (`Current Word Only` & `Static 2 Columns`) (Baru)**: Mode **Current Word Only** untuk menampilkan lirik kata demi kata secara presisi (mendukung lirik per kata maupun interpolasi otomatis lirik per baris, serta prioritas otomatis terhadap vokal latar `x-bg`), ditambah mode **Static Full Text (2 Columns)** (pembagian 2 kolom kiri-kanan seimbang mengikuti jeda bait/bagian lagu) dan **Compact ( . line, . verse + newline )**.
-- **58 Font Lokal WOFF2 100% Offline, Font Preloader & Auto-Fallback CDN (Baru)**: Seluruh **58 keluarga Google Fonts bawaan** (termasuk `Noto Sans` CJK, Arab, dan Devanagari) kini dibundel secara lokal dalam format `.woff2` tanpa request CDN saat startup, dilengkapi `preloadFontsForRender` untuk mencegah *flash* font fallback di frame awal serta deteksi error otomatis yang langsung melakukan **auto-fallback ke Google Fonts CDN** (saat online) apabila ada sebagian file/folder font lokal di `public/fonts/` yang terhapus.
-- **Special Visual Presets ✨**: 3 preset visual modular kelas studio — **Classic Card ✨** (kartu cover art + info spek audio + waveform + lirik kompak), **Full Lyrics ✨** (lirik layar penuh dengan sapuan karaoke per kata, efek blur tepi, label bagian lagu, HUD atas & mini waveform bawah), dan **Bubble Game ✨** (gelembung lirik ala game ritme 60 FPS dengan mode kata/baris, 4 arah gerak, daftar Emoji kustom atau upload banyak ikon **PNG / SVG**, serta skor bintang) — lengkap dengan 6 tema warna + warna kustom serta dukungan komposisi **App Background** (Timeline / Video / Three.js 3D).
+- **Integrasi Local API `audio.cpp` (`audiocpp_server`) (Baru — v2.4.4)**: Dukungan penuh **`audio.cpp`** (`http://127.0.0.1:8080`) sebagai provider transkripsi & *forced alignment* lokal ke-5 (mendukung `/v1/models` live discovery, `/v1/audio/transcriptions/details` dengan fallback otomatis ke `/v1/audio/transcriptions`, `/v1/audio/alignments` + **batched `≤ 90s` alignment** untuk batas Qwen3, konversi otomatis ke WAV mono 16-bit & chunking fleksibel `25s–300s`, 37 bahasa, `speaker_turns`, `start_sample`/`end_sample` Raw JSON import, serta API Key `Bearer` opsional yang hanya disimpan di memori sesi).
+- **Integrasi Local API `speech.cpp` (`speech serve`) (Baru — v2.4.4)**: Dukungan penuh **`speech.cpp`** (`http://127.0.0.1:8080`, `/v1/audio/transcriptions` & `/v1/models`) sebagai provider transkripsi lokal ke-4 di samping **Cohere Transcribe 2**, **WhisperX Local**, dan **Google Gemini AI** (default model kini `gemini-flash-lite-latest` dengan penyimpanan API Key murni di memori sesi). Dilengkapi deteksi kapabilitas model/VAD/diarisasi otomatis, konversi & pemotongan otomatis file audio hingga 250 MB ke WAV mono 16-bit (`prepareSpeechCppWavPieces`), 37 bahasa, **VAD Chunking** (`silero-vad`), `beam`/`greedy` decoding, `verbose_json` word timestamps, speaker diarization, serta tombol copy perintah `speech serve --cors-origin`.
+- **8 Special Visual Presets ✨ Baru (Total 11 Preset) + Kontrol Seed (`#1–#99999`) (Baru — v2.4.4)**: Koleksi **Special Visual Presets ✨** kini bertambah 8 preset prosedural 60 FPS baru — **Kinetik ✨** (tipografi kinetik editorial Swiss), **Verse Motion ✨** (studio lirik atmosferik 8 animasi kata), **Tetris Text ✨** (arena arcade Tetris dari kata-kata lirik yang jatuh), **Verso ✨** (komposisi editorial asimetris + 4 visualizer matte), **Lyric Poster ✨** (poster tipografi tebal 5 palet warna), **Mochi Lyrics ✨** (maskot mochi menggemaskan yang melompat sinkron dengan kata), **Kinetic Stage ✨** (panggung editorial minimalis + 4 visualizer arsitektural), dan **Vector Stage ✨** (7 mesin koreografi berbasis fisika pegas) — lengkap dengan kontrol **Layout Seed** (**Sequential**, **Random** via tombol **`,`**, dan input **Manual**).
+- **Dukungan Penuh Right-to-Left (RTL) & Bidirectional (BiDi) (Baru — v2.4.4)**: Utilitas BiDi terpadu (`utils/rtl.ts`) untuk teks **Arab, Ibrani, dan campuran RTL/LTR** (termasuk lirik, judul, metadata, `Song Part`, vokal latar `x-bg`, Channel Info, dan Floating Notes) di Web Player, Playlist Editor, Timeline Editor, Canvas 2D renderer, dan seluruh **11 Special Visual Presets ✨** — lengkap dengan pengurutan ulang kata UAX #9, pemisahan grafem aman agar huruf sambung Arab & harakat tidak rusak, sapuan karaoke & animasi *typewriter* kanan-ke-kiri, urutan baca 2 kolom cermin untuk RTL, serta fallback font lokal otomatis (**`Noto Sans Arabic`** & **`Open Sans`**).
+- **Auto Predict Timestamps (Forced Alignment Akustik Multibahasa 100% Offline) (Baru — v2.4.4)**: Fitur baru di **Render Settings** untuk memprediksi timestamp baris & kata karaoke secara otomatis pada lirik teks biasa/unsynced (`.txt`, `.lrc` tanpa waktu, `USLT`) atau menambahkan sinkronisasi per kata (`+ Word Sync`) langsung dari analisis frekuensi vokal audio (FFT forman vokal, harmonisitas, isolasi vokal tengah stereo, & algoritma Viterbi) tanpa koneksi internet/API. Kini mendukung pembobotan suku kata multibahasa (**Latin**, **Jepang/CJK**, **Korea Hangul**, **Thai/Lao/Khmer/Myanmar** via `Intl.Segmenter`, **Devanagari/Indic**, dan **Arab/Ibrani**), pelacakan asal audio (`predictedForAudioKey`) dengan tombol **Re-Align** otomatis saat ganti lagu, unduh sebagai **`.LRC`**, atau otomatis diterapkan saat ekspor video/playlist.
+- **Aesthetic Score Analyzer & Smart Tournament Randomizer (Baru — v2.4.4)**: Penilaian estetika desain visual secara real-time (`0–100`, Grade **`S`** hingga **`D`**) berdasarkan **Kontras WCAG & Keterbacaan**, **Harmoni Warna**, **Tipografi & Hierarki**, serta **Keseimbangan Layout & Animasi**. Dilengkapi 3 mode acak (**Smart ✨** turnamen 28 kandidat, **Balanced** 14 kandidat, **Chaos**) dan tombol **Boost Aesthetic Score** (mencari 40 kandidat terbaik).
+- **Loop Segmen `A–B` di Player & Pintasan Navigasi Baru (Baru — v2.4.4)**: Tombol **`A`**, **`B`**, dan **Clear (`×`)** di samping seekbar (atau shortcut **`A`** / **`S`** / **`.`**) untuk menandai dan mengulang bagian lagu dengan mode **Loop A–B** (dan tombol **`A-B`** di Render Settings untuk menyalin titik A–B player langsung ke pemotongan ekspor video). Ditambah shortcut **`V`** (Stop), **`Ctrl/Cmd + ← / →`** (mundur/maju halus 1 detik), **`Ctrl/Cmd + ↑ / ↓`** (lompat ke baris lirik sebelumnya/berikutnya), **`,`** (acak seed Special Preset), dan **`E`** (Capture PNG).
+- **Local API Transcribe (Cohere Transcribe 2, WhisperX, `speech.cpp` & `audio.cpp`) + Popup Konfigurasi (`Mic`)**: Tombol ikon **`Mic`** di header membuka popup terpadu untuk **Cohere Transcribe 2** (transcribe & forced align, `POST /models/switch`, optional `X-API-Key`), **WhisperX Local** (`v2` async progress polling & `v1` sync, auto-cache daftar model, opsional speaker diarization), **`speech.cpp`**, **`audio.cpp`**, dan **Google Gemini AI**. Dilengkapi indikator status Online/Offline, rekam audio langsung dari mikrofon (WAV mono), preview interaktif click-to-seek, aturan pemenggalan baris (`Line Pause`, `Max Words`, `Break at "."`, `Break at ","`), dan sinkronisasi otomatis dengan `Playlist Editor`.
+- **Import Raw Transcription JSON & Paste Lirik/Subtitle**: Mendukung paste, drag & drop, atau load file untuk raw JSON hasil transkripsi (**Cohere 2**, **WhisperX v1/v2**, **`speech.cpp`**, **`audio.cpp`**, **Gemini**) sekaligus format lirik/subtitle umum (**LRC**, **eLRC**, **SRT**, **VTT**, **TTML**, **Apple JSON**, **LyricsFile YAML**, **ASS**, **SRV1–3**, **TXT**) lewat tombol `FileCode` di setiap track `Playlist Editor`, popup `Config & Transcription`, maupun parser otomatis `parseJSON` / `parseLyricFileContent`.
+- **Tooltip Waktu Seekbar Presisi Milidetik (Hover & Sentuh)**: Arahkan kursor mouse atau sentuh/geser pada seekbar player (kini dioptimalkan dengan komposisi GPU `requestAnimationFrame`) untuk menampilkan tooltip waktu (`MM:SS.mmm` / `HH:MM:SS.mmm`) secara real-time beserta penanda rentang `A–B`.
+- **Capture Image Frame (`PNG` Snapshot)**: Tombol **Kamera** di sebelah tombol Export Video pada footer player (atau tombol **`E`**) untuk memotret dan mengunduh frame Canvas beresolusi penuh (`720p` / `1080p` sesuai rasio aspek aktif) tepat di posisi waktu seekbar saat ini — lengkap dengan Audio Visualizer, 11 Special Visual Presets, background video/timeline, watermark SVG, dan Floating Notes.
+- **Mode Lirik (`Current Word Only` & `Static 2 Columns`)**: Mode **Current Word Only** untuk menampilkan lirik kata demi kata secara presisi (mendukung lirik per kata maupun interpolasi otomatis lirik per baris, serta prioritas otomatis terhadap vokal latar `x-bg`), ditambah mode **Static Full Text (2 Columns)** (pembagian 2 kolom kiri-kanan seimbang mengikuti jeda bait/bagian lagu) dan **Compact ( . line, . verse + newline )**.
+- **68 Font Lokal WOFF2 100% Offline, Font Preloader & Auto-Fallback CDN (Diperbarui — v2.4.4)**: Seluruh **68 keluarga Google Fonts bawaan** (`693` subset `.woff2` — termasuk 10 font baru khusus `specialPresets` seperti **Instrument Serif**, **Syne**, **Big Shoulders Display**, **Unbounded**, **Bagel Fat One**, **Fredoka**, **DM Mono**, **DM Sans**, **Fraunces**, dan **IBM Plex Mono**, plus upgrade **`Inter` 200–900** dan `Noto Sans` CJK/Arab/Devanagari) dibundel secara lokal, tampil di dropdown `FontSelector` utama, dimuat secara *offline-first* oleh `specialPresets`, dilengkapi `preloadFontsForRender`, serta **auto-fallback ke Google Fonts CDN** (saat online) jika ada file font lokal yang terhapus.
+- **Special Visual Presets ✨ (11 Preset Modular)**: 11 preset visual modular kelas studio — **Classic Card ✨**, **Full Lyrics ✨**, **Bubble Game ✨**, **Kinetik ✨**, **Verse Motion ✨**, **Tetris Text ✨**, **Verso ✨**, **Lyric Poster ✨**, **Mochi Lyrics ✨**, **Kinetic Stage ✨**, dan **Vector Stage ✨** — lengkap dengan 6 tema warna + warna kustom serta dukungan komposisi **App Background** (Timeline / Video / Three.js 3D).
 - **Render Time Range (`A - B`)**: Fitur potong & ekspor rentang waktu spesifik (`Point A` ke `Point B`) untuk lagu aktif menggunakan bar timeline `A–B` interaktif, tombol **Set A** / **Set B** dari posisi playhead, serta input timecode presisi milidetik (`MM:SS.mmm` / `HH:MM:SS.mmm`) di semua engine render (**MediaRecorder**, **WebCodecs**, dan **FFmpeg**).
 - **Song Part, Background Vocals (`x-bg`), & Multi-Line Duet**: Deteksi otomatis penanda struktur lagu (`[Verse]`, `[Chorus]`, `[Bridge]`, dll.) dengan opsi **Show/Hide**, dukungan vokal latar **`x-bg`** (**Auto Show/Hide** dengan animasi fade halus tanpa menggeser lirik utama, **Always Show**, atau **Always Hide**), serta highlight simultan untuk baris lirik duet yang tumpang tindih.
 - **Ekosistem 27 Format Lirik & Subtitle**: Kini mendukung **Apple Music JSON** (`.applejson`), **LyricsFile YAML** (`.lyricsfile`, `.yaml`), **YouTube TimedText & JSON3** (`.srv1`, `.srv2`, `.srv3`, `.json3`), **SAMI** (`.smi`/`.sami`), **Audacity Labels** (`.audacity`/`.labels`), **ASS/SSA Karaoke** (`\k`), `.lrcx`, `.dfxp`, `.sbv`, di samping `.lrc`, `.elrc`, `.srt`, `.vtt`, `.ttml`, `.sub`, dan `.txt`.
@@ -336,11 +366,11 @@ This application is built with React + Vite and requires **Node.js** to run.
 - **Karaoke Kustom**: Pilihan efek highlight baru (**Neon, Glow, Box, Pill**) dengan **Pewarnaan Kustom** (Text & Background Color).
 - **Visual Efek**: Fitur **Background Blur** (dengan **Slider Kekuatan Blur**), **Smart Gradient**, dan **Text Animation** (Bounce, Pulse, Glitch, dll).
 - **Kustomisasi Info Lagu**: Atur posisi, gaya tampilan, jarak tepi (padding), serta **Intro** teks (Auto/Manual).
-- **AI Transkripsi**: Dukungan **Google Gemini AI** (default `gemini-flash-latest` + **Refresh Models** live), **Cohere Transcribe 2** (local API), dan **WhisperX Local** (`v1`/`v2`) melalui popup ikon **`Mic`** di header atau langsung dari `Playlist Editor`.
-- **Ekspor Lirik**: Simpan hasil transkripsi dalam format `.lrc`, `.srt`, `.vtt`, `.json`, atau `.txt`.
+- **AI Transkripsi**: Dukungan **Cohere Transcribe 2** (local API), **WhisperX Local** (`v1`/`v2`), **`speech.cpp`** (`speech serve` local API), **`audio.cpp`** (`audiocpp_server` local API), dan **Google Gemini AI** (default `gemini-flash-lite-latest` + **Refresh Models** live) melalui popup ikon **`Mic`** di header atau langsung dari `Playlist Editor`.
+- **Ekspor Lirik**: Simpan hasil transkripsi atau prediksi timestamp dalam format `.lrc`, `.srt`, `.vtt`, `.json`, atau `.txt`.
 - **Timeline Canggih**: Dukungan **Multi-Layer** (2 Visual + 2 Audio), **Undo/Redo**, **Cut/Copy/Paste**, **Drag Selection**, dan **Snapping** otomatis.
 - **Kontrol Skala & Zoom UI**: Tombol `-` dan `+` di samping ikon eye pada control footer untuk memperbesar/memperkecil seluruh tampilan antarmuka (UI zoom) secara langsung, klik persentase untuk mereset skala ke 100%, atau gunakan shortcut tombol **8** (kecilkan) dan **9** (besarkan). Pintasan keyboard (hotkey) global juga dilindungi agar tidak memblokir shortcut bawaan browser/OS saat tombol modifier (`Ctrl`/`Cmd`/`Alt`) sedang ditekan.
-- **Shortcut Baru**: Tekan **1** (Muat Audio/Video), **2** (Muat Lirik), **\` / ~** (Muat Audio/Video + Lirik sekaligus), **3** (Muat Font), **4**/**5** (Jarak Vertikal Baris Lirik / Line Spacing), **6**/**7** (Ukuran Font Prev/Next), **8**/**9**/**0** (Skala UI / Reset - tanpa tombol modifier), **+/-** (Ukuran Font Current - tanpa tombol modifier), **D** (Render Settings), **O** (Minimal Mode), **K** (Info Shortcut), **Y** (Toggle Player), **N**/**B** (Next/Prev), **M** (Mute), **R** (Repeat), **P** (Playlist), **L** (Random Settings), **Q** (Lyric Visibility: Default/Auto), dan **Ctrl/Cmd+Shift+E** (Export). Ditambah pencegahan bubbling pintasan saat mengetik di form input.
+- **Shortcut Lengkap**: Tekan **1** (Muat Audio/Video), **2** (Muat Lirik), **\` / ~** (Muat Audio/Video + Lirik sekaligus), **3** (Muat Font), **4**/**5** (Jarak Vertikal Baris Lirik / Line Spacing), **6**/**7** (Ukuran Font Prev/Next), **8**/**9**/**0** (Skala UI / Reset), **+/-** (Ukuran Font Current), **A**/**S**/**.** (Set Titik A / Set Titik B / Hapus A–B), **V** (Stop), **Ctrl/Cmd+←/→** (Mundur/Maju 1 detik), **Ctrl/Cmd+↑/↓** (Baris Lirik Sebelumnya/Berikutnya), **D** (Render Settings), **O** (Minimal Mode), **K** (Info Shortcut), **Y** (Toggle Player), **N**/**B** (Next/Prev), **M** (Mute), **R** (Repeat & Loop A–B), **P** (Playlist), **L** (Random Settings + Aesthetic Score), **,** (Acak Seed Special Preset), **Q** (Lyric Visibility: Default/Auto), **E** (Capture Gambar PNG), dan **Ctrl/Cmd+Shift+E** (Export Video). Ditambah pencegahan bubbling pintasan saat mengetik di form input.
 
 ### Cara Install & Jalankan
 Aplikasi ini berbasis web modern (React + Vite).

@@ -17,6 +17,8 @@ export interface LyricLine {
   isBg?: boolean; // Optional standalone background vocal flag
   bgLines?: LyricLine[]; // Optional attached background vocal sub-lines
   agent?: string; // Optional vocal agent (e.g. v1, v2, ch)
+  /** Internal: audio cache key these timestamps were auto-predicted against */
+  predictedForAudioKey?: string;
 }
 
 export interface TranscriptionSegment {
@@ -232,6 +234,15 @@ export interface RenderConfig {
   renderRangeEnabled?: boolean;
   renderRangeStart?: number; // Start time (Point A) in seconds
   renderRangeEnd?: number;   // End time (Point B) in seconds (undefined = full track duration)
+
+  // Auto Timestamp Prediction (Acoustic Forced Alignment for Unsynced Lyrics / Subtitles)
+  autoPredictTimestamps?: boolean;
+  timestampPredictScope?: 'unsynced-only' | 'unsynced-and-words' | 'force-all';
+  timestampPredictProfile?: 'auto' | 'music' | 'speech';
+  timestampPredictGranularity?: 'word' | 'line';
+  timestampPredictSensitivity?: number; // 0.1 to 1.0 (default 0.5)
+  timestampPredictLeadOffset?: number;  // -1.0 to +1.0 sec (default -0.05)
+  timestampPredictRespectStructure?: boolean;
 
   // Special Visual Presets (modular layout/style presets in specialPresets/)
   specialPresets?: SpecialPresetsConfig;
