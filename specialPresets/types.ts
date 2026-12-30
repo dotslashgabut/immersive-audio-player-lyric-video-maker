@@ -17,7 +17,11 @@ export type SpecialPresetId =
   | 'special_lyric_poster'
   | 'special_mochi_lyrics'
   | 'special_kinetic_stage'
-  | 'special_vector_stage';
+  | 'special_vector_stage'
+  | 'special_slop_sans'
+  | 'special_sopan_sans'
+  | 'special_sawit_sans'
+  | 'special_kasar_sans';
 
 export type SpecialThemeId = 'amber' | 'midnight' | 'mono' | 'sunset' | 'neon' | 'custom';
 
@@ -239,6 +243,47 @@ export interface VectorStageSpecialConfig {
   seed: number;
 }
 
+export type ContextSansStageTheme = 'light' | 'dark' | 'shared';
+export type ContextSansAnimation = 'none' | 'fade' | 'slide' | 'typewriter';
+export type ContextSansUnderlineEffect = 'instant' | 'draw' | 'pulse';
+export type ContextSansOriginalLabel = 'typed' | 'original' | 'none';
+
+export interface ContextSansBaseConfig {
+  stageTheme: ContextSansStageTheme;
+  underlineColor: string;
+  useCustomUnderlineColor: boolean;
+  animationMode: ContextSansAnimation;
+  underlineEffect: ContextSansUnderlineEffect;
+  typewriterSpeed: number; // 0.5..2.0
+  typewriterCursor: boolean;
+  showOriginalText: boolean;
+  showRawInHero: boolean;
+  originalLabel: ContextSansOriginalLabel;
+  highlightOriginalWords: boolean;
+  onlyWhenChanged: boolean;
+  heroScale: number; // 0.6..1.6
+  originalScale: number; // 0.6..1.6
+  showHeader: boolean;
+  showStatusBar: boolean;
+  showProgressLine: boolean;
+  showNeighborLines: boolean;
+}
+
+export type SlopSansSpecialConfig = ContextSansBaseConfig;
+
+export type SawitSansSpecialConfig = ContextSansBaseConfig;
+
+export type KasarSansMode = 'default' | 'stealth' | 'chaos' | 'puns' | 'flame';
+
+export interface KasarSansSpecialConfig extends ContextSansBaseConfig {
+  kasarMode: KasarSansMode;
+  strikethroughOriginal: boolean;
+}
+
+export interface SopanSansSpecialConfig extends ContextSansBaseConfig {
+  strikethroughOriginal: boolean;
+}
+
 export interface SpecialPresetsConfig {
   common: SpecialCommonConfig;
   classicCard: ClassicCardSpecialConfig;
@@ -252,6 +297,10 @@ export interface SpecialPresetsConfig {
   mochiLyrics: MochiLyricsSpecialConfig;
   kineticStage: KineticStageSpecialConfig;
   vectorStage: VectorStageSpecialConfig;
+  slopSans: SlopSansSpecialConfig;
+  sopanSans: SopanSansSpecialConfig;
+  sawitSans: SawitSansSpecialConfig;
+  kasarSans: KasarSansSpecialConfig;
   [customPresetKey: string]: unknown;
 }
 
@@ -421,6 +470,93 @@ export const DEFAULT_VECTOR_STAGE_CONFIG: VectorStageSpecialConfig = {
   seed: 1,
 };
 
+export const DEFAULT_SLOP_SANS_CONFIG: SlopSansSpecialConfig = {
+  stageTheme: 'light',
+  underlineColor: '#fa2b40',
+  useCustomUnderlineColor: false,
+  animationMode: 'typewriter',
+  underlineEffect: 'draw',
+  typewriterSpeed: 1.0,
+  typewriterCursor: true,
+  showOriginalText: true,
+  showRawInHero: false,
+  originalLabel: 'original',
+  highlightOriginalWords: true,
+  onlyWhenChanged: false,
+  heroScale: 1.0,
+  originalScale: 1.0,
+  showHeader: true,
+  showStatusBar: true,
+  showProgressLine: true,
+  showNeighborLines: false,
+};
+
+export const DEFAULT_SOPAN_SANS_CONFIG: SopanSansSpecialConfig = {
+  stageTheme: 'light',
+  underlineColor: '#c9323a',
+  useCustomUnderlineColor: false,
+  animationMode: 'typewriter',
+  underlineEffect: 'draw',
+  typewriterSpeed: 1.0,
+  typewriterCursor: true,
+  showOriginalText: true,
+  showRawInHero: false,
+  originalLabel: 'typed',
+  highlightOriginalWords: true,
+  strikethroughOriginal: false,
+  onlyWhenChanged: false,
+  heroScale: 1.0,
+  originalScale: 1.0,
+  showHeader: true,
+  showStatusBar: true,
+  showProgressLine: true,
+  showNeighborLines: false,
+};
+
+export const DEFAULT_SAWIT_SANS_CONFIG: SawitSansSpecialConfig = {
+  stageTheme: 'light',
+  underlineColor: '#e61a1a',
+  useCustomUnderlineColor: false,
+  animationMode: 'typewriter',
+  underlineEffect: 'draw',
+  typewriterSpeed: 1.0,
+  typewriterCursor: true,
+  showOriginalText: true,
+  showRawInHero: false,
+  originalLabel: 'original',
+  highlightOriginalWords: true,
+  onlyWhenChanged: false,
+  heroScale: 1.0,
+  originalScale: 1.0,
+  showHeader: true,
+  showStatusBar: true,
+  showProgressLine: true,
+  showNeighborLines: false,
+};
+
+export const DEFAULT_KASAR_SANS_CONFIG: KasarSansSpecialConfig = {
+  stageTheme: 'light',
+  underlineColor: '#d11a42',
+  useCustomUnderlineColor: false,
+  animationMode: 'typewriter',
+  underlineEffect: 'draw',
+  typewriterSpeed: 1.0,
+  typewriterCursor: true,
+  showOriginalText: true,
+  showRawInHero: false,
+  originalLabel: 'typed',
+  highlightOriginalWords: true,
+  strikethroughOriginal: false,
+  kasarMode: 'default',
+  onlyWhenChanged: false,
+  heroScale: 1.0,
+  originalScale: 1.0,
+  showHeader: true,
+  showStatusBar: true,
+  showProgressLine: true,
+  showNeighborLines: false,
+};
+
 export function createDefaultSpecialPresetsConfig(): SpecialPresetsConfig {
   return {
     common: { ...DEFAULT_SPECIAL_COMMON_CONFIG },
@@ -435,6 +571,10 @@ export function createDefaultSpecialPresetsConfig(): SpecialPresetsConfig {
     mochiLyrics: { ...DEFAULT_MOCHI_LYRICS_CONFIG },
     kineticStage: { ...DEFAULT_KINETIC_STAGE_CONFIG },
     vectorStage: { ...DEFAULT_VECTOR_STAGE_CONFIG },
+    slopSans: { ...DEFAULT_SLOP_SANS_CONFIG },
+    sopanSans: { ...DEFAULT_SOPAN_SANS_CONFIG },
+    sawitSans: { ...DEFAULT_SAWIT_SANS_CONFIG },
+    kasarSans: { ...DEFAULT_KASAR_SANS_CONFIG },
   };
 }
 

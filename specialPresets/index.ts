@@ -2,10 +2,14 @@ import type { RenderConfig, VideoPreset } from '../types';
 import { bubbleGamePreset } from './bubbleGamePreset';
 import { classicCardPreset } from './classicCardPreset';
 import { fullLyricsPreset } from './fullLyricsPreset';
+import { kasarSansPreset } from './kasarSansPreset';
 import { kineticStagePreset } from './kineticStagePreset';
 import { kinetikPreset } from './kinetikPreset';
 import { lyricPosterPreset } from './lyricPosterPreset';
 import { mochiLyricsPreset } from './mochiLyricsPreset';
+import { sawitSansPreset } from './sawitSansPreset';
+import { slopSansPreset } from './slopSansPreset';
+import { sopanSansPreset } from './sopanSansPreset';
 import { tetrisTextPreset } from './tetrisTextPreset';
 import { vectorStagePreset } from './vectorStagePreset';
 import { verseMotionPreset } from './verseMotionPreset';
@@ -54,6 +58,10 @@ export const SPECIAL_PRESETS: readonly SpecialPresetDefinition[] = [
   mochiLyricsPreset,
   kineticStagePreset,
   vectorStagePreset,
+  slopSansPreset,
+  sopanSansPreset,
+  sawitSansPreset,
+  kasarSansPreset,
 ];
 
 export const SPECIAL_PRESET_MAP: ReadonlyMap<SpecialPresetId, SpecialPresetDefinition> = new Map(
