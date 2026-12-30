@@ -1385,26 +1385,43 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                 <div className="flex flex-col gap-2.5">
                   <div className="flex flex-col gap-1">
                     <label className="text-[11px] font-medium text-zinc-400">API Base URL</label>
-                    <input
-                      type="text"
-                      disabled={isRunning}
-                      value={config.cohere.url}
-                      onChange={e => updateConfig(prev => ({ ...prev, cohere: { ...prev.cohere, url: e.target.value } }))}
-                      onBlur={() => {
-                        const changed = config.cohere.url.trim() !== lastCheckedUrlsRef.current.cohere.trim();
-                        if (changed && config.cohere.apiKey.trim()) {
-                          setStatusMsg({
-                            msg: 'URL changed — click the health pill to verify connection.',
-                            tone: 'idle',
-                          });
-                        } else {
-                          void runHealthCheck('cohere', false, config.cohere.url.trim() || undefined);
-                        }
-                      }}
-                      placeholder="http://127.0.0.1:8000"
-                      spellCheck={false}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500 disabled:opacity-50"
-                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        disabled={isRunning}
+                        value={config.cohere.url}
+                        onChange={e => updateConfig(prev => ({ ...prev, cohere: { ...prev.cohere, url: e.target.value } }))}
+                        onBlur={() => {
+                          const changed = config.cohere.url.trim() !== lastCheckedUrlsRef.current.cohere.trim();
+                          if (changed && config.cohere.apiKey.trim()) {
+                            setStatusMsg({
+                              msg: 'URL changed — click the health pill to verify connection.',
+                              tone: 'idle',
+                            });
+                          } else {
+                            void runHealthCheck('cohere', false, config.cohere.url.trim() || undefined);
+                          }
+                        }}
+                        placeholder="http://127.0.0.1:8000"
+                        spellCheck={false}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500 disabled:opacity-50"
+                      />
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => {
+                          const defaultUrl = 'http://127.0.0.1:8000';
+                          updateConfig(prev => ({ ...prev, cohere: { ...prev.cohere, url: defaultUrl } }));
+                          void runHealthCheck('cohere', false, defaultUrl);
+                        }}
+                        title="Fill default URL (http://127.0.0.1:8000)"
+                        aria-label="Fill default Cohere URL"
+                        className="px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-300 text-[10px] font-medium shrink-0 inline-flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <RotateCcw size={11} />
+                        Default
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex flex-col gap-1">
@@ -1669,16 +1686,33 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                 <div className="flex flex-col gap-2.5">
                   <div className="flex flex-col gap-1">
                     <label className="text-[11px] font-medium text-zinc-400">API Base URL</label>
-                    <input
-                      type="text"
-                      disabled={isRunning}
-                      value={config.whisperx.url}
-                      onChange={e => updateConfig(prev => ({ ...prev, whisperx: { ...prev.whisperx, url: e.target.value } }))}
-                      onBlur={() => void runHealthCheck('whisperx', false)}
-                      placeholder="http://127.0.0.1:8765"
-                      spellCheck={false}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500 disabled:opacity-50"
-                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        disabled={isRunning}
+                        value={config.whisperx.url}
+                        onChange={e => updateConfig(prev => ({ ...prev, whisperx: { ...prev.whisperx, url: e.target.value } }))}
+                        onBlur={() => void runHealthCheck('whisperx', false)}
+                        placeholder="http://127.0.0.1:8765"
+                        spellCheck={false}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500 disabled:opacity-50"
+                      />
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => {
+                          const defaultUrl = 'http://127.0.0.1:8765';
+                          updateConfig(prev => ({ ...prev, whisperx: { ...prev.whisperx, url: defaultUrl } }));
+                          void runHealthCheck('whisperx', false, defaultUrl);
+                        }}
+                        title="Fill default URL (http://127.0.0.1:8765)"
+                        aria-label="Fill default WhisperX URL"
+                        className="px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-300 text-[10px] font-medium shrink-0 inline-flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <RotateCcw size={11} />
+                        Default
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -1900,34 +1934,50 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                     <label className="text-[11px] font-medium text-zinc-400">
                       API Base URL <span className="text-zinc-600 font-normal">(speech serve)</span>
                     </label>
-                    <input
-                      type="text"
-                      disabled={isRunning}
-                      value={config.speechcpp.url}
-                      onChange={e => {
-                        const val = e.target.value;
-                        setSpeechCppServerInfo(null);
-                        updateConfig(prev => ({ ...prev, speechcpp: { ...prev.speechcpp, url: val } }));
-                      }}
-                      onBlur={() => {
-                        const trimmed = config.speechcpp.url.trim() || 'http://127.0.0.1:8080';
-                        if (trimmed !== config.speechcpp.url) {
-                          updateConfig(prev => ({ ...prev, speechcpp: { ...prev.speechcpp, url: trimmed } }));
-                        }
-                        const changed = trimmed !== lastCheckedUrlsRef.current.speechcpp.trim();
-                        if (changed && config.speechcpp.apiKey.trim()) {
-                          setStatusMsg({
-                            msg: 'URL changed — click the health pill to verify connection.',
-                            tone: 'idle',
-                          });
-                        } else {
-                          void runHealthCheck('speechcpp', false, trimmed);
-                        }
-                      }}
-                      placeholder="http://127.0.0.1:8080"
-                      spellCheck={false}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500 disabled:opacity-50"
-                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        disabled={isRunning}
+                        value={config.speechcpp.url}
+                        onChange={e => {
+                          const val = e.target.value;
+                          setSpeechCppServerInfo(null);
+                          updateConfig(prev => ({ ...prev, speechcpp: { ...prev.speechcpp, url: val } }));
+                        }}
+                        onBlur={() => {
+                          const trimmed = config.speechcpp.url.trim();
+                          if (!trimmed) return;
+                          const changed = trimmed !== lastCheckedUrlsRef.current.speechcpp.trim();
+                          if (changed && config.speechcpp.apiKey.trim()) {
+                            setStatusMsg({
+                              msg: 'URL changed — click the health pill to verify connection.',
+                              tone: 'idle',
+                            });
+                          } else {
+                            void runHealthCheck('speechcpp', false, trimmed);
+                          }
+                        }}
+                        placeholder="http://127.0.0.1:8080"
+                        spellCheck={false}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500 disabled:opacity-50"
+                      />
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => {
+                          const defaultUrl = 'http://127.0.0.1:8080';
+                          setSpeechCppServerInfo(null);
+                          updateConfig(prev => ({ ...prev, speechcpp: { ...prev.speechcpp, url: defaultUrl } }));
+                          void runHealthCheck('speechcpp', false, defaultUrl);
+                        }}
+                        title="Fill default URL (http://127.0.0.1:8080)"
+                        aria-label="Fill default speech.cpp URL"
+                        className="px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-300 text-[10px] font-medium shrink-0 inline-flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <RotateCcw size={11} />
+                        Default
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex flex-col gap-1">
@@ -2364,34 +2414,50 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                     <label className="text-[11px] font-medium text-zinc-400">
                       API Base URL <span className="text-zinc-600 font-normal">(audiocpp_server)</span>
                     </label>
-                    <input
-                      type="text"
-                      disabled={isRunning}
-                      value={config.audiocpp.url}
-                      onChange={e => {
-                        const val = e.target.value;
-                        setAudioCppServerInfo(null);
-                        updateConfig(prev => ({ ...prev, audiocpp: { ...prev.audiocpp, url: val } }));
-                      }}
-                      onBlur={() => {
-                        const trimmed = config.audiocpp.url.trim() || 'http://127.0.0.1:8080';
-                        if (trimmed !== config.audiocpp.url) {
-                          updateConfig(prev => ({ ...prev, audiocpp: { ...prev.audiocpp, url: trimmed } }));
-                        }
-                        const changed = trimmed !== lastCheckedUrlsRef.current.audiocpp.trim();
-                        if (changed && config.audiocpp.apiKey.trim()) {
-                          setStatusMsg({
-                            msg: 'URL changed — click the health pill to verify connection.',
-                            tone: 'idle',
-                          });
-                        } else {
-                          void runHealthCheck('audiocpp', false, trimmed);
-                        }
-                      }}
-                      placeholder="http://127.0.0.1:8080"
-                      spellCheck={false}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500 disabled:opacity-50"
-                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        disabled={isRunning}
+                        value={config.audiocpp.url}
+                        onChange={e => {
+                          const val = e.target.value;
+                          setAudioCppServerInfo(null);
+                          updateConfig(prev => ({ ...prev, audiocpp: { ...prev.audiocpp, url: val } }));
+                        }}
+                        onBlur={() => {
+                          const trimmed = config.audiocpp.url.trim();
+                          if (!trimmed) return;
+                          const changed = trimmed !== lastCheckedUrlsRef.current.audiocpp.trim();
+                          if (changed && config.audiocpp.apiKey.trim()) {
+                            setStatusMsg({
+                              msg: 'URL changed — click the health pill to verify connection.',
+                              tone: 'idle',
+                            });
+                          } else {
+                            void runHealthCheck('audiocpp', false, trimmed);
+                          }
+                        }}
+                        placeholder="http://127.0.0.1:8080"
+                        spellCheck={false}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500 disabled:opacity-50"
+                      />
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => {
+                          const defaultUrl = 'http://127.0.0.1:8080';
+                          setAudioCppServerInfo(null);
+                          updateConfig(prev => ({ ...prev, audiocpp: { ...prev.audiocpp, url: defaultUrl } }));
+                          void runHealthCheck('audiocpp', false, defaultUrl);
+                        }}
+                        title="Fill default URL (http://127.0.0.1:8080)"
+                        aria-label="Fill default audio.cpp URL"
+                        className="px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-300 text-[10px] font-medium shrink-0 inline-flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <RotateCcw size={11} />
+                        Default
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex flex-col gap-1">

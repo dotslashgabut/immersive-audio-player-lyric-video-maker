@@ -380,8 +380,8 @@ export function resolveSpecialFonts(
   }
   if (preset === 'serif') {
     return {
-      displayFont: `Georgia, 'Times New Roman', 'Noto Sans Arabic', 'Open Sans', serif`,
-      bodyFont: `Georgia, 'Times New Roman', 'Noto Sans Arabic', 'Open Sans', serif`,
+      displayFont: `'Gelasio', 'Playfair Display', Georgia, 'Times New Roman', 'Noto Sans Arabic', 'Open Sans', serif`,
+      bodyFont: `'Gelasio', 'Playfair Display', Georgia, 'Times New Roman', 'Noto Sans Arabic', 'Open Sans', serif`,
       monoFont,
     };
   }
