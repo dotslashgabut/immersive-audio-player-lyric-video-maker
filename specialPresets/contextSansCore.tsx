@@ -620,15 +620,25 @@ function fitHeroLayout(
   fontFamily: string,
   maxWidth: number,
   maxHeight: number,
+  refSize: number,
   isPortrait: boolean,
   heroScale: number,
   keepCommaTogether = false
 ): { fontSize: number; lineHeight: number; lines: string[] } {
+  // All font-size and wrap thresholds MUST scale proportionally with `refSize = Math.min(W, H)`
+  // so Normal Web Preview, Fullscreen Preview, 720p, and 1080p Image Capture/Export produce
+  // identical line counts, identical word-wrap break points, and identical proportions!
   const baseMax = isPortrait
-    ? clamp(maxWidth * 0.14, 42, 130)
-    : clamp(maxWidth * 0.115, 48, 168);
-  const maxFs = clamp(baseMax * heroScale, 24, 240);
-  const minSingleFs = clamp((isPortrait ? 28 : 30) * Math.min(heroScale, 1.15), 20, maxFs);
+    ? clamp(maxWidth * 0.14, refSize * 0.055, refSize * 0.16)
+    : clamp(maxWidth * 0.115, refSize * 0.06, refSize * 0.18);
+  const maxFs = clamp(baseMax * heroScale, refSize * 0.03, refSize * 0.25);
+  const minSingleFs = clamp(
+    (isPortrait ? 0.048 : 0.05) * refSize * Math.min(heroScale, 1.15),
+    refSize * 0.028,
+    maxFs
+  );
+  const minWrapFs = Math.max(10, refSize * 0.024);
+  const fsStep = Math.max(0.75, refSize * 0.004);
 
   ctx.font = `400 100px ${fontFamily}`;
   const rawW = Math.max(1, ctx.measureText(text || ' ').width);
@@ -637,11 +647,11 @@ function fitHeroLayout(
   // If a long conversation/subtitle line contains sentence punctuation (`.` `!` `?` `;`)
   // and shrinking to 1 line would make it small, break cleanly between sentences so each
   // sentence stays large and keeps its contextual OpenType effect intact.
-  if (hasSentenceBreakInLine(text) && idealSingleFs < clamp(minSingleFs * 1.65, 38, 66)) {
+  if (hasSentenceBreakInLine(text) && idealSingleFs < minSingleFs * 1.65) {
     const sentences = splitBySentencePunctuation(text);
     if (sentences.length >= 2 && sentences.length <= 4) {
       const widest = Math.max(1, ...sentences.map(s => ctx.measureText(s).width));
-      const sentFs = clamp((maxWidth / widest) * 94, 20, maxFs * 0.9);
+      const sentFs = clamp((maxWidth / widest) * 94, minWrapFs, maxFs * 0.9);
       const sentLh = sentFs * 1.38;
       if (sentFs > idealSingleFs * 1.08 && sentences.length * sentLh <= maxHeight) {
         return { fontSize: sentFs, lineHeight: sentLh, lines: sentences };
@@ -655,8 +665,8 @@ function fitHeroLayout(
   }
 
   for (let targetLines = 2; targetLines <= 4; targetLines++) {
-    const startFs = clamp(maxFs * (0.9 - (targetLines - 2) * 0.12), 20, maxFs);
-    for (let fs = startFs; fs >= 20; fs -= 3) {
+    const startFs = clamp(maxFs * (0.9 - (targetLines - 2) * 0.12), minWrapFs, maxFs);
+    for (let fs = startFs; fs >= minWrapFs; fs -= fsStep) {
       ctx.font = `400 ${fs}px ${fontFamily}`;
       const wrapped = wrapPlainLines(ctx, text, maxWidth, keepCommaTogether);
       const lh = fs * 1.38;
@@ -666,7 +676,7 @@ function fitHeroLayout(
     }
   }
 
-  const fallbackFs = clamp(24 * heroScale, 18, 42);
+  const fallbackFs = clamp(refSize * 0.032 * heroScale, minWrapFs, refSize * 0.06);
   ctx.font = `400 ${fallbackFs}px ${fontFamily}`;
   return {
     fontSize: fallbackFs,
@@ -865,13 +875,13 @@ function drawOriginalSubline(
   ctx.save();
   ctx.globalAlpha *= alpha;
 
-  const fs = clamp(fontSize, 13, 44);
+  const fs = Math.max(9, fontSize);
   ctx.font = `400 ${fs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
   ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'left';
 
   const fullW = ctx.measureText(prefix + text).width;
-  const effFs = fullW > maxWidth ? Math.max(12, (maxWidth / fullW) * fs * 0.98) : fs;
+  const effFs = fullW > maxWidth ? Math.max(8, (maxWidth / fullW) * fs * 0.98) : fs;
   ctx.font = `400 ${effFs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
 
   const segments: OriginalHighlightSegment[] = [];
@@ -986,10 +996,11 @@ export function renderContextualFontFrame(
   }
 
   const isPortrait = H > W;
+  const refSize = Math.min(W, H);
   const padX = Math.round(W * (isPortrait ? 0.08 : 0.075));
   const padY = Math.round(H * (isPortrait ? 0.055 : 0.06));
   const contentW = Math.max(120, W - padX * 2);
-  const headerFs = clamp(Math.min(W, H) * (isPortrait ? 0.028 : 0.024), 13, 24);
+  const headerFs = Math.max(9, refSize * (isPortrait ? 0.028 : 0.024));
 
   // 2. Editorial Header
   if (cfg.showHeader) {
@@ -1038,8 +1049,8 @@ export function renderContextualFontFrame(
 
   // Empty or unsynced state: NEVER show sample/example text or track title in the hero
   if (adapted.length === 0 || isUnsynced) {
-    const titleFs = clamp(Math.min(W, H) * (isPortrait ? 0.044 : 0.036), 18, 42);
-    const subFs = clamp(titleFs * 0.56, 13, 22);
+    const titleFs = Math.max(12, refSize * (isPortrait ? 0.044 : 0.036));
+    const subFs = Math.max(9, titleFs * 0.56);
     const heading = adapted.length === 0 ? 'No lyrics loaded' : 'Lyrics are not synced';
     const sub =
       adapted.length === 0
@@ -1108,7 +1119,7 @@ export function renderContextualFontFrame(
 
   // Optional neighbor lines
   if (cfg.showNeighborLines && (activeLine || isIntroPreview) && adapted.length > 1) {
-    const neighborFs = clamp(Math.min(W, H) * 0.026 * cfg.originalScale, 13, 28);
+    const neighborFs = Math.max(9, refSize * 0.026 * cfg.originalScale);
     ctx.save();
     ctx.font = `400 ${neighborFs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
     ctx.textAlign = 'center';
@@ -1137,13 +1148,14 @@ export function renderContextualFontFrame(
       PLAIN_CONTEXT_FONT_FAMILY,
       contentW * 0.96,
       stageHeight * (cfg.showOriginalText ? 0.62 : 0.78),
+      refSize,
       isPortrait,
       cfg.heroScale,
       Boolean(hooks.keepCommaTogether)
     );
 
-    const origFs = clamp(Math.min(W, H) * (isPortrait ? 0.033 : 0.028) * cfg.originalScale, 14, 38);
-    const gapBetween = cfg.showOriginalText ? clamp(heroLayout.fontSize * 0.48, 22, 52) : 0;
+    const origFs = Math.max(10, refSize * (isPortrait ? 0.033 : 0.028) * cfg.originalScale);
+    const gapBetween = cfg.showOriginalText ? heroLayout.fontSize * 0.48 : 0;
     const totalHeroH = heroLayout.lines.length * heroLayout.lineHeight;
     const blockH = totalHeroH + (cfg.showOriginalText ? gapBetween + origFs : 0);
     const blockTopY = stageCenterY - blockH / 2 + offsetY;
@@ -1210,6 +1222,7 @@ export function renderContextualFontFrame(
         PLAIN_CONTEXT_FONT_FAMILY,
         contentW * 0.96,
         stageHeight * (cfg.showOriginalText ? 0.62 : 0.78),
+        refSize,
         isPortrait,
         cfg.heroScale,
         Boolean(hooks.keepCommaTogether)
@@ -1317,10 +1330,11 @@ export function renderContextualFontFrame(
           }
         }
 
-        // Compute wrapped visual row ranges against `sourceText` using the exact font size
+        // Compute wrapped visual row ranges against `sourceText` using heroLayout's exact fontSize
+        // (avoids rounding-up `alignedFs` pushing a boundary word onto an extra row).
         let wrappedRows: Array<{ text: string; start: number; end: number }> = [];
         if (canSliceSingleLine && layers.leftAligned) {
-          ctx.font = `400 ${alignedFs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
+          ctx.font = `400 ${heroLayout.fontSize}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
           const fullSentCount = splitBySentenceWithRanges(fullText).length;
           wrappedRows =
             heroLayout.lines.length <= 1
@@ -1514,7 +1528,7 @@ export function renderContextualFontFrame(
 
   // 5. Minimal Editorial Status Pills
   if (cfg.showStatusBar) {
-    const pillFs = clamp(Math.min(W, H) * (isPortrait ? 0.022 : 0.0185), 11, 17);
+    const pillFs = Math.max(8, refSize * (isPortrait ? 0.022 : 0.0185));
     const pillH = pillFs * 2.15;
     const gap = pillFs * 0.65;
     const barY = H - padY - pillH;

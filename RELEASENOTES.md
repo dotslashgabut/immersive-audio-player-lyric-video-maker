@@ -1,5 +1,12 @@
 # Release Notes
 
+# 2.4.5-fix
+
+## Bug Fixes
+- **Contextual Presets (`Slop Sans`, `Sopan Sans`, `Sawit Sans`, `Kasar Sans`) Multi-Line Wrap & Aspect-Ratio Consistency (`specialPresets/contextSansCore.tsx`)**:
+  - **Unwrapped Single-Line OpenType Shaping + Row Slicing**: Fixed missing underlines/palm trees in `Slop Sans` and `Sawit Sans` when narrow aspect ratios (`9:16`, `4:5`, `1:1`, `1:2`) wrap a single lyric line into 2+ visual rows. Each lyric line is now shaped as one unbroken horizontal line (up to `8192px`, never clipped to `contentW`) so OpenType `calt` preserves full cross-line phrase & trigger context, then accurately sliced onto each wrapped visual row while retaining `squiggleSpans` highlights on the original sub-line.
+  - **100% Resolution-Independent Layout Parity (Web Preview vs Fullscreen vs Image Capture / Video Export)**: Replaced hardcoded pixel clamps in `fitHeroLayout()` and editorial chrome (`headerFs`, `origFs`, `gapBetween`, `pillFs`, `neighborFs`, empty state) with `refSize = Math.min(W, H)`-proportional sizing, and aligned `wrappedRows` measurement with `heroLayout.fontSize` and `wrappedRows.length` vertical centering (`Sopan Sans` / `Kasar Sans` + multi-row slice caret). Normal Web Preview, Fullscreen, 720p, and 1080p Image Capture / Video Export now produce identical line counts, word-wrap breakpoints, highlights, and word replacements.
+
 # 2.4.5
 
 ## What's New
