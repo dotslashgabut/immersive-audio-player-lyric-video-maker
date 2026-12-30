@@ -1,5 +1,38 @@
 # Release Notes
 
+# 2.4.5
+
+## What's New
+- **4 New Contextual OpenType (`calt` / `COLR`) Special Visual Presets (15 Total)** *(New Feature)*:
+  - Introduced a shared modular engine (`specialPresets/contextSansCore.tsx`) and 4 locally bundled contextual OpenType WOFF2 fonts (`public/fonts/`), bringing the collection from **11** to **15 Special Visual Presets ✨** with full parity across Live Preview, MediaRecorder, WebCodecs, FFmpeg WASM, Single-Frame PNG Capture, and JSON Import/Export:
+    - **Slop Sans ✨ (`special_slop_sans`)**: Bundles `SlopSans.woff2` (`context-dot-dev/slopsans`) to underline English AI cliché phrases using live OpenType `calt` rules with dual-pass `COLR` squiggle extraction for custom underline colors.
+    - **Sopan Sans ✨ (`special_sopan_sans`)**: Bundles `SopanSans.woff2` + `soften.js` (`clarsbyte/sopan-sans`) inspired by `sopansans.clarissabuilds.com`, softening Indonesian & English curse words with wavy underlines, original word highlighting (`You typed:`), and optional strikethrough.
+    - **Sawit Sans ✨ (`special_sawit_sans`)**: Bundles `SawitSans.woff2` v2.0.1 (`nairkivm/sawit-sans`, ~30 KB) to underline Indonesian government-criticism phrases with repeating palm-tree rows (`calt` + `COLR`), custom color re-tinting, and clean `Inter` foreground rendering (with descenders crisp above the palm trees).
+    - **Kasar Sans ✨ (`special_kasar_sans`)**: Bundles `KasarSans.woff2` + `kasar.js` (reverse of Sopan Sans) to turn polite Indonesian & English text into context-aware curses and regional puns, adding 5 modes: **Balanced**, **Stealth (`ss01`, no underline)**, **Chaos (`ss02`)**, **Puns Only (`ss03`)**, and **Flame (`ss04`, orange-to-red gradient wave underline)** — plus optional strikethrough on original words.
+  - **Editorial Controls in `RenderSettings.tsx`**:
+    - Theme switcher: **Light Paper** (`#fcf5e6`), **Dark Ink** (`#111014`), or **Shared** (app special theme/background).
+    - **Underline Color** picker + 7 quick swatches + reset to font default.
+    - **Animation / Transition**: `None`, `Fade`, `Slide`, or `Typewriter` (synced to word timestamps when available, with **Typewriter Speed** slider and **Blinking Cursor** toggle).
+    - **Underline Effect**: `Instant`, `Draw-In` (left-to-right wipe), or `Subtle Pulse`.
+    - **Typography Size**: independent **Main Line Size** (`0.6×–1.6×`) and **Original Text Size** (`0.6×–1.6×`) sliders.
+    - **Original Text Display**: **Show Original Text**, **Show Original in Main Line** (raw `Inter` without contextual substitutions), **Original Label** (`You typed:`, `Original:`, or `No label`), **Highlight Changed Words**, and **Only Show When Changed**, plus layout toggles (**Top Header Bar**, **Bottom Status Pills**, **Progress Hairline**, **Neighbor Lyric Lines**).
+
+- **Canvas 2D OpenType `calt` / `ccmp` Accuracy & Rendering Fixes** *(Bug Fix)*:
+  - Fixed **`Slop Sans`** and **`Sawit Sans`** OpenType `calt` shaping in Chromium Canvas 2D by attaching hidden scratch canvases to the DOM with `font-feature-settings: "calt" 1` and `font-variant-ligatures: contextual` (`contextSansCore.tsx`), plus the same CSS safeguard on `SpecialPresetPreview.tsx`.
+  - Fixed **`Sopan Sans`** context loss in Chromium Canvas 2D (where `ccmp` word-caching evaluated words in isolation) by rendering full-line `Sopan.find()` results via `Inter` outlines and vector sine-wave squiggles matching `build_font.py` geometry.
+  - Fixed **`Sawit Sans`** overlapping uppercase `A` artifacts observed in `SawitSans` v2.0.0/v2.0.1 on Windows/Chromium by extracting only the authentic `COLR` palm-tree layer and rendering foreground text cleanly in `Inter` (`usePlainTextWithColrSquiggle: true`, `drawSquiggleUnderText: true`).
+
+- **Clean Empty & Unsynced Lyrics State for Contextual Presets** *(Bug Fix / UX)*:
+  - Removed all sample/example text and track-title hero fallbacks across `Slop Sans`, `Sopan Sans`, `Sawit Sans`, and `Kasar Sans`. When lyrics, subtitles, or transcripts are missing (`No lyrics loaded`) or unsynced (`Lyrics are not synced` across multi-line untimed lyrics), a minimal centered prompt guides the user to add or sync them.
+
+- **Punctuation-Aware Wrapping & Multi-Sentence Splitting** *(Enhancement)*:
+  - Upgraded `contextSansCore.tsx` (`wrapLinesWithRanges`, `fitHeroLayout`, and `splitBySentenceWithRanges`) so long conversation, transcription, and subtitle lines containing `.`, `!`, `?`, `;`, or `,` wrap cleanly after punctuation instead of breaking phrases mid-clause (ignoring numeric decimals like `2.5` or `1,000`).
+  - Automatically splits multi-sentence long lines into 2–4 larger, readable lines while keeping `Sopan Sans` / `Kasar Sans` full-line context intact before wrapping and keeping `Sawit Sans` comma clauses together (`keepCommaTogether: true`) so `.gov` triggers stay paired with their target phrases.
+
+- **Reverse Visual Preset Shortcut (`Shift + J`)** *(New Feature)*:
+  - Updated `case 'j'` in `App.tsx` so **`Shift + J`** cycles to the **previous** visual preset (reverse order with wrap-around, matching all config sync / `recommendedFps` / toast behavior of **`J`**).
+  - Updated the in-app **Keyboard Shortcuts** modal to show **`Cycle Visual Preset (Next / Prev)` — `J / Shift+J`**.
+
 # 2.4.4
 
 ## What's New

@@ -4292,10 +4292,13 @@ function App() {
 
           toast.success(`Effect: ${nextEffectZ.replace(/-/g, ' ')}`, { id: 'highlight-effect' });
           break;
-        case 'j': // Cycle Preset
+        case 'j': // Cycle Preset (Shift+J for previous)
           e.preventDefault();
           const pIdx = PRESET_CYCLE_LIST.indexOf(preset);
-          const nextPIdx = (pIdx + 1) % PRESET_CYCLE_LIST.length;
+          const safePIdx = pIdx === -1 ? 0 : pIdx;
+          const nextPIdx = e.shiftKey
+            ? (safePIdx - 1 + PRESET_CYCLE_LIST.length) % PRESET_CYCLE_LIST.length
+            : (safePIdx + 1) % PRESET_CYCLE_LIST.length;
           const nextP = PRESET_CYCLE_LIST[nextPIdx];
 
           setPreset(nextP);
@@ -6590,7 +6593,7 @@ function App() {
                   <p>Drag & drop files or load audio & lyrics to start</p>
                   <p className="text-xs opacity-50">Shortcuts: 1 (Load Audio/Video), 2 (Load Lyrics), 3 (Load Font), Space (Play), V (Stop), A / S (Set A-B)</p>
                   <p className="text-xs opacity-50">D (Render Settings), O (Minimal Mode), P (Playlist), K (Keyboard Shortcuts)</p>
-                  <p className="text-xs opacity-50">v2.4.4</p>
+                  <p className="text-xs opacity-50">v2.4.5</p>
                 </div>
               )}
             </div>
@@ -7354,7 +7357,7 @@ function App() {
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Current Font Size</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">+ / -</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Prev / Next Font Size</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">6 / 7</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Line Spacing</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">4 / 5</span></div>
-                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Cycle Visual Preset</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">J</span></div>
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Cycle Visual Preset (Next / Prev)</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">J / Shift+J</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Cycle Highight Effect</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Z</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Toggle Highlight</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">X</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Cycle Text Case</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">C</span></div>
