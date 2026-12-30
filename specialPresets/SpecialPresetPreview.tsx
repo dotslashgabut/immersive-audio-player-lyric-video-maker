@@ -412,6 +412,7 @@ export const SpecialPresetPreview: React.FC<SpecialPresetPreviewProps> = ({
         width={pw}
         height={ph}
         className="w-full h-full object-contain pointer-events-none select-none shadow-2xl"
+        style={{ fontFeatureSettings: '"calt" 1', fontVariantLigatures: 'contextual' }}
       />
     </div>
   );

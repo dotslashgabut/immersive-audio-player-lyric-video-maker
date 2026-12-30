@@ -26,6 +26,10 @@ export const SPECIAL_PRESET_CATALOG: readonly SpecialPresetCatalogItem[] = [
     { id: 'special_mochi_lyrics', label: 'Mochi Lyrics ✨', shortLabel: 'Mochi Lyrics' },
     { id: 'special_kinetic_stage', label: 'Kinetic Stage ✨', shortLabel: 'Kinetic Stage' },
     { id: 'special_vector_stage', label: 'Vector Stage ✨', shortLabel: 'Vector Stage' },
+    { id: 'special_slop_sans', label: 'Slop Sans ✨', shortLabel: 'Slop Sans' },
+    { id: 'special_sopan_sans', label: 'Sopan Sans ✨', shortLabel: 'Sopan Sans' },
+    { id: 'special_sawit_sans', label: 'Sawit Sans ✨', shortLabel: 'Sawit Sans' },
+    { id: 'special_kasar_sans', label: 'Kasar Sans ✨', shortLabel: 'Kasar Sans' },
 ];
 
 export const SPECIAL_PRESET_OPTIONS: Array<{ label: string; value: VideoPreset }> =

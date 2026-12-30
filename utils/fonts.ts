@@ -1007,6 +1007,15 @@ function collectCandidateFontFamilies(input: PreloadRenderFontsInput): string[] 
         families.add('Playfair Display');
     }
 
+    if (
+        preset === 'special_slop_sans' ||
+        preset === 'special_sopan_sans' ||
+        preset === 'special_sawit_sans' ||
+        preset === 'special_kasar_sans'
+    ) {
+        families.add('Inter');
+    }
+
     if (preset === 'special_verse_motion') {
         families.add('DM Sans');
         families.add('DM Mono');

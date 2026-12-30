@@ -6855,3 +6855,39 @@
   src: url('./courier-prime/courier-prime-latin-700-normal.woff2') format('woff2');
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
+
+/* === Slop Sans (OpenType calt + COLR) === */
+@font-face {
+  font-family: 'Slop Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('./slop-sans/SlopSans.woff2') format('woff2');
+}
+
+/* === Sopan Sans (OpenType calt/ccmp + COLR) === */
+@font-face {
+  font-family: 'Sopan Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('./sopan-sans/SopanSans.woff2') format('woff2');
+}
+
+/* === Sawit Sans (OpenType calt + COLR) === */
+@font-face {
+  font-family: 'Sawit Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('./sawit-sans/SawitSans.woff2') format('woff2');
+}
+
+/* === Kasar Sans (OpenType calt/ss01-ss04 + COLR) === */
+@font-face {
+  font-family: 'Kasar Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('./kasar-sans/KasarSans.woff2') format('woff2');
+}
