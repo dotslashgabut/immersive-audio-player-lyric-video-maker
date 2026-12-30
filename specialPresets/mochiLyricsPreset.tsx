@@ -102,17 +102,42 @@ function resolveMochiTheme(
   };
 }
 
-// ── Optional Online Fonts (Graceful Offline Fallback) ────────────────────────
+// ── Local Bundled Font Loader (Offline-First, CDN Fallback If Missing) ──────
 
 let mochiFontsPromise: Promise<void> | null = null;
 
 function ensureMochiFonts(): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve();
   if (mochiFontsPromise) return mochiFontsPromise;
 
   mochiFontsPromise = (async () => {
     try {
+      const loadTargets = async (): Promise<boolean> => {
+        if (!document.fonts?.load) return true;
+        if (document.fonts.ready) {
+          await Promise.race([
+            document.fonts.ready,
+            new Promise<void>(resolve => setTimeout(resolve, 400)),
+          ]);
+        }
+        const results = await Promise.race([
+          Promise.allSettled([
+            document.fonts.load('400 48px "Bagel Fat One"', 'AaBbZz'),
+            document.fonts.load('700 48px "Fredoka"', 'AaBbZz'),
+          ]),
+          new Promise<PromiseSettledResult<FontFace[]>[]>(resolve =>
+            setTimeout(() => resolve([]), 1800)
+          ),
+        ]);
+        return (
+          results.length === 2 &&
+          results.every(r => r.status === 'fulfilled' && r.value.length > 0 && r.value.every(f => f.status === 'loaded'))
+        );
+      };
+
+      if (await loadTargets()) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
       if (!document.getElementById('mochi-lyrics-fonts')) {
         if (!document.getElementById('google-fonts-preconnect')) {
           const p1 = document.createElement('link');

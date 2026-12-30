@@ -107,17 +107,46 @@ const PLEX_MONO_STACK = `'IBM Plex Mono', 'JetBrains Mono', 'Noto Sans Arabic', 
 const LONG_GAP_THRESHOLD = 1.6;
 const EXIT_DURATION = 0.24;
 
-// ── Optional Online Load for Exact VERSO Editorial Google Fonts ──────────────
+// ── Local Bundled VERSO Editorial Fonts (Offline-First, CDN Fallback) ────────
 
 let versoFontsPromise: Promise<void> | null = null;
 
 function ensureVersoFonts(): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve();
   if (versoFontsPromise) return versoFontsPromise;
 
   versoFontsPromise = (async () => {
     try {
+      const loadTargets = async (): Promise<boolean> => {
+        if (!document.fonts?.load) return true;
+        if (document.fonts.ready) {
+          await Promise.race([
+            document.fonts.ready,
+            new Promise<void>(resolve => setTimeout(resolve, 400)),
+          ]);
+        }
+        const results = await Promise.race([
+          Promise.allSettled([
+            document.fonts.load('800 64px "Syne"', 'AaBbZz0123456789'),
+            document.fonts.load('italic 300 64px "Fraunces"', 'AaBbZz0123456789'),
+            document.fonts.load('600 64px "Fraunces"', 'AaBbZz0123456789'),
+            document.fonts.load('800 64px "DM Sans"', 'AaBbZz0123456789'),
+            document.fonts.load('200 64px "DM Sans"', 'AaBbZz0123456789'),
+            document.fonts.load('400 24px "IBM Plex Mono"', 'AaBbZz0123456789'),
+          ]),
+          new Promise<PromiseSettledResult<FontFace[]>[]>(resolve =>
+            setTimeout(() => resolve([]), 1800)
+          ),
+        ]);
+        return (
+          results.length === 6 &&
+          results.every(r => r.status === 'fulfilled' && r.value.length > 0 && r.value.every(f => f.status === 'loaded'))
+        );
+      };
+
+      if (await loadTargets()) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
       if (!document.getElementById('verso-editorial-fonts')) {
         if (!document.getElementById('google-fonts-preconnect')) {
           const p1 = document.createElement('link');

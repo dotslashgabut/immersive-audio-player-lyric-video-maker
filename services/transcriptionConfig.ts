@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 
-export type TranscriptionProvider = 'gemini' | 'cohere' | 'whisperx' | 'speechcpp';
+export type TranscriptionProvider = 'gemini' | 'cohere' | 'whisperx' | 'speechcpp' | 'audiocpp';
 
 export interface GeminiTranscribeConfig {
   apiKey: string;
@@ -65,6 +65,23 @@ export interface SpeechCppTranscribeConfig {
   keepSegments: boolean;
 }
 
+export type AudioCppMode = 'transcribe' | 'align';
+export type AudioCppChunkSec = 0 | 25 | 30 | 60 | 90 | 120 | 300;
+
+export interface AudioCppTranscribeConfig {
+  url: string;
+  apiKey: string;
+  model: string;
+  mode: AudioCppMode;
+  language: string;
+  prompt: string;
+  returnTimestamps: boolean;
+  alignBatched: boolean;
+  maxChunkSec: AudioCppChunkSec;
+  optionsJson: string;
+  keepSegments: boolean;
+}
+
 export interface LineBreakOptions {
   pauseGap: number;
   maxWords: number;
@@ -78,6 +95,7 @@ export interface TranscriptionConfig {
   cohere: CohereTranscribeConfig;
   whisperx: WhisperXTranscribeConfig;
   speechcpp: SpeechCppTranscribeConfig;
+  audiocpp: AudioCppTranscribeConfig;
   lineBreak: LineBreakOptions;
   showLineTs: boolean;
   showWordTs: boolean;
@@ -92,16 +110,18 @@ export const TRANSCRIBE_CFG_EVENT = 'iap-transcribe-cfg-changed';
 export const TRANSCRIBE_MODELS_CACHE_KEY = 'iap_transcribe_models_cache';
 
 // API keys are intentionally kept in memory only and never persisted to Web Storage.
-const memoryApiKeys: { gemini: string; cohere: string; speechcpp: string } = {
+const memoryApiKeys: { gemini: string; cohere: string; speechcpp: string; audiocpp: string } = {
   gemini: '',
   cohere: '',
   speechcpp: '',
+  audiocpp: '',
 };
 
-type StoredTranscriptionConfig = Omit<TranscriptionConfig, 'gemini' | 'cohere' | 'speechcpp'> & {
+type StoredTranscriptionConfig = Omit<TranscriptionConfig, 'gemini' | 'cohere' | 'speechcpp' | 'audiocpp'> & {
   gemini: Omit<GeminiTranscribeConfig, 'apiKey'>;
   cohere: Omit<CohereTranscribeConfig, 'apiKey'>;
   speechcpp: Omit<SpeechCppTranscribeConfig, 'apiKey'>;
+  audiocpp: Omit<AudioCppTranscribeConfig, 'apiKey'>;
   defaultsVersion?: number;
 };
 
@@ -109,11 +129,13 @@ function sanitizeConfigForStorage(cfg: TranscriptionConfig): StoredTranscription
   const { apiKey: _geminiApiKey, ...geminiRest } = cfg.gemini;
   const { apiKey: _cohereApiKey, ...cohereRest } = cfg.cohere;
   const { apiKey: _speechcppApiKey, ...speechcppRest } = cfg.speechcpp;
+  const { apiKey: _audiocppApiKey, ...audiocppRest } = cfg.audiocpp;
   return {
     ...cfg,
     gemini: geminiRest,
     cohere: cohereRest,
     speechcpp: speechcppRest,
+    audiocpp: audiocppRest,
     defaultsVersion: TRANSCRIBE_DEFAULTS_VERSION,
   };
 }
@@ -152,6 +174,10 @@ export function purgeLegacyApiKeysFromStorage(): void {
     }
     if (raw.speechcpp && typeof raw.speechcpp === 'object' && 'apiKey' in raw.speechcpp) {
       delete raw.speechcpp.apiKey;
+      dirty = true;
+    }
+    if (raw.audiocpp && typeof raw.audiocpp === 'object' && 'apiKey' in raw.audiocpp) {
+      delete raw.audiocpp.apiKey;
       dirty = true;
     }
     if (dirty) {
@@ -273,11 +299,32 @@ export const SPEECHCPP_LANGUAGES = [
   { value: 'mk', label: 'Macedonian (mk)' },
 ];
 
+export const AUDIOCPP_LANGUAGES = SPEECHCPP_LANGUAGES;
+
+export const AUDIOCPP_CHUNK_OPTIONS: { value: AudioCppChunkSec; label: string }[] = [
+  { value: 0, label: 'Auto (only >24 MB)' },
+  { value: 25, label: '25s' },
+  { value: 30, label: '30s' },
+  { value: 60, label: '60s' },
+  { value: 90, label: '90s (Qwen3 safe)' },
+  { value: 120, label: '120s (2 min)' },
+  { value: 300, label: '300s (5 min)' },
+];
+
+export interface AudioCppCachedModel {
+  id: string;
+  task: string;
+  family: string;
+  device: string;
+  loaded: boolean;
+}
+
 export interface CachedModelsMap {
   gemini?: { value: string; label: string }[];
   whisperx?: { value: string; label: string; cached?: boolean }[];
   speechcpp?: { value: string; label: string }[];
   speechcppActiveId?: string;
+  audiocpp?: AudioCppCachedModel[];
 }
 
 export function createDefaultTranscriptionConfig(): TranscriptionConfig {
@@ -337,6 +384,19 @@ export function createDefaultTranscriptionConfig(): TranscriptionConfig {
       keywords: '',
       keepSegments: false,
     },
+    audiocpp: {
+      url: 'http://127.0.0.1:8080',
+      apiKey: '',
+      model: '',
+      mode: 'transcribe',
+      language: 'auto',
+      prompt: '',
+      returnTimestamps: true,
+      alignBatched: false,
+      maxChunkSec: 0,
+      optionsJson: '',
+      keepSegments: false,
+    },
     lineBreak: {
       pauseGap: 0.6,
       maxWords: 10,
@@ -359,6 +419,7 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
   defaults.gemini.apiKey = memoryApiKeys.gemini;
   defaults.cohere.apiKey = memoryApiKeys.cohere;
   defaults.speechcpp.apiKey = memoryApiKeys.speechcpp;
+  defaults.audiocpp.apiKey = memoryApiKeys.audiocpp;
 
   purgeLegacyApiKeysFromStorage();
 
@@ -371,6 +432,7 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
       raw.provider === 'cohere' ||
       raw.provider === 'whisperx' ||
       raw.provider === 'speechcpp' ||
+      raw.provider === 'audiocpp' ||
       raw.provider === 'gemini'
         ? raw.provider
         : defaults.provider;
@@ -395,6 +457,21 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
       ...(raw.cohere || {}),
       apiKey: memoryApiKeys.cohere,
     };
+    mergedCohere.maxTokens = Math.round(clampNum(Number(mergedCohere.maxTokens), 32, 4096, defaults.cohere.maxTokens));
+    mergedCohere.numBeams = Math.round(clampNum(Number(mergedCohere.numBeams), 1, 8, defaults.cohere.numBeams));
+    mergedCohere.temperature = clampNum(Number(mergedCohere.temperature), 0, 1.5, defaults.cohere.temperature);
+    mergedCohere.repPenalty = clampNum(Number(mergedCohere.repPenalty), 0.8, 2.0, defaults.cohere.repPenalty);
+
+    const mergedWhisperX: WhisperXTranscribeConfig = {
+      ...defaults.whisperx,
+      ...(raw.whisperx || {}),
+    };
+    mergedWhisperX.batchSize = Math.round(clampNum(Number(mergedWhisperX.batchSize), 1, 64, defaults.whisperx.batchSize));
+    mergedWhisperX.minSpeakers = Math.round(clampNum(Number(mergedWhisperX.minSpeakers), 0, 30, 0));
+    mergedWhisperX.maxSpeakers = Math.round(clampNum(Number(mergedWhisperX.maxSpeakers), 0, 30, 0));
+    if (mergedWhisperX.apiMode !== 'v1' && mergedWhisperX.apiMode !== 'v2') {
+      mergedWhisperX.apiMode = defaults.whisperx.apiMode;
+    }
 
     const rawSc: Partial<SpeechCppTranscribeConfig> =
       raw.speechcpp && typeof raw.speechcpp === 'object' ? raw.speechcpp : {};
@@ -439,6 +516,27 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
       keepSegments: Boolean(rawSc.keepSegments),
     };
 
+    const rawAc: Partial<AudioCppTranscribeConfig> =
+      raw.audiocpp && typeof raw.audiocpp === 'object' ? raw.audiocpp : {};
+    const validChunkValues: AudioCppChunkSec[] = [0, 25, 30, 60, 90, 120, 300];
+    const parsedChunk = Number(rawAc.maxChunkSec);
+    const mergedAudioCpp: AudioCppTranscribeConfig = {
+      url: typeof rawAc.url === 'string' && rawAc.url.trim() ? rawAc.url.trim() : defaults.audiocpp.url,
+      apiKey: memoryApiKeys.audiocpp,
+      model: typeof rawAc.model === 'string' ? rawAc.model : defaults.audiocpp.model,
+      mode: rawAc.mode === 'align' ? 'align' : 'transcribe',
+      language: typeof rawAc.language === 'string' && rawAc.language ? rawAc.language : defaults.audiocpp.language,
+      prompt: typeof rawAc.prompt === 'string' ? rawAc.prompt : '',
+      returnTimestamps:
+        rawAc.returnTimestamps !== undefined ? Boolean(rawAc.returnTimestamps) : defaults.audiocpp.returnTimestamps,
+      alignBatched: Boolean(rawAc.alignBatched),
+      maxChunkSec: validChunkValues.includes(parsedChunk as AudioCppChunkSec)
+        ? (parsedChunk as AudioCppChunkSec)
+        : 0,
+      optionsJson: typeof rawAc.optionsJson === 'string' ? rawAc.optionsJson : '',
+      keepSegments: Boolean(rawAc.keepSegments),
+    };
+
     const mergedLineBreak: LineBreakOptions = {
       pauseGap: clampNum(Number(raw.lineBreak?.pauseGap), 0.2, 2.0, defaults.lineBreak.pauseGap),
       maxWords: Math.round(clampNum(Number(raw.lineBreak?.maxWords), 2, 40, defaults.lineBreak.maxWords)),
@@ -450,8 +548,9 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
       provider,
       gemini: mergedGemini,
       cohere: mergedCohere,
-      whisperx: { ...defaults.whisperx, ...(raw.whisperx || {}) },
+      whisperx: mergedWhisperX,
       speechcpp: mergedSpeechCpp,
+      audiocpp: mergedAudioCpp,
       lineBreak: mergedLineBreak,
       showLineTs: raw.showLineTs !== undefined ? Boolean(raw.showLineTs) : defaults.showLineTs,
       showWordTs: raw.showWordTs !== undefined ? Boolean(raw.showWordTs) : defaults.showWordTs,
@@ -476,6 +575,7 @@ export function saveTranscriptionConfig(cfg: TranscriptionConfig): void {
   memoryApiKeys.gemini = cfg.gemini.apiKey || '';
   memoryApiKeys.cohere = cfg.cohere.apiKey || '';
   memoryApiKeys.speechcpp = cfg.speechcpp.apiKey || '';
+  memoryApiKeys.audiocpp = cfg.audiocpp.apiKey || '';
 
   try {
     localStorage.setItem(TRANSCRIBE_CFG_KEY, JSON.stringify(sanitizeConfigForStorage(cfg)));
@@ -535,6 +635,7 @@ export function getProviderLabel(provider: TranscriptionProvider): string {
   if (provider === 'cohere') return 'Cohere Transcribe 2';
   if (provider === 'whisperx') return 'WhisperX Local';
   if (provider === 'speechcpp') return 'speech.cpp';
+  if (provider === 'audiocpp') return 'audio.cpp';
   return 'Gemini AI';
 }
 
@@ -542,6 +643,7 @@ export function getProviderShortLabel(provider: TranscriptionProvider): string {
   if (provider === 'cohere') return 'Cohere 2';
   if (provider === 'whisperx') return 'WhisperX';
   if (provider === 'speechcpp') return 'speech.cpp';
+  if (provider === 'audiocpp') return 'audio.cpp';
   return 'Gemini';
 }
 
@@ -594,6 +696,66 @@ export function getSpeechCppModelOptions(
         list.push({ value: m.value, label: m.label || m.value });
       }
     }
+  }
+  if (currentModel && !seen.has(currentModel)) {
+    seen.add(currentModel);
+    list.push({ value: currentModel, label: `${currentModel} (saved)` });
+  }
+  return list;
+}
+
+export function isAudioCppAlignModel(m: AudioCppCachedModel): boolean {
+  const task = (m.task || '').toLowerCase();
+  return (
+    task === 'align' ||
+    task === 'alignment' ||
+    task === 'forced_align' ||
+    task === 'forced_alignment' ||
+    (!task && /align/i.test(`${m.id} ${m.family}`))
+  );
+}
+
+export function isAudioCppAsrModel(m: AudioCppCachedModel): boolean {
+  if (isAudioCppAlignModel(m)) return false;
+  const task = (m.task || '').toLowerCase();
+  return (
+    task === 'asr' ||
+    task === 'transcription' ||
+    task === 'transcribe' ||
+    task === 'stt' ||
+    (!task && /asr|whisper|parakeet|nemotron|cohere|gigaam|sensevoice|moonshine|vibevoice/i.test(`${m.id} ${m.family}`))
+  );
+}
+
+export function getAudioCppModelOptions(
+  cached: AudioCppCachedModel[] | undefined,
+  mode: AudioCppMode,
+  currentModel?: string
+): { value: string; label: string }[] {
+  const isAlign = mode === 'align';
+  const all = Array.isArray(cached) ? cached : [];
+  const specific = all.filter(isAlign ? isAudioCppAlignModel : isAudioCppAsrModel);
+  const primaryList = specific.length > 0 ? specific : all;
+  const firstAuto = primaryList.length > 0 ? primaryList[0].id : '';
+  const autoLabel = firstAuto
+    ? `Auto (${firstAuto})`
+    : isAlign
+      ? 'Auto (first align model)'
+      : 'Auto (first ASR model)';
+  const list: { value: string; label: string }[] = [{ value: '', label: autoLabel }];
+  const seen = new Set<string>(['']);
+
+  for (const m of primaryList) {
+    if (!m.id || seen.has(m.id)) continue;
+    seen.add(m.id);
+    const meta = [m.family || m.task, m.loaded ? 'loaded' : ''].filter(Boolean).join(' · ');
+    list.push({ value: m.id, label: meta ? `${m.id} (${meta})` : m.id });
+  }
+  for (const m of all) {
+    if (!m.id || seen.has(m.id)) continue;
+    seen.add(m.id);
+    const tag = m.task || m.family || 'other';
+    list.push({ value: m.id, label: `${m.id} (${tag})` });
   }
   if (currentModel && !seen.has(currentModel)) {
     seen.add(currentModel);

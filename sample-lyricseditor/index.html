@@ -1,0 +1,2127 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="referrer" content="no-referrer">
+    <title>Free & Open Source Premium Lyrics & Subtitle Editor (LRC, eLRC, TTML Apple, Audacity Labels, SRT, etc.)</title>
+    <meta name="description" content="Professional word-level lyrics and subtitle editor with intuitive drag-and-drop timeline. Sync LRC, SRT, VTT, TTML, and YouTube formats with high-precision timing.">
+
+    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="metadata-styles.css">
+    <link rel="stylesheet" href="lyrics-preview.css">
+    <link rel="stylesheet" href="transcribe.css">
+    <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" referrerpolicy="no-referrer">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css" integrity="sha512-Evv84Mr4kqVGRNSgIGL/F/aIDqQb7xQ2vcrdIwxfjThSH8CSR7PBEakCr51Ck+w+/U6swU2Im1vVX0SVk9ABhg==" crossorigin="anonymous" referrerpolicy="no-referrer">
+</head>
+
+<body>
+    <!-- Top Toolbar -->
+    <header class="toolbar">
+        <div class="toolbar-left">
+            <div class="logo">
+                <img src="favicon.svg" alt="Logo" style="width: 24px; height: 24px; filter: drop-shadow(0 0 5px rgba(255,107,0,0.4));"> <span>LyricsEditor</span>
+            </div>
+            <button type="button" class="btn tool-btn" id="btn-load-audio" title="Load Audio (1)" aria-label="Load Audio"><i class="fas fa-folder-open"></i> <span>Audio</span></button>
+            <input type="file" id="input-audio" accept="audio/*,video/*,.mp3,.wav,.ogg,.opus,.flac,.aac,.m4a,.mp4,.webm,.aif,.aiff" aria-label="Load Audio File" hidden>
+            <button type="button" class="btn tool-btn" id="btn-load-lyrics" title="Load Lyrics (2)" aria-label="Load Lyrics"><i class="fas fa-folder-open"></i> <span>Lyrics</span></button>
+            <input type="file" id="input-lyrics" accept=".lrc,.srt,.vtt,.ass,.ssa,.txt,.json,.xml,.ttml,.lyricsfile,.yaml,.yml,.srv1,.srv2,.srv3,.applejson" aria-label="Load Lyrics File" hidden>
+            <input type="file" id="input-multi-load" multiple accept="audio/*,video/*,.mp3,.wav,.ogg,.m4a,.flac,.mp4,.webm,.aif,.aiff,.lrc,.srt,.vtt,.ass,.ssa,.txt,.json,.xml,.ttml,.lyricsfile,.yaml,.yml,.srv1,.srv2,.srv3,.applejson" aria-label="Load Audio and Lyrics Files" hidden>
+            <input type="file" id="input-smart-merge" accept=".lrc,.srt,.vtt,.ass,.ssa,.txt,.json,.xml,.ttml,.lyricsfile,.yaml,.yml,.srv1,.srv2,.srv3,.applejson" aria-label="Load Smart Merge Reference File" hidden>
+            <input type="file" id="input-embedded-lyrics" accept="audio/*,video/*,.mp3,.flac,.wav,.ogg,.opus,.m4a,.mp4,.aif,.aiff" aria-label="Load Embedded Lyrics from Audio File" hidden>
+
+            <!-- Undo / Redo -->
+            <button type="button" class="icon-btn" id="btn-undo" title="Undo (Ctrl+Z)"><i class="fas fa-undo"></i></button>
+            <button type="button" class="icon-btn" id="btn-redo" title="Redo (Ctrl+Shift+Z)"><i class="fas fa-redo"></i></button>
+
+            <!-- Global Tools Dropdown -->
+            <div class="dropdown-wrapper">
+                <button type="button" class="btn tool-btn" id="btn-tools"><i class="fas fa-sliders-h"></i> <span>Tools</span></button>
+                <div class="dropdown-menu" id="tools-menu">
+                    <div class="dropdown-section-title">Metadata & Export</div>
+                    <div class="dropdown-item" id="tool-metadata-editor" style="color: var(--accent-text); font-weight: 600;" title="Edit the song metadata (title, artist, album, language, agents, songwriters...) that is written into exported files"><i class="fas fa-tags"></i> Metadata Editor...</div>
+                    <div class="dropdown-item" id="tool-load-embedded-lyrics" title="Extract and load embedded lyrics from the currently loaded audio file (MP3, FLAC, M4A/MP4, OGG/Opus, WAV, AIFF), replacing the current lyrics after confirmation"><i class="fas fa-file-audio"></i> Load Embedded Lyrics...</div>
+                    <div class="dropdown-divider"></div>
+                    <div class="dropdown-section-title">Preview</div>
+                    <div class="dropdown-item" id="tool-lyrics-preview" title="Shortcut: V"><i class="fas fa-display"></i> Full Lyrics Preview (Fullscreen)</div>
+                    <div class="dropdown-divider"></div>
+                    <div class="dropdown-section-title">Transcription & Line Breaks</div>
+                    <div class="dropdown-item" id="tool-transcribe-api" style="color: var(--accent-text); font-weight: 600;" title="Transcribe or force-align audio using local Cohere Transcribe 2, WhisperX, or speech.cpp API, with live preview and line-break rules"><i class="fas fa-microphone"></i> Transcribe / Align (Local API)...</div>
+                    <div class="dropdown-item" id="tool-import-raw-json" title="Paste or load Raw JSON output from Cohere Transcribe 2, WhisperX Local, speech.cpp, or audio.cpp to preview and format lines before loading"><i class="fas fa-file-code"></i> Import Raw JSON (Cohere / WhisperX / speech.cpp / audio.cpp)...</div>
+                    <div class="dropdown-item" id="tool-line-break-settings" title="Re-format loaded lyrics using Line Pause, Max Words / Line, Break at &quot;.&quot;, and Break at &quot;,&quot; with optional preview"><i class="fas fa-text-height"></i> Line Break & Pause Formatter...</div>
+                    <div class="dropdown-item" id="tool-break-at-dot" title="Quickly split lines after sentence-ending punctuation (. ! ? … 。！？)"><i class="fas fa-scissors"></i> Quick Break at "."</div>
+                    <div class="dropdown-item" id="tool-break-at-comma" title="Quickly split lines after clause punctuation (, ; : ，、；：)"><i class="fas fa-scissors"></i> Quick Break at ","</div>
+                    <div class="dropdown-item" id="tool-break-max-words" title="Split lines longer than a custom Max Words / Line value without changing existing line breaks (selected lines, or all if none are selected)"><i class="fas fa-scissors"></i> <span>Quick Break: Max Words / Line (<span id="tool-break-max-words-val">10</span>)...</span></div>
+                    <div class="dropdown-divider"></div>
+                    <div class="dropdown-section-title">Global Tools</div>
+                    <div class="dropdown-item" id="tool-hotfix" style="color: var(--accent-text); font-weight: 600;" title="One-click cleanup: tidy spaces, merge empty word blocks, shrink lines that overlap the next one, and make word blocks fill each line (selected lines, or all if none are selected; word merging and gap filling skip lines with background vocals)"><i class="fas fa-bolt"></i> Hot Fix (Clean & Sync)</div>
+                    <div class="dropdown-item" id="tool-shift-time" title="Move the timestamps of the selected lines (all lines if none are selected) earlier or later by a number of milliseconds"><i class="fas fa-clock"></i> Shift Time...</div>
+                    <div class="dropdown-item" id="tool-find-replace" title="Find and replace text in the lyrics"><i class="fas fa-exchange-alt"></i> Find & Replace</div>
+                    <div class="dropdown-item" id="tool-sort-rows" title="Sort all lines by their start time"><i class="fas fa-sort-numeric-down"></i> Sort Rows by Time</div>
+                    <div class="dropdown-item" id="tool-remove-empty-lines" title="Delete lines that have no text and no word blocks (empty gap lines)"><i class="fas fa-trash-alt"></i> Remove Empty Lines</div>
+                    <div class="dropdown-item" id="tool-fill-gap-to-start" title="Insert an empty line from 00:00 up to the first line when there is a gap before it"><i class="fas fa-step-backward"></i> Fill Gap to Start of Audio</div>
+                    <div class="dropdown-item" id="tool-fill-gaps-with-lines" title="Insert an empty line into every gap between two consecutive lines"><i class="fas fa-plus-square"></i> Fill Gaps Between Lines</div>
+                    <div class="dropdown-item" id="tool-fill-gap-to-end" title="Insert an empty line from the end of the last line to the end of the audio (audio must be loaded)"><i class="fas fa-step-forward"></i> Fill Gap to End of Audio</div>
+                    <div class="dropdown-item" id="tool-fill-all-gaps" title="Fill the gap before the first line, every gap between lines and the gap after the last line with empty lines"><i class="fas fa-fill-drip"></i> Fill All Gaps (Start, Middle, End)</div>
+                    <div class="dropdown-item" id="tool-remove-overlaps" title="Shrink every line that overlaps the next one so it ends where the next line starts (its word blocks are trimmed too)"><i class="fas fa-history"></i> Fix Overlaps (Shrink)</div>
+                    <div class="dropdown-item" id="tool-remove-overlaps-bg" title="Like Fix Overlaps (Shrink), but every word keeps its timestamp: only the block at a line's edge is cut (even x-bg), also between a main line and a background-vocal line"><i class="fas fa-microphone-lines"></i> Fix Overlaps (Shrink, Keep BG Vocals)</div>
+                    <div class="dropdown-item" id="tool-sequentialize-cascade" title="Fix overlaps by pushing the overlapped line and every line after it later by the overlap amount, keeping all durations, instead of shrinking"><i class="fas fa-layer-group"></i> Fix Jumps (Push Sequential)</div>
+                    <div class="dropdown-item" id="tool-merge-lines" title="Merge the selected lines (select at least 2) into one line, keeping all their word blocks"><i class="fas fa-object-group"></i> Merge Selected Lines</div>
+                    <div class="dropdown-item" id="tool-smart-merge" title="Re-organise the line breaks to match a reference lyric file (LRC, TXT...) while keeping your word timestamps"><i class="fas fa-wand-magic-sparkles"></i> Smart Merge (via Ref File)...</div>
+                    <div class="dropdown-item" id="tool-smart-replace" title="Fix word text and join fragmented word blocks to match a reference lyric file, keeping your line structure"><i class="fas fa-language"></i> Smart Replace Text (via Ref File)...</div>
+                    <div class="dropdown-item" id="tool-smart-combined" title="Smart Merge and Smart Replace in one go: re-group lines and refine/join word blocks using a reference lyric file"><i class="fas fa-wand-magic-sparkles"></i> Smart Merge + Replace Text (via Ref File)...</div>
+                    <div class="dropdown-item" id="tool-split-lines" title="Split the selected line(s) in two, at the largest time gap or after a chosen word number"><i class="fas fa-cut"></i> Split Selected Lines</div>
+                    <div class="dropdown-item" id="tool-sync-line-words" title="Set each line's start and end to the start of its first word block and the end of its last word block"><i class="fas fa-expand-arrows-alt"></i> Sync Line to Words</div>
+                    <div class="dropdown-item" id="tool-clear-all" style="color: #ff4d4f;" title="Remove every line from the timeline (asks for confirmation)"><i class="fas fa-trash-alt" style="color: #ff4d4f;"></i> Clear All Lines</div>
+                    <div class="dropdown-divider"></div>
+                    <div class="dropdown-section-title">Text Formatting</div>
+                    <div class="dropdown-item" id="tool-format-text" title="Change the case (Title, Sentence, UPPER, lower) of the selected lines, or of all lines if none are selected"><i class="fas fa-font"></i> Change Case / Format...</div>
+                    <div class="dropdown-item" id="tool-remove-punct" title="Remove punctuation characters from every line and word block"><i class="fas fa-eraser"></i> Remove Punctuation</div>
+                    <div class="dropdown-divider"></div>
+                    <div class="dropdown-section-title">Line Attributes</div>
+                    <div class="dropdown-item" id="tool-set-song-part" title="Set or clear the Song Part (itunes:song-part) tag for selected lines"><i class="fas fa-tag"></i> Set Song Part...</div>
+                    <div class="dropdown-item" id="tool-set-vocal-agent" title="Set or clear the Vocal Agent (ttm:agent) tag for selected lines"><i class="fas fa-user"></i> Set Vocal Agent...</div>
+                    <div class="dropdown-item" id="tool-set-bg-voice" title="Set selected lines as Background Vocal (ttm:role=&quot;x-bg&quot;) or Main Vocal"><i class="fas fa-microphone-lines"></i> Set Background Voice...</div>
+                    <div class="dropdown-divider"></div>
+                    <div class="dropdown-section-title">Background Vocals</div>
+                    <div class="dropdown-item" id="tool-bg-to-main" title="Convert background vocals into main lyrics lines (selected lines, or all if none are selected)"><i class="fas fa-microphone"></i> Convert BG Vocals to Main Lines</div>
+                    <div class="dropdown-item" id="tool-remove-bg-vocals" title="Remove background vocal lines and inline background vocal words (selected lines, or all if none are selected)"><i class="fas fa-microphone-slash"></i> Remove Background Vocals</div>
+                    <div class="dropdown-divider"></div>
+                    <div class="dropdown-section-title">Word Tools</div>
+                    <div class="dropdown-item" id="tool-auto-karaoke" title="Create word blocks from the line text for lines that have none, timed by letter count. Uses the selected lines (all lines if none are selected) and keeps existing word blocks"><i class="fas fa-wand-magic-sparkles"></i> Auto-Generate Word Timings</div>
+                    <div class="dropdown-item" id="tool-fill-gaps" title="Make word blocks touch: each word ends where the next one starts, the first starts at the line start and the last ends at the line end"><i class="fas fa-arrows-alt-h"></i> Fill Gaps Between Words</div>
+                    <div class="dropdown-item" id="tool-words-to-lines" title="Turn every word block into its own lyrics line, and ghost (blank) word blocks into empty lines (selected lines, or all if none are selected)"><i class="fas fa-bars-staggered"></i> Convert Word Blocks to Lines</div>
+                    <div class="dropdown-item" id="tool-empty-lines-to-ghost-words" title="Turn empty gap lines into ghost (blank) word blocks at the end of the previous lyric line (selected lines, or all if none are selected)"><i class="fas fa-ghost"></i> Convert Empty Lines to Ghost Words</div>
+                    <div class="dropdown-item" id="tool-ghost-words-to-empty-lines" title="Turn ghost (blank) word blocks back into empty gap lines (selected lines, or all if none are selected)"><i class="fas fa-grip-lines"></i> Convert Ghost Words to Empty Lines</div>
+                    <div class="dropdown-item" id="tool-ghost-words-to-empty-lines-1s" title="Turn ghost (blank) word blocks lasting 1 second or longer back into empty gap lines; shorter ghost blocks stay in place (selected lines, or all if none are selected)"><i class="fas fa-grip-lines"></i> Convert Ghost Words to Empty Lines (≥ 1s)</div>
+                    <div class="dropdown-item" id="tool-ghost-words-to-empty-lines-custom" title="Turn ghost (blank) word blocks lasting at least a custom duration (in ms) back into empty gap lines; shorter ghost blocks stay in place (selected lines, or all if none are selected)"><i class="fas fa-sliders-h"></i> Convert Ghost Words to Empty Lines (≥ ms)...</div>
+                    <div class="dropdown-item" id="tool-remove-word-overlaps" title="Give every word block at least 20 ms and push words that overlap the previous word so they start after it"><i class="fas fa-compress-arrows-alt"></i> Remove Word Overlaps</div>
+                    <div class="dropdown-item" id="tool-remove-empty" title="Merge blank word blocks into the neighbouring words and drop invalid zero-length ones"><i class="fas fa-eraser"></i> Remove Empty Words</div>
+                    <div class="dropdown-item" id="tool-compact-ws" title="Collapse repeated spaces and trim the text of every line and word block"><i class="fas fa-text-width"></i> Compact Whitespace</div>
+                    <div class="dropdown-item" id="tool-clear-words" title="Delete all word blocks from every line (the line text stays). Rebuild them with Auto-Generate Word Timings or Split Words in Lines"><i class="fas fa-ban"></i> Clear All Word Timings</div>
+                    <div class="dropdown-item" id="tool-merge-words-in-lines" title="Merge all word blocks of each line into a single block spanning the line (selected lines, or all if none are selected)"><i class="fas fa-object-group"></i> Merge Words in Lines</div>
+                    <div class="dropdown-item" id="tool-split-words-in-lines" title="Split word blocks that hold several words into one block per word, timed by letter count. Also builds word blocks for lines that have none (selected lines, or all if none are selected)"><i class="fas fa-object-ungroup"></i> Split Words in Lines</div>
+                    <div class="dropdown-item" id="tool-join-words" title="Remove the spaces from each line's text and merge its words into one block (selected lines, or all if none are selected)"><i class="fas fa-compress-arrows-alt"></i> Join Words (No Spaces)</div>
+                    <div class="dropdown-item" id="tool-distribute-words" title="Re-time the word blocks of each line evenly: every word gets the same duration (selected lines, or all if none are selected)"><i class="fas fa-align-justify"></i> Distribute Words Evenly</div>
+                    <div class="dropdown-item" id="tool-distribute-words-letters" title="Re-time the word blocks of each line in proportion to their number of letters, like the estimated word timing of the Full Lyrics Preview. Background words keep their own range (selected lines, or all if none are selected)"><i class="fas fa-font"></i> Distribute Words by Letters</div>
+                    <div class="dropdown-divider"></div>
+                    <div class="dropdown-section-title">Session Management</div>
+                    <div class="dropdown-item" id="tool-clear-session" style="color: #ff4d4f;" title="Clear the saved session, undo history and metadata, then reload the page (asks for confirmation)"><i class="fas fa-broom"></i> Clear Saved Session (Reset)</div>
+                </div>
+            </div>
+
+            <div class="nudge-group" title="Shift Time: Adjust timings for selected lines or all lines">
+                <button type="button" id="btn-nudge-back" class="btn" title="Shift Backward ([)"><i class="fas fa-minus"></i></button>
+                <input type="number" id="nudge-amount" value="100" step="50" title="Shift amount in milliseconds" aria-label="Shift amount in milliseconds">
+                <button type="button" id="btn-nudge-forward" class="btn" title="Shift Forward (])"><i class="fas fa-plus"></i></button>
+            </div>
+
+            <!-- Split & Merge Selected Lines (Direct Access) -->
+            <button type="button" class="btn tool-btn desktop-only" id="btn-split-header" title="Split selected lines"><i class="fas fa-cut"></i></button>
+            <button type="button" class="btn tool-btn desktop-only" id="btn-merge-header" title="Merge selected lines"><i class="fas fa-object-group"></i></button>
+            <button type="button" class="btn tool-btn desktop-only" id="btn-smart-tools-header" title="Smart Merge / Smart Replace / Combined (via reference file)" aria-label="Smart Reference Tools"><i class="fas fa-wand-magic-sparkles"></i></button>
+
+            <!-- Overlap mode (toggle): lets lines overlap their neighbours while editing -->
+            <button type="button" class="btn tool-btn" id="btn-allow-overlap" aria-pressed="false" aria-label="Overlap mode" title="Overlap mode: OFF. Lines stay within the previous/next line. Click to allow overlapping lines."><i class="fas fa-clone"></i> <span>Overlap</span></button>
+
+            <!-- Hot Fix (one-click) -->
+            <button type="button" class="btn tool-btn" id="btn-hotfix" title="Hot Fix: compact whitespace + remove empty + trim overlaps + fill gaps (selected lines, or all if none are selected)"><i class="fas fa-bolt"></i> <span>Hot Fix</span></button>
+            <!-- Quick Transcribe (right of Hot Fix; text shown on screens > 1440px) -->
+            <button type="button" class="btn tool-btn" id="btn-quick-transcribe" title="Quick Transcribe (Local API: Cohere / WhisperX / speech.cpp / audio.cpp) (B)" aria-label="Quick Transcribe"><i class="fas fa-microphone"></i> <span>Transcribe</span></button>
+            <!-- Copy Plain Text (right of Quick Transcribe; text shown on screens > 1440px) -->
+            <button type="button" class="btn tool-btn" id="btn-copy-plain-text" title="Copy Plain Text (selected lines, or all if none are selected)" aria-label="Copy Plain Text"><i class="fas fa-copy"></i> <span>Copy Text</span></button>
+        </div>
+        <div class="toolbar-center" aria-hidden="true"></div>
+        <div class="toolbar-right">
+            <div class="view-mode-toggle">
+                <button type="button" class="btn toggle-btn" id="btn-toggle-view" aria-pressed="false" aria-label="Default View (switch to Compact View)" title="Default View — click or press D for Compact View"><i class="fas fa-list"></i></button>
+            </div>
+            <!-- Waveform Toggle -->
+            <button type="button" class="icon-btn" id="btn-toggle-waveform" title="Toggle Audio Waveform" style="color: var(--text-muted);"><i class="fas fa-wave-square"></i></button>
+
+            <!-- Word Highlight Toggle -->
+            <button type="button" class="icon-btn" id="btn-toggle-highlight" title="Toggle Word Highlight" style="color: var(--accent-text);"><i class="fas fa-highlighter"></i></button>
+
+            <!-- Keyboard Shortcuts Help -->
+            <button type="button" class="icon-btn" id="btn-shortcuts" title="Keyboard Shortcuts"><i class="fas fa-keyboard"></i></button>
+
+            <!-- Fullscreen Toggle -->
+            <button type="button" class="icon-btn" id="btn-fullscreen" title="Toggle Fullscreen"><i class="fas fa-expand"></i></button>
+
+            <!-- Export Dropdown -->
+            <div class="dropdown-wrapper">
+                <button type="button" class="btn btn-primary" id="btn-export"><i class="fas fa-download"></i> <span>Export</span></button>
+                <div class="dropdown-menu dropdown-menu-right" id="export-menu">
+                    <div class="dropdown-item-toggle" style="padding: 10px 16px; font-size: 13px; color: var(--text-main); display: flex; align-items: center; cursor: pointer;" title="Automatically insert empty (clear-screen) line timestamps in gaps between lines for supported formats (LRC, Enhanced LRC, TTML, Apple TTML)">
+                        <input type="checkbox" id="toggle-auto-empty-lines" style="margin-right: 10px; cursor: pointer;">
+                        <label for="toggle-auto-empty-lines" style="cursor: pointer; flex: 1;">Auto-insert empty lines</label>
+                    </div>
+                    <div class="dropdown-item-toggle" style="padding: 10px 16px; font-size: 13px; color: var(--text-main); display: flex; align-items: center; cursor: pointer; border-bottom: 1px solid var(--border); margin-bottom: 4px;" title="Include blank (ghost) word-blocks and automatically insert empty word timestamps in gaps for word-level formats (Enhanced LRC, TTML, VTT, etc.)">
+                        <input type="checkbox" id="toggle-auto-blank-words" style="margin-right: 10px; cursor: pointer;">
+                        <label for="toggle-auto-blank-words" style="cursor: pointer; flex: 1;">Auto-insert blank words</label>
+                    </div>
+                    <div class="dropdown-section-title">Subtitles</div>
+                    <div class="dropdown-item" data-format="lrc"><i class="fas fa-file-alt"></i> LRC</div>
+                    <div class="dropdown-item" data-format="lrc_multi"><i class="fas fa-file-alt"></i> LRC (Multi-Timestamps)</div>
+                    <div class="dropdown-item" data-format="srt"><i class="fas fa-file-alt"></i> SRT</div>
+                    <div class="dropdown-item" data-format="vtt"><i class="fas fa-file-alt"></i> VTT</div>
+                    <div class="dropdown-item" data-format="ass"><i class="fas fa-file-alt"></i> ASS</div>
+                    <div class="dropdown-item" data-format="ttml"><i class="fas fa-file-alt"></i> TTML</div>
+                    <div class="dropdown-item" data-format="apple_ttml"><i class="fab fa-apple"></i> Apple TTML (iTunes)</div>
+                    <div class="dropdown-divider"></div>
+                    <div class="dropdown-section-title">Karaoke (Word-Level)</div>
+                    <div class="dropdown-item" data-format="lrc_enhanced"><i class="fas fa-microphone-alt"></i> Enhanced LRC</div>
+                    <div class="dropdown-item" data-format="lrc_enhanced_testing"><i class="fas fa-flask"></i> Enhanced LRC (Testing)</div>
+                    <div class="dropdown-item" data-format="vtt_karaoke"><i class="fas fa-microphone-alt"></i> VTT (Words)</div>
+                    <div class="dropdown-item" data-format="ass_karaoke"><i class="fas fa-microphone-alt"></i> ASS (Words)</div>
+                    <div class="dropdown-item" data-format="ttml_karaoke"><i class="fas fa-microphone-alt"></i> TTML (Words)</div>
+                    <div class="dropdown-item" data-format="apple_ttml_karaoke"><i class="fab fa-apple"></i> Apple TTML (Words)</div>
+                    <div class="dropdown-item" data-format="applejson"><i class="fab fa-apple"></i> Apple JSON</div>
+                    <div class="dropdown-item" data-format="lyricsfile_yaml"><i class="fas fa-file-code"></i> LyricsFile YAML</div>
+                    <div class="dropdown-item" data-format="srv3_karaoke"><i class="fas fa-microphone-alt"></i> YouTube SRV3 (Words)</div>
+                    <div class="dropdown-item" data-format="audacity_karaoke"><i class="fas fa-microphone-alt"></i> Audacity Labels (Words)</div>
+                    <div class="dropdown-divider"></div>
+                    <div class="dropdown-section-title">Other Formats</div>
+                    <div class="dropdown-item" data-format="json"><i class="fas fa-code"></i> JSON</div>
+                    <div class="dropdown-item" data-format="srv1"><i class="fas fa-file-code"></i> YouTube SRV1</div>
+                    <div class="dropdown-item" data-format="srv2"><i class="fas fa-file-code"></i> YouTube SRV2</div>
+                    <div class="dropdown-item" data-format="srv3"><i class="fas fa-file-code"></i> YouTube SRV3</div>
+                    <div class="dropdown-item" data-format="json3"><i class="fas fa-code"></i> YouTube JSON3</div>
+                    <div class="dropdown-item" data-format="audacity"><i class="fas fa-file-waveform"></i> Audacity Labels</div>
+                    <div class="dropdown-item" data-format="lyricsfile"><i class="fas fa-file-code"></i> LRCLIB (.lyricsfile)</div>
+                    <div class="dropdown-item" data-format="yaml"><i class="fas fa-file-code"></i> YAML (.yaml)</div>
+                    <div class="dropdown-item" data-format="txt_parts"><i class="fas fa-font"></i> Plain Text (with Song Parts)</div>
+                    <div class="dropdown-item" data-format="txt"><i class="fas fa-font"></i> Plain Text</div>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Editor Area -->
+    <main class="editor-container">
+        <div class="timeline-header">
+            <div class="timeline-title">
+                <div class="timeline-title-inner">
+                    <label for="check-all-lines" style="display:flex; align-items:center; cursor:pointer; color:var(--text-main); font-size:11px;">
+                        <input type="checkbox" id="check-all-lines" style="margin-right:6px; cursor:pointer;">
+                        <span id="check-all-label" title="Select / deselect all lines">Select</span>
+                    </label>
+
+                    <div class="search-box">
+                        <i class="fas fa-search search-icon-left"></i>
+                        <input type="text" placeholder="Search..." id="search-input" style="padding-right: 28px; padding-left: 28px;" aria-label="Search lyrics">
+                        <i class="fas fa-times" id="search-clear" title="Clear search"></i>
+                        <span id="search-count" title="Matching lines" style="display:none;"></span>
+                    </div>
+
+                    <div class="header-action-btns">
+                        <button type="button" class="btn tool-btn" id="btn-add-line-header" style="padding: 4px 8px; font-size: 11px;"><i class="fas fa-plus"></i> <span>Add New Line</span></button>
+                        <button type="button" class="btn tool-btn" id="btn-delete-selected" style="padding: 4px 8px; font-size: 11px; color: #ff4d4f; border-color: rgba(255, 77, 79, 0.2);" title="Delete selected lines"><i class="fas fa-trash-alt"></i> <span id="delete-selected-label">Delete Selected</span></button>
+                        <button type="button" class="btn tool-btn" id="btn-clear-all-header" style="padding: 4px 8px; font-size: 11px; color: #ff4d4f; border-color: rgba(255, 77, 79, 0.2);" title="Delete all lines and reset timeline"><i class="fas fa-times-circle"></i> <span>Clear All</span></button>
+                        <button type="button" class="btn tool-btn" id="btn-reset-session-header" style="padding: 4px 8px; font-size: 11px; color: #ff4d4f; border-color: rgba(255, 77, 79, 0.2);" title="Clear session and reload page"><i class="fas fa-broom"></i> <span>Reset Session</span></button>
+                        
+                        <!-- Navigation Arrows, Width Expand & Confidence Flag Controls -->
+                        <div class="timeline-controls" style="margin-left: 6px; border-left: 1px solid var(--border); padding-left: 8px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; flex-shrink: 0;">
+                            <button type="button" class="icon-btn" id="btn-prev-line" title="Previous Line"><i class="fas fa-chevron-up"></i></button>
+                            <button type="button" class="icon-btn" id="btn-next-line" title="Next Line"><i class="fas fa-chevron-down"></i></button>
+                            <button type="button" class="icon-btn" id="btn-lyrics-preview" title="Full Lyrics Preview (V)"><i class="fas fa-display"></i></button>
+
+                            <!-- Expand Width Toggle (cycles 1x → 1.5x → 2x → 3x → 4x) -->
+                            <button type="button" class="width-toggle-btn" id="btn-expand-width" aria-pressed="false" title="Expand timeline width: 1x (Click or press A for 1.5x)">
+                                <i class="fas fa-arrows-left-right" aria-hidden="true"></i>
+                                <span id="expand-width-label">1x</span>
+                            </button>
+                            
+                            <!-- Low-Confidence Words Jump Controls -->
+                            <div id="confidence-flag-controls" class="confidence-flag-controls" style="display:none; align-items:center; gap:3px; margin-left:4px; background:rgba(245, 158, 11, 0.12); border:1px solid rgba(245, 158, 11, 0.35); border-radius:6px; padding:2px 5px; font-size:10.5px; color:#f59e0b; flex-shrink: 0;" title="Low-Confidence Words (Alt+P / Alt+N to jump)">
+                                <i class="fas fa-triangle-exclamation" style="font-size:10px;"></i>
+                                <span id="confidence-flag-text" style="font-weight:600; font-size:10px;">0 Flagged</span>
+                                <button type="button" class="icon-btn" id="btn-prev-flagged" title="Previous Flagged Word (Alt+P)" style="padding:1px 3px; font-size:9px; color:#f59e0b; width:16px; height:16px;"><i class="fas fa-chevron-left"></i></button>
+                                <button type="button" class="icon-btn" id="btn-next-flagged" title="Next Flagged Word (Alt+N)" style="padding:1px 3px; font-size:9px; color:#f59e0b; width:16px; height:16px;"><i class="fas fa-chevron-right"></i></button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="file-info-display">
+                <!-- Audio State -->
+                <span id="audio-reload-display" title="Reload Last Audio" style="cursor:pointer; display:flex; align-items:center; gap:4px;"><i class="fas fa-music"></i><i class="fas fa-sync-alt" style="font-size:8px;"></i></span>
+                <span id="audio-filename-display" style="display:none; align-items:center; gap:5px;" title="Audio Source">
+                    <i class="fas fa-music" style="color:var(--accent-text);"></i>
+                    <span class="fname" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></span>
+                    <button type="button" class="remove-btn" id="btn-remove-audio" title="Remove Audio" style="background:none; border:none; color:var(--text-muted); cursor:pointer; padding:2px; font-size:10px; flex-shrink:0;"><i class="fas fa-times"></i></button>
+                </span>
+
+                <!-- Lyrics State -->
+                <span id="lyrics-reload-display" title="Reload Last Lyrics" style="cursor:pointer; display:flex; align-items:center; gap:4px;"><i class="fas fa-file-lines"></i><i class="fas fa-sync-alt" style="font-size:8px;"></i></span>
+                <span id="lyrics-filename-display" style="display:none; align-items:center; gap:5px;" title="Lyrics Source">
+                    <i class="fas fa-file-lines" style="color:var(--accent-text);"></i>
+                    <span class="fname" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></span>
+                    <button type="button" class="remove-btn" id="btn-remove-lyrics" title="Remove Lyrics" style="background:none; border:none; color:var(--text-muted); cursor:pointer; padding:2px; font-size:10px; flex-shrink:0;"><i class="fas fa-times"></i></button>
+                </span>
+            </div>
+        </div>
+
+        <div class="timeline-scroll-area" id="timeline-container">
+            <div class="placeholder-text" style="display:none">
+                <i class="fas fa-cloud-upload-alt" style="font-size: 32px; margin-bottom: 12px; opacity: 0.5;"></i><br>
+                Load audio/video and lyrics/subtitle or transcribe to start editing<br>
+                <span style="font-size:12px; opacity:0.7;">(or Drag & Drop files anywhere)</span>
+                <div style="margin-top: 15px; font-size: 12px; font-weight: 500; color: var(--accent-text); opacity: 0.9;">
+                    <i class="fas fa-hand-pointer"></i> Drag words or boundaries to adjust timings
+                </div>
+                <div style="margin-top: 25px; font-size: 11px;">
+                    <a href="https://github.com/dotslashgabut/lyricseditor" target="_blank" rel="noopener noreferrer" class="github-link">
+                        <i class="fab fa-github" style="font-size: 16px;"></i> github.com/dotslashgabut/lyricseditor
+                    </a><br>
+                    v0.1.8
+                </div>
+            </div>
+        </div>
+
+        <!-- Horizontal Scroll Bar for Expanded Lyrics Editor Area -->
+        <div class="timeline-hbar" id="timeline-hbar" tabindex="0" role="scrollbar" aria-controls="timeline-container" aria-orientation="horizontal" aria-label="Lyrics editor horizontal scroll" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="display:none;">
+            <div class="timeline-hbar-track" id="timeline-hbar-track">
+                <div class="timeline-hbar-thumb" id="timeline-hbar-thumb"></div>
+            </div>
+        </div>
+    </main>
+
+    <!-- Bottom Playback Controls -->
+    <footer class="player-controls">
+        <button type="button" class="play-btn" id="btn-play-pause" aria-label="Play"><i class="fas fa-play"></i></button>
+        <button type="button" class="icon-btn" id="btn-stop" aria-label="Stop"><i class="fas fa-stop"></i></button>
+        
+        <div class="loop-group">
+            <button type="button" class="icon-btn" id="btn-repeat-word" title="Loop current word" style="position:relative;">
+                <i class="fas fa-italic" style="font-size:10px;"></i>
+                <i class="fas fa-redo" style="font-size:7px; position:absolute; bottom:6px; right:6px;"></i>
+            </button>
+            <button type="button" class="icon-btn" id="btn-repeat" title="Loop current line"><i class="fas fa-redo"></i></button>
+            <button type="button" class="icon-btn" id="btn-repeat-song" title="Loop entire song"><i class="fas fa-sync-alt"></i></button>
+        </div>
+
+        <div class="time-display" id="time-display">00:00.00 / 00:00.00</div>
+
+        <div class="progress-bar-container" id="progress-container">
+            <div class="progress-bar" id="progress-bar">
+                <div class="progress-fill" id="progress-fill"></div>
+                <div class="progress-knob" id="progress-knob"></div>
+            </div>
+            <div class="progress-tooltip" id="progress-tooltip">00:00.000</div>
+        </div>
+
+        <div class="volume-control">
+            <i class="fas fa-volume-up"></i>
+            <input type="range" class="volume-slider" min="0" max="1" step="0.01" value="1" id="volume-slider" aria-label="Volume slider">
+        </div>
+        <div class="stats">
+            Lines: <span id="stat-lines">0</span> | Words: <span id="stat-words">0</span>
+        </div>
+    </footer>
+
+    <!-- Shift Time Modal -->
+    <div class="modal-overlay" id="shift-modal" style="display:none">
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="shift-modal-title">
+            <h3 id="shift-modal-title">Shift Time</h3>
+            <p style="color:var(--text-muted); font-size:13px; margin-bottom:16px;">Offset all timestamps by a specified amount (milliseconds).</p>
+            <div style="display:flex; gap:8px; align-items:center; margin-bottom:16px;">
+                <button type="button" class="btn" id="shift-minus-500">-500ms</button>
+                <button type="button" class="btn" id="shift-minus-100">-100ms</button>
+                <input type="number" id="shift-amount" value="0" style="width:100px; padding:8px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:4px; font-family:monospace; text-align:center;" aria-label="Shift amount in milliseconds">
+                <button type="button" class="btn" id="shift-plus-100">+100ms</button>
+                <button type="button" class="btn" id="shift-plus-500">+500ms</button>
+            </div>
+            <div style="display:flex; gap:8px; justify-content:flex-end;">
+                <button type="button" class="btn" id="shift-cancel">Cancel</button>
+                <button type="button" class="btn btn-primary" id="shift-apply">Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Convert Ghost Words (Custom Duration) Modal -->
+    <div class="modal-overlay" id="ghost-custom-modal" style="display:none">
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="ghost-custom-modal-title" style="max-width: 420px;">
+            <h3 id="ghost-custom-modal-title">Convert Ghost Words to Empty Lines</h3>
+            <p style="color:var(--text-muted); font-size:13px; margin-bottom:16px; line-height:1.45;">Convert ghost (blank) word-block segments lasting at least the duration below into empty lines. Shorter ghost blocks stay inside their line. Uses selected lines (or all lines if none are selected).</p>
+            <label for="ghost-min-ms" style="display:block; font-size:12px; color:var(--text-muted); margin-bottom:6px;">Minimum duration (ms)</label>
+            <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:12px;">
+                <div style="display:flex; align-items:stretch; height:36px;">
+                    <input type="number" id="ghost-min-ms" value="1000" min="0" step="100" style="flex:1; min-width:0; height:100%; padding:0 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-right:none; border-radius:var(--radius-sm) 0 0 var(--radius-sm); font-family:monospace; font-size:14px; text-align:center;" aria-label="Minimum ghost word duration in milliseconds">
+                    <span style="display:inline-flex; align-items:center; justify-content:center; padding:0 12px; background:var(--bg-panel-hover); color:var(--text-muted); border:1px solid var(--border); border-radius:0 var(--radius-sm) var(--radius-sm) 0; font-size:13px;">ms</span>
+                </div>
+                <div style="display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:6px;">
+                    <button type="button" class="btn ghost-preset-btn" data-ms="500" style="width:100%; height:32px; padding:0 6px; font-size:13px; font-family:monospace;">500</button>
+                    <button type="button" class="btn ghost-preset-btn" data-ms="1000" style="width:100%; height:32px; padding:0 6px; font-size:13px; font-family:monospace;">1000</button>
+                    <button type="button" class="btn ghost-preset-btn" data-ms="2000" style="width:100%; height:32px; padding:0 6px; font-size:13px; font-family:monospace;">2000</button>
+                    <button type="button" class="btn ghost-preset-btn" data-ms="3000" style="width:100%; height:32px; padding:0 6px; font-size:13px; font-family:monospace;">3000</button>
+                </div>
+            </div>
+            <div id="ghost-custom-preview" style="font-size:12px; color:var(--text-muted); margin-bottom:16px; min-height:18px; line-height:1.4;"></div>
+            <div style="display:flex; gap:8px; justify-content:flex-end;">
+                <button type="button" class="btn" id="ghost-custom-cancel">Cancel</button>
+                <button type="button" class="btn btn-primary" id="ghost-custom-apply">Convert</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Find & Replace Modal -->
+    <div class="modal-overlay fr-overlay" id="find-replace-modal" style="display:none">
+        <div class="modal-box fr-modal-box" role="dialog" aria-modal="true" aria-label="Find and Replace">
+            <div class="fr-modal-head">
+                <h3><i class="fas fa-search" style="color:var(--accent-text); margin-right:6px;"></i>Find &amp; Replace</h3>
+                <button type="button" class="icon-btn" id="fr-close-top" title="Close (Esc)" aria-label="Close Find and Replace"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="fr-body">
+                <div class="fr-input-row">
+                    <input type="text" id="find-text" placeholder="Find..." aria-label="Find text">
+                    <button type="button" class="btn fr-nav-btn" id="fr-prev" title="Find Previous (Shift+Enter)" aria-label="Find previous match"><i class="fas fa-chevron-up"></i></button>
+                    <button type="button" class="btn fr-nav-btn" id="fr-next" title="Find Next (Enter)" aria-label="Find next match"><i class="fas fa-chevron-down"></i></button>
+                </div>
+                <div class="fr-meta-row">
+                    <span id="fr-status" class="fr-status">Type to find</span>
+                    <label class="fr-case-label" for="fr-case-sensitive">
+                        <input type="checkbox" id="fr-case-sensitive">
+                        <span>Match case</span>
+                    </label>
+                </div>
+                <input type="text" id="replace-text" placeholder="Replace with..." aria-label="Replace with text">
+            </div>
+            <div class="fr-actions">
+                <button type="button" class="btn" id="fr-cancel">Close</button>
+                <button type="button" class="btn" id="fr-replace-one" title="Replace current match">Replace</button>
+                <button type="button" class="btn btn-primary" id="fr-apply">Replace All</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Jump to Line Modal -->
+    <div class="modal-overlay" id="jump-line-modal" style="display:none">
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="jump-line-modal-title" style="width: 280px; padding: 24px;">
+            <h3 id="jump-line-modal-title" style="margin-top:0; display:flex; align-items:center; gap:10px;"><i class="fas fa-hashtag" style="color:var(--accent-text);"></i> Jump to Line</h3>
+            <div style="margin:20px 0; display:flex; align-items:center; gap:12px;">
+                <input type="number" id="jump-line-input" min="1" placeholder="Line #" style="flex:1; height:50px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:8px; font-size:24px; text-align:center; font-family:'JetBrains Mono', monospace; font-weight:600; outline:none; transition:border-color 0.2s;" aria-label="Line number to jump to">
+                <div style="display:flex; flex-direction:column; gap:4px;">
+                    <button type="button" class="icon-btn" id="jl-inc" style="width:32px; height:23px; font-size:12px; border:1px solid var(--border); border-radius:4px;" title="Increase Line Number"><i class="fas fa-chevron-up"></i></button>
+                    <button type="button" class="icon-btn" id="jl-dec" style="width:32px; height:23px; font-size:12px; border:1px solid var(--border); border-radius:4px;" title="Decrease Line Number"><i class="fas fa-chevron-down"></i></button>
+                </div>
+            </div>
+            <div id="jl-info" style="text-align:center; font-size:12px; color:var(--text-muted); margin-bottom:20px; letter-spacing:0.5px;">RANGE: 1 - 0</div>
+            <div style="display:flex; gap:10px; justify-content:flex-end;">
+                <button type="button" class="btn" id="jl-cancel" style="padding: 8px 16px;">Cancel</button>
+                <button type="button" class="btn btn-primary" id="jl-apply" style="padding: 8px 24px;">Go</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Jump to Word Modal -->
+    <div class="modal-overlay" id="jump-word-modal" style="display:none">
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="jump-word-modal-title" style="width: 280px; padding: 24px;">
+            <h3 id="jump-word-modal-title" style="margin-top:0; display:flex; align-items:center; gap:10px;"><i class="fas fa-italic" style="color:var(--accent-text);"></i> Jump to Word</h3>
+            <div style="margin:20px 0; display:flex; align-items:center; gap:12px;">
+                <input type="number" id="jump-word-input" min="1" placeholder="Word #" style="flex:1; height:50px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:8px; font-size:24px; text-align:center; font-family:'JetBrains Mono', monospace; font-weight:600; outline:none; transition:border-color 0.2s;" aria-label="Word number to jump to">
+                <div style="display:flex; flex-direction:column; gap:4px;">
+                    <button type="button" class="icon-btn" id="jw-inc" style="width:32px; height:23px; font-size:12px; border:1px solid var(--border); border-radius:4px;" title="Increase Word Number"><i class="fas fa-chevron-up"></i></button>
+                    <button type="button" class="icon-btn" id="jw-dec" style="width:32px; height:23px; font-size:12px; border:1px solid var(--border); border-radius:4px;" title="Decrease Word Number"><i class="fas fa-chevron-down"></i></button>
+                </div>
+            </div>
+            <div id="jw-info" style="text-align:center; font-size:12px; color:var(--text-muted); margin-bottom:20px; letter-spacing:0.5px;">RANGE: 1 - 0</div>
+            <div style="display:flex; gap:10px; justify-content:flex-end;">
+                <button type="button" class="btn" id="jw-cancel" style="padding: 8px 16px;">Cancel</button>
+                <button type="button" class="btn btn-primary" id="jw-apply" style="padding: 8px 24px;">Go</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Split Line Modal -->
+    <div class="modal-overlay" id="split-line-modal" style="display:none">
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="split-line-modal-title" style="min-width: 380px;">
+            <h3 id="split-line-modal-title">Split Line</h3>
+            <p style="color:var(--text-muted); font-size:13px; margin-bottom:16px;">How would you like to split the selected line(s)?</p>
+            <div style="margin-bottom: 12px;">
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                    <input type="radio" name="split-method" value="auto" checked>
+                    <span>Auto-split at largest time gap</span>
+                </label>
+            </div>
+            <div style="margin-bottom: 20px; opacity:0.5;" id="split-word-container">
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                    <input type="radio" name="split-method" value="word" id="split-method-word">
+                    <span>Split after word number:</span>
+                </label>
+                <div style="margin-left: 28px; margin-top: 8px; display:flex; align-items:center; gap:12px;">
+                    <div style="display:flex; align-items:center; gap:8px;">
+                        <input type="number" id="split-word-index" value="1" min="1" disabled style="width:60px; height:38px; padding:6px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px; font-size:18px; text-align:center; font-family:monospace; outline:none;" aria-label="Word index split point">
+                        <div style="display:flex; flex-direction:column; gap:4px;">
+                            <button type="button" class="icon-btn" id="sw-inc" style="width:28px; height:20px; font-size:11px; border:1px solid var(--border); border-radius:4px;" title="Increase"><i class="fas fa-chevron-up"></i></button>
+                            <button type="button" class="icon-btn" id="sw-dec" style="width:28px; height:20px; font-size:11px; border:1px solid var(--border); border-radius:4px;" title="Decrease"><i class="fas fa-chevron-down"></i></button>
+                        </div>
+                    </div>
+                    <span id="split-word-preview" style="font-size:11px; color:var(--accent-text);"></span>
+                </div>
+            </div>
+            <div style="display:flex; gap:8px; justify-content:flex-end;">
+                <button type="button" class="btn" id="split-cancel">Cancel</button>
+                <button type="button" class="btn btn-primary" id="split-apply">Split Line</button>
+            </div>
+        </div>
+    </div>
+    <!-- Format Text Modal -->
+    <div class="modal-overlay" id="format-text-modal" style="display:none">
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="format-text-modal-title" style="min-width: 350px;">
+            <h3 id="format-text-modal-title">Format Text</h3>
+            <p style="color:var(--text-muted); font-size:13px; margin-bottom:16px;">Apply formatting to selected lines (or all if none selected).</p>
+            <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:16px;">
+                <button type="button" class="btn" id="format-title-case">Title Case</button>
+                <button type="button" class="btn" id="format-sentence-case">Sentence case</button>
+                <button type="button" class="btn" id="format-uppercase">UPPERCASE</button>
+                <button type="button" class="btn" id="format-lowercase">lowercase</button>
+            </div>
+            <div style="display:flex; gap:8px; justify-content:flex-end;">
+                <button type="button" class="btn" id="format-cancel">Close</button>
+            </div>
+        </div>
+    </div>
+    <!-- Edit Text Modal -->
+    <div class="modal-overlay" id="edit-text-modal" style="display:none">
+        <div class="modal-box edit-modal-box" role="dialog" aria-modal="true" aria-labelledby="edit-modal-title">
+            <div class="edit-modal-head">
+                <h3 id="edit-modal-title"><i class="fas fa-edit" style="color:var(--accent-text);"></i> Edit Line Text & Vocals</h3>
+                <div class="edit-modal-tools">
+                    <button type="button" class="btn" id="btn-edit-undo" style="padding:4px 8px; font-size:11px;" title="Undo (Ctrl+Z)"><i class="fas fa-undo"></i></button>
+                    <button type="button" class="btn" id="btn-edit-redo" style="padding:4px 8px; font-size:11px;" title="Redo (Ctrl+Shift+Z / Ctrl+Y)"><i class="fas fa-redo"></i></button>
+                    <div style="width: 8px;"></div>
+                    <button type="button" class="btn" id="btn-remove-blank" style="padding:4px 10px; font-size:11px; color:#ff4d4f; border-color:rgba(255,77,79,0.2);" title="Remove all blank word placeholders"><i class="fas fa-eraser"></i> <span class="edit-tool-label">Remove Blanks</span></button>
+                    <button type="button" class="btn" id="btn-join-words" style="padding:4px 10px; font-size:11px;" title="Join words (remove spaces)"><i class="fas fa-compress-arrows-alt"></i> <span class="edit-tool-label">Join Words</span></button>
+                    <button type="button" class="btn" id="btn-insert-blank" style="padding:4px 10px; font-size:11px;" title="Insert a placeholder for a timestamp without text"><i class="fas fa-ghost"></i> <span class="edit-tool-label">Insert Blank</span></button>
+                </div>
+            </div>
+
+            <div class="edit-modal-body">
+                <!-- Line timing (HH:MM:SS.xxx) -->
+                <div class="edit-timing" id="edit-timing">
+                    <div class="edit-timing-grid">
+                        <div class="edit-timing-field">
+                            <label for="edit-time-start"><i class="fas fa-hourglass-start"></i> Start</label>
+                            <div class="time-spinner-box">
+                                <input type="text" id="edit-time-start" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="00:00:00.000" aria-describedby="edit-time-msg" title="Scroll wheel or ↑/↓ to adjust (±100ms, Shift: ±1s, Ctrl: ±500ms, Alt: ±10ms)">
+                                <div class="time-spinner-btns">
+                                    <button type="button" class="time-spin-btn time-spin-up" data-target="edit-time-start" tabindex="-1" aria-label="Increase line start time" title="Increase (+100ms, Shift: +1s, Ctrl: +500ms, Alt: +10ms)"><i class="fas fa-chevron-up"></i></button>
+                                    <button type="button" class="time-spin-btn time-spin-down" data-target="edit-time-start" tabindex="-1" aria-label="Decrease line start time" title="Decrease (-100ms, Shift: -1s, Ctrl: -500ms, Alt: -10ms)"><i class="fas fa-chevron-down"></i></button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="edit-timing-field">
+                            <label for="edit-time-end"><i class="fas fa-hourglass-end"></i> End</label>
+                            <div class="time-spinner-box">
+                                <input type="text" id="edit-time-end" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="00:00:00.000" aria-describedby="edit-time-msg" title="Scroll wheel or ↑/↓ to adjust (±100ms, Shift: ±1s, Ctrl: ±500ms, Alt: ±10ms)">
+                                <div class="time-spinner-btns">
+                                    <button type="button" class="time-spin-btn time-spin-up" data-target="edit-time-end" tabindex="-1" aria-label="Increase line end time" title="Increase (+100ms, Shift: +1s, Ctrl: +500ms, Alt: +10ms)"><i class="fas fa-chevron-up"></i></button>
+                                    <button type="button" class="time-spin-btn time-spin-down" data-target="edit-time-end" tabindex="-1" aria-label="Decrease line end time" title="Decrease (-100ms, Shift: -1s, Ctrl: -500ms, Alt: -10ms)"><i class="fas fa-chevron-down"></i></button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="edit-timing-dur" title="Line duration"><span>Duration</span><b id="edit-time-dur">0.000s</b></div>
+                    </div>
+                    <div class="edit-timing-msg" id="edit-time-msg" role="status" aria-live="polite"></div>
+                    <div class="edit-timing-hint">Format <b>HH:MM:SS.xxx</b> (shorter forms like <b>1:23.456</b> or <b>83.456</b> also work • Scroll wheel or ↑/↓ to adjust). Overlap mode: <b id="edit-overlap-state">OFF</b></div>
+                </div>
+
+                <!-- Add BG Vocal Button (Start) -->
+                <button type="button" class="btn btn-add-bg-channel" id="btn-add-bg-start" style="width:100%; margin-bottom:8px; padding:6px 12px; font-size:11.5px; border:1px dashed rgba(138, 96, 255, 0.45); color:#a78bfa; background:rgba(138, 96, 255, 0.07); display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;" title="Add background vocal placed before main lyrics"><i class="fas fa-plus"></i> Add Background Vocal (at Start / Intro)</button>
+
+                <!-- Background Vocal Section (Start) -->
+                <div id="edit-bg-start-section" style="display:none; margin-bottom:10px;">
+                    <div class="edit-bg-section-head">
+                        <label for="edit-bg-start-input" class="edit-bg-section-label">
+                            <i class="fas fa-microphone-lines"></i> Background Vocal (Start / Intro)
+                        </label>
+                        <div class="edit-bg-timing-inline" aria-label="Start background vocal timing">
+                            <div class="time-spinner-box time-spinner-compact time-spinner-bg">
+                                <input type="text" id="edit-bg-start-time-start" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="00:00:00.000" aria-label="Start background vocal start time" aria-describedby="edit-time-msg" title="Start BG start time — Scroll wheel or ↑/↓ to adjust (±100ms, Shift: ±1s, Ctrl: ±500ms, Alt: ±10ms)">
+                                <div class="time-spinner-btns">
+                                    <button type="button" class="time-spin-btn time-spin-up" data-target="edit-bg-start-time-start" tabindex="-1" aria-label="Increase Start BG start time" title="Increase (+100ms, Shift: +1s, Ctrl: +500ms, Alt: +10ms)"><i class="fas fa-chevron-up"></i></button>
+                                    <button type="button" class="time-spin-btn time-spin-down" data-target="edit-bg-start-time-start" tabindex="-1" aria-label="Decrease Start BG start time" title="Decrease (-100ms, Shift: -1s, Ctrl: -500ms, Alt: -10ms)"><i class="fas fa-chevron-down"></i></button>
+                                </div>
+                            </div>
+                            <span class="edit-bg-time-sep">–</span>
+                            <div class="time-spinner-box time-spinner-compact time-spinner-bg">
+                                <input type="text" id="edit-bg-start-time-end" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="00:00:00.000" aria-label="Start background vocal end time" aria-describedby="edit-time-msg" title="Start BG end time — Scroll wheel or ↑/↓ to adjust (±100ms, Shift: ±1s, Ctrl: ±500ms, Alt: ±10ms)">
+                                <div class="time-spinner-btns">
+                                    <button type="button" class="time-spin-btn time-spin-up" data-target="edit-bg-start-time-end" tabindex="-1" aria-label="Increase Start BG end time" title="Increase (+100ms, Shift: +1s, Ctrl: +500ms, Alt: +10ms)"><i class="fas fa-chevron-up"></i></button>
+                                    <button type="button" class="time-spin-btn time-spin-down" data-target="edit-bg-start-time-end" tabindex="-1" aria-label="Decrease Start BG end time" title="Decrease (-100ms, Shift: -1s, Ctrl: -500ms, Alt: -10ms)"><i class="fas fa-chevron-down"></i></button>
+                                </div>
+                            </div>
+                        </div>
+                        <button type="button" class="btn edit-bg-remove-btn" id="btn-remove-bg-start" style="padding:2px 8px; font-size:10px; color:#ff4d4f; border-color:rgba(255,77,79,0.2); height:26px;" title="Remove Start Background Vocal"><i class="fas fa-times"></i> <span>Remove</span></button>
+                    </div>
+                    <div class="edit-input-wrapper edit-bg-wrapper" style="border-color: rgba(138, 96, 255, 0.35);">
+                        <div id="edit-bg-start-backdrop" class="edit-input-backdrop"></div>
+                        <textarea id="edit-bg-start-input" spellcheck="false" placeholder="Background vocal text before main lyrics..."></textarea>
+                    </div>
+                </div>
+
+                <!-- Main Lyrics Section -->
+                <div id="edit-main-section" style="margin-bottom:6px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                        <label for="edit-text-input" style="font-size:11.5px; color:var(--text-main); font-weight:600; display:flex; align-items:center; gap:6px;">
+                            <i class="fas fa-align-left" style="color:var(--accent-text);"></i> Main Lyrics (Lead Vocal)
+                        </label>
+                    </div>
+                    <div class="edit-input-wrapper edit-main-wrapper">
+                        <div id="edit-text-backdrop" class="edit-input-backdrop"></div>
+                        <textarea id="edit-text-input" spellcheck="false" placeholder="Type main lyrics here..."></textarea>
+                        <div id="edit-drop-cursor" class="edit-drop-cursor"></div>
+                    </div>
+                </div>
+
+                <!-- Add BG Vocal Button (End) -->
+                <button type="button" class="btn btn-add-bg-channel" id="btn-add-bg-end" style="width:100%; margin-top:8px; margin-bottom:8px; padding:6px 12px; font-size:11.5px; border:1px dashed rgba(138, 96, 255, 0.45); color:#a78bfa; background:rgba(138, 96, 255, 0.07); display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;" title="Add background vocal placed after main lyrics"><i class="fas fa-plus"></i> Add Background Vocal (at End / Ad-lib)</button>
+
+                <!-- Background Vocal Section (End) -->
+                <div id="edit-bg-end-section" style="display:none; margin-top:6px; margin-bottom:8px;">
+                    <div class="edit-bg-section-head">
+                        <label for="edit-bg-end-input" class="edit-bg-section-label">
+                            <i class="fas fa-microphone-lines"></i> Background Vocal (End / Ad-lib)
+                        </label>
+                        <div class="edit-bg-timing-inline" aria-label="End background vocal timing">
+                            <div class="time-spinner-box time-spinner-compact time-spinner-bg">
+                                <input type="text" id="edit-bg-end-time-start" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="00:00:00.000" aria-label="End background vocal start time" aria-describedby="edit-time-msg" title="End BG start time — Scroll wheel or ↑/↓ to adjust (±100ms, Shift: ±1s, Ctrl: ±500ms, Alt: ±10ms)">
+                                <div class="time-spinner-btns">
+                                    <button type="button" class="time-spin-btn time-spin-up" data-target="edit-bg-end-time-start" tabindex="-1" aria-label="Increase End BG start time" title="Increase (+100ms, Shift: +1s, Ctrl: +500ms, Alt: +10ms)"><i class="fas fa-chevron-up"></i></button>
+                                    <button type="button" class="time-spin-btn time-spin-down" data-target="edit-bg-end-time-start" tabindex="-1" aria-label="Decrease End BG start time" title="Decrease (-100ms, Shift: -1s, Ctrl: -500ms, Alt: -10ms)"><i class="fas fa-chevron-down"></i></button>
+                                </div>
+                            </div>
+                            <span class="edit-bg-time-sep">–</span>
+                            <div class="time-spinner-box time-spinner-compact time-spinner-bg">
+                                <input type="text" id="edit-bg-end-time-end" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="00:00:00.000" aria-label="End background vocal end time" aria-describedby="edit-time-msg" title="End BG end time — Scroll wheel or ↑/↓ to adjust (±100ms, Shift: ±1s, Ctrl: ±500ms, Alt: ±10ms)">
+                                <div class="time-spinner-btns">
+                                    <button type="button" class="time-spin-btn time-spin-up" data-target="edit-bg-end-time-end" tabindex="-1" aria-label="Increase End BG end time" title="Increase (+100ms, Shift: +1s, Ctrl: +500ms, Alt: +10ms)"><i class="fas fa-chevron-up"></i></button>
+                                    <button type="button" class="time-spin-btn time-spin-down" data-target="edit-bg-end-time-end" tabindex="-1" aria-label="Decrease End BG end time" title="Decrease (-100ms, Shift: -1s, Ctrl: -500ms, Alt: -10ms)"><i class="fas fa-chevron-down"></i></button>
+                                </div>
+                            </div>
+                        </div>
+                        <button type="button" class="btn edit-bg-remove-btn" id="btn-remove-bg-end" style="padding:2px 8px; font-size:10px; color:#ff4d4f; border-color:rgba(255,77,79,0.2); height:26px;" title="Remove End Background Vocal"><i class="fas fa-times"></i> <span>Remove</span></button>
+                    </div>
+                    <div class="edit-input-wrapper edit-bg-wrapper" style="border-color: rgba(138, 96, 255, 0.35);">
+                        <div id="edit-bg-end-backdrop" class="edit-input-backdrop"></div>
+                        <textarea id="edit-bg-end-input" spellcheck="false" placeholder="Background vocal text after main lyrics..."></textarea>
+                    </div>
+                </div>
+
+                <div class="edit-modal-info" style="font-size:11px; color:var(--text-muted); margin-top:10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <div>
+                        <i class="fas fa-info-circle"></i> Use <b>\</b> for blank words. Main and Background vocal texts are separated to prevent timestamp collisions.
+                    </div>
+                    <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+                        <label for="edit-distribute-letters" style="display:flex; align-items:center; gap:6px; cursor:pointer; color:var(--text-main);" title="Re-time word blocks in proportion to their letter count when applying changes (same as Tools → Distribute Words by Letters). Background words keep their own range.">
+                            <input type="checkbox" id="edit-distribute-letters" style="width:14px; height:14px; accent-color:var(--accent);"> Distribute Words by Letters
+                        </label>
+                        <label for="edit-keep-structure" style="display:flex; align-items:center; gap:6px; cursor:pointer; color:var(--text-main);" title="If checked, new words will be mapped directly to existing timestamp slots in order, ignoring text similarity.">
+                            <input type="checkbox" id="edit-keep-structure" style="width:14px; height:14px; accent-color:var(--accent);"> Keep Word Timings
+                        </label>
+                    </div>
+                </div>
+            </div>
+            <div class="edit-modal-foot">
+                <button type="button" class="btn" id="et-cancel">Cancel</button>
+                <button type="button" class="btn btn-primary" id="et-apply"><i class="fas fa-check"></i> Apply Changes</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Smart Merge / Replace / Combined Modal -->
+    <div class="modal-overlay" id="smart-merge-modal" style="display:none">
+        <div class="modal-box smart-tools-modal-box" role="dialog" aria-modal="true" aria-labelledby="smart-tools-title">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+                <h3 id="smart-tools-title" style="margin:0;"><i class="fas fa-wand-magic-sparkles" style="color:var(--accent-text); margin-right:6px;"></i>Smart Merge Lines</h3>
+                <button type="button" class="icon-btn" id="smart-merge-close-top" aria-label="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="smart-tool-tabs" role="tablist" aria-label="Smart tool mode">
+                <button type="button" class="smart-tool-tab active" data-mode="merge" role="tab" aria-selected="true">
+                    <i class="fas fa-wand-magic-sparkles"></i>
+                    <span>Smart Merge</span>
+                </button>
+                <button type="button" class="smart-tool-tab" data-mode="replace" role="tab" aria-selected="false">
+                    <i class="fas fa-language"></i>
+                    <span>Smart Replace</span>
+                </button>
+                <button type="button" class="smart-tool-tab" data-mode="combined" role="tab" aria-selected="false">
+                    <i class="fas fa-layer-group"></i>
+                    <span>Merge + Replace</span>
+                </button>
+            </div>
+            <div class="smart-tool-panels">
+                <div class="smart-tool-panel active" data-mode="merge" role="tabpanel" aria-hidden="false">
+                    <p>Smart Merge will re-organize your current line breaks to match a <b>reference lyric file</b> (LRC, TXT, etc.).</p>
+                    <ul>
+                        <li>Keep your current word-level timestamps</li>
+                        <li>Automatic text alignment and grouping</li>
+                        <li>Ideal for fixing bad line splitting from AI models</li>
+                    </ul>
+                </div>
+                <div class="smart-tool-panel" data-mode="replace" role="tabpanel" aria-hidden="true">
+                    <p>Smart Replace Text will refine word text and join word-blocks to match a <b>reference lyric file</b> (LRC, TXT, etc.).</p>
+                    <ul>
+                        <li>Keep your current line structure (no line splits or merges)</li>
+                        <li>Fuzzy word alignment to map text onto existing timestamps</li>
+                        <li>Refine typos and join fragmented word-blocks seamlessly</li>
+                    </ul>
+                </div>
+                <div class="smart-tool-panel" data-mode="combined" role="tabpanel" aria-hidden="true">
+                    <p>Combined tool that aligns your <b>line structure</b> AND <b>replaces/refines word text</b> using a <b>reference lyric file</b> (LRC, TXT, etc.).</p>
+                    <ul>
+                        <li>Re-group lines to match reference line structure</li>
+                        <li>Align and replace word text onto existing word timestamps</li>
+                        <li>Merge/split fragmented word-blocks to match reference lyrics</li>
+                    </ul>
+                </div>
+            </div>
+            <div style="display:flex; gap:8px; justify-content:flex-end;">
+                <button type="button" class="btn" id="smart-merge-cancel">Cancel</button>
+                <button type="button" class="btn btn-primary" id="smart-merge-select-file">
+                    <i class="fas fa-file-import"></i> Select Reference File
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Import Segments Modal -->
+    <div class="modal-overlay" id="import-segments-modal" style="display:none">
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="import-segments-modal-title" style="min-width: 450px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+                <h3 id="import-segments-modal-title" style="margin:0;"><i class="fas fa-layer-group"></i> Multiple Segments Detected</h3>
+                <button type="button" class="icon-btn" id="import-segments-close-top" aria-label="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 16px;">
+                Choose which segments to use. <b>Primary</b> is the main timing source, <b>Reference</b> provides the phrasing structure.
+            </p>
+            <div style="display:grid; grid-template-columns: 1fr 60px 60px 70px; gap:10px; padding: 0 12px 8px; border-bottom: 1px solid var(--border); font-size:11px; font-weight:600; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">
+                <span>Segment Details</span>
+                <span style="text-align:center;">Primary</span>
+                <span style="text-align:center;">Ref</span>
+                <span style="text-align:center;">Quick</span>
+            </div>
+            <div id="import-segments-list" style="max-height: 300px; overflow-y: auto; margin-bottom: 20px; display: flex; flex-direction: column; gap: 8px; padding: 10px 4px;">
+                <!-- Segment items will be injected here -->
+            </div>
+            <div style="display:flex; gap:8px; justify-content:flex-end; border-top: 1px solid var(--border); margin-top: 10px; padding-top: 16px;">
+                <button type="button" class="btn" id="import-segments-all">Import All (Joined)</button>
+                <button type="button" class="btn btn-primary" id="import-segments-smart" title="Automatically pick the longest segment as Primary and shortest as Reference for Smart Merge">
+                    <i class="fas fa-wand-magic-sparkles"></i> Smart Import (Auto Merge)
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Shortcuts Modal -->
+    <div class="modal-overlay" id="shortcuts-modal" style="display:none">
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="shortcuts-modal-title" style="max-width: 600px; max-height: 80vh; overflow-y: auto;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+                <h3 id="shortcuts-modal-title" style="margin:0;"><i class="fas fa-keyboard"></i> Keyboard Shortcuts</h3>
+                <button type="button" class="icon-btn" id="shortcuts-close-top" aria-label="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="shortcuts-grid" style="display:grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size:13px;">
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Load Audio</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">1</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Load Lyrics</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">2</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Load Audio + Lyrics</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">~</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Play / Pause</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">Space</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Stop</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">X</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Add New Line</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">N</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Delete Selected</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">Delete</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Toggle Word Repeat</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">L</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Toggle Line Repeat</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">R</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Toggle Song Repeat</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">O</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Mute / Unmute</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">M</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Quick Export</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">E</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Search</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">S</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Find & Replace</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">H</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Shift Time...</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">T</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Hot Fix</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">F</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Quick Transcribe</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">B</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Shortcuts Info</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">K</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Jump to Line #</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">G</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Jump to Word #</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">W</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Next Flagged Word</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">Alt+N</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Prev Flagged Word</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">Alt+P</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Toggle Fullscreen</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">P</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Toggle Default / Compact View</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">D</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Check / Uncheck Active Line</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">C</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Expand Timeline Width</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">A</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Prev / Next Line</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">↑ / ↓</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Full Lyrics Preview</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">V</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">First / Last Line</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">Home / End</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Jump 5 Lines +/-</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">PgUp / PgDn</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Seek +/- 2s</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">← / →</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Volume +/-</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">Ctrl/Cmd + ↑ / ↓</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Shift Time -100ms</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">[</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Shift Time +100ms</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">]</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Shift Time -500ms</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">Ctrl/Cmd + [</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Shift Time +500ms</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">Ctrl/Cmd + ]</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Undo</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">Ctrl/Cmd + Z</kbd>
+                </div>
+                <div class="shortcut-item" style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+                    <span style="color:var(--text-muted);">Redo</span>
+                    <kbd style="background:var(--bg-dark); padding:2px 6px; border-radius:3px; border:1px solid var(--border);">Ctrl/Cmd + Y / Shift+Z</kbd>
+                </div>
+            </div>
+            <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:20px;">
+                <button type="button" class="btn btn-primary" id="shortcuts-close">Got it</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Metadata Editor Modal -->
+    <div class="modal-overlay" id="metadata-modal" style="display:none">
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="metadata-modal-title" style="max-width:640px; width:92vw; max-height:88vh; overflow-y:auto;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+                <h3 id="metadata-modal-title" style="margin:0; display:flex; align-items:center; gap:10px;"><i class="fas fa-tags" style="color:var(--accent-text);"></i> Metadata Editor</h3>
+                <button type="button" class="icon-btn" id="metadata-close-top" aria-label="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <p style="color:var(--text-muted); font-size:12.5px; margin-bottom:16px; line-height:1.5;">
+                Metadata will be automatically included in exported files based on format support.<br>
+                <span style="font-size:11px; opacity:0.8;">LRC = [ti/ar/al/by] • TTML = &lt;ttm:title&gt; • Apple TTML = iTunesMetadata, agents, songwriters • VTT/SRT = NOTE header • JSON = metadata block</span>
+            </p>
+            <div class="metadata-tabs" style="display:flex; gap:6px; margin-bottom:18px; border-bottom:1px solid var(--border); padding-bottom:10px; flex-wrap:wrap;">
+                <button type="button" class="btn toggle-btn active" data-tab="common" id="meta-tab-common"><i class="fas fa-info-circle"></i> Common</button>
+                <button type="button" class="btn toggle-btn" data-tab="lrc" id="meta-tab-lrc"><i class="fas fa-file-alt"></i> LRC</button>
+                <button type="button" class="btn toggle-btn" data-tab="ttml" id="meta-tab-ttml"><i class="fab fa-apple"></i> TTML / Apple</button>
+            </div>
+            <div id="metadata-tab-common">
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                    <div style="display:flex; flex-direction:column; gap:6px;">
+                        <label for="meta-title" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Title [ti] / &lt;ttm:title&gt;</label>
+                        <input type="text" id="meta-title" placeholder="Song Title" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                    </div>
+                    <div style="display:flex; flex-direction:column; gap:6px;">
+                        <label for="meta-artist" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Artist [ar]</label>
+                        <input type="text" id="meta-artist" placeholder="Artist Name" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                    </div>
+                    <div style="display:flex; flex-direction:column; gap:6px;">
+                        <label for="meta-album" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Album [al]</label>
+                        <input type="text" id="meta-album" placeholder="Album Name" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                    </div>
+                    <div style="display:flex; flex-direction:column; gap:6px;">
+                        <label for="meta-language" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Language [la] / xml:lang</label>
+                        <input type="text" id="meta-language" placeholder="en, id, ja..." style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                    </div>
+                    <div style="display:flex; flex-direction:column; gap:6px;">
+                        <label for="meta-by" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Created By [by]</label>
+                        <input type="text" id="meta-by" placeholder="Editor / LRC Creator" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                    </div>
+                    <div style="display:flex; flex-direction:column; gap:6px;">
+                        <label for="meta-author" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Lyricist / Author [au]</label>
+                        <input type="text" id="meta-author" placeholder="Lyricist Name" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                    </div>
+                    <div style="grid-column:1 / -1; display:flex; flex-direction:column; gap:6px;">
+                        <label for="meta-copyright" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Copyright / Comment</label>
+                        <input type="text" id="meta-copyright" placeholder="© 2026 Label" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                    </div>
+                </div>
+            </div>
+            <div id="metadata-tab-lrc" style="display:none">
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                    <div style="display:flex; flex-direction:column; gap:6px;">
+                        <label for="meta-offset" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Offset [offset] (ms)</label>
+                        <input type="number" id="meta-offset" value="0" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                    </div>
+                    <div style="display:flex; flex-direction:column; gap:6px;">
+                        <label for="meta-lyricist" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Lyricist [au] override</label>
+                        <input type="text" id="meta-lyricist" placeholder="Same as Author" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                    </div>
+                </div>
+            </div>
+            <div id="metadata-tab-ttml" style="display:none">
+                <div style="display:flex; flex-direction:column; gap:14px;">
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                        <div style="display:flex; flex-direction:column; gap:6px;">
+                            <label for="meta-itunes-timing" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">iTunes Timing Mode</label>
+                            <select id="meta-itunes-timing" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                                <option value="Word">Word (default Apple)</option>
+                                <option value="Line">Line</option>
+                                <option value="Word-Exact">Word-Exact</option>
+                                <option value="None">None</option>
+                            </select>
+                        </div>
+                        <div style="display:flex; flex-direction:column; gap:6px;">
+                            <label for="meta-leading-silence" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Leading Silence (ms)</label>
+                            <input type="number" id="meta-leading-silence" value="0" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                        </div>
+                    </div>
+                    <div style="display:flex; flex-direction:column; gap:6px;">
+                        <label for="meta-agents" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Agents - one per line: id|name</label>
+                        <textarea id="meta-agents" placeholder="v1|Lead Vocal&#10;v2|Backing Vocal" style="min-height:72px; padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px; font-family:monospace;"></textarea>
+                    </div>
+                    <div style="display:flex; flex-direction:column; gap:6px;">
+                        <label for="meta-songwriters" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Songwriters - one per line</label>
+                        <textarea id="meta-songwriters" placeholder="John Doe&#10;Jane Smith" style="min-height:72px; padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;"></textarea>
+                    </div>
+                    <div style="display:flex; gap:12px; align-items:center; background:var(--bg-dark); border:1px solid var(--border); border-radius:8px; padding:10px 12px;">
+                        <label for="meta-enable-bg" style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px;">
+                            <input type="checkbox" id="meta-enable-bg" checked style="accent-color:var(--accent);"> Export background vocals as ttm:role="x-bg"
+                        </label>
+                    </div>
+                </div>
+            </div>
+            <div style="display:flex; gap:8px; justify-content:space-between; margin-top:22px; border-top:1px solid var(--border); padding-top:16px; flex-wrap:wrap;">
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <button type="button" class="btn" id="metadata-clear" style="color:#ff4d4f;" title="Clear all metadata"><i class="fas fa-trash"></i> Clear</button>
+                    <button type="button" class="btn" id="metadata-extract-audio" style="color:var(--accent-text);" title="Load/Extract metadata from loaded audio file"><i class="fas fa-file-audio"></i> Extract Audio</button>
+                    <button type="button" class="btn" id="metadata-extract-lyrics" style="color:var(--accent-text);" title="Load/Extract metadata from loaded lyrics file"><i class="fas fa-file-alt"></i> Extract Lyrics</button>
+                </div>
+                <div style="display:flex; gap:8px;">
+                    <button type="button" class="btn" id="metadata-cancel">Cancel</button>
+                    <button type="button" class="btn btn-primary" id="metadata-save"><i class="fas fa-save"></i> Save</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Line Attributes Modal (Song Part & Agent) -->
+    <div class="modal-overlay" id="line-attr-modal" style="display:none">
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="line-attr-modal-title" style="max-width:400px; width:90vw;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+                <h3 id="line-attr-modal-title" style="margin:0; display:flex; align-items:center; gap:8px;"><i class="fas fa-tag" style="color:var(--accent-text);"></i> Line Attributes</h3>
+                <button type="button" class="icon-btn" id="line-attr-close-top" aria-label="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:14px;">
+                <!-- Song Part (itunes:song-part) -->
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                    <label for="line-attr-song-part" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Song Part (itunes:song-part)</label>
+                    <select id="line-attr-song-part" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                        <option value="">None</option>
+                        <option value="Verse">Verse</option>
+                        <option value="Chorus">Chorus</option>
+                        <option value="Bridge">Bridge</option>
+                        <option value="Intro">Intro</option>
+                        <option value="Outro">Outro</option>
+                        <option value="Pre-Chorus">Pre-Chorus</option>
+                        <option value="Hook">Hook</option>
+                        <option value="Solo">Solo</option>
+                        <option value="custom">Custom...</option>
+                    </select>
+                </div>
+                <!-- Custom Song Part Input (hidden by default) -->
+                <div id="line-attr-custom-part-wrapper" style="display:none; flex-direction:column; gap:6px;">
+                    <label for="line-attr-custom-part" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Custom Song Part Name</label>
+                    <input type="text" id="line-attr-custom-part" placeholder="e.g. Verse 3, Chorus (Outro)" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                </div>
+                <!-- Apply to subsequent lines checkbox -->
+                <div style="display:flex; gap:8px; align-items:center; margin-top:-4px;">
+                    <label for="line-attr-apply-subsequent" style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:11.5px; color:var(--text-muted);">
+                        <input type="checkbox" id="line-attr-apply-subsequent" checked style="accent-color:var(--accent);"> Apply to subsequent lines (until next part)
+                    </label>
+                </div>
+                <!-- Agent (ttm:agent) -->
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                    <label for="line-attr-agent" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Vocal Agent (ttm:agent)</label>
+                    <select id="line-attr-agent" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                        <option value="">None</option>
+                    </select>
+                </div>
+                <!-- Background Vocal Role Checkbox -->
+                <div style="display:flex; gap:8px; align-items:center; background:var(--bg-dark); border:1px solid var(--border); border-radius:8px; padding:10px 12px;">
+                    <label for="line-attr-bg" style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12.5px;">
+                        <input type="checkbox" id="line-attr-bg" style="accent-color:var(--accent);"> Background Vocal (ttm:role="x-bg")
+                    </label>
+                </div>
+            </div>
+            <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:20px; border-top:1px solid var(--border); padding-top:16px;">
+                <button type="button" class="btn" id="line-attr-cancel">Cancel</button>
+                <button type="button" class="btn btn-primary" id="line-attr-save"><i class="fas fa-check"></i> Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Set Song Part Modal (Selected Lines) -->
+    <div class="modal-overlay" id="set-song-part-modal" style="display:none">
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="set-song-part-modal-title" style="max-width:400px; width:90vw;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <h3 id="set-song-part-modal-title" style="margin:0; display:flex; align-items:center; gap:8px;"><i class="fas fa-tag" style="color:var(--accent-text);"></i> Set Song Part</h3>
+                <button type="button" class="icon-btn" id="set-song-part-close-top" aria-label="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <p id="set-song-part-info" style="color:var(--text-muted); font-size:12.5px; margin:0 0 14px 0;">Applying to selected lines.</p>
+            <div style="display:flex; flex-direction:column; gap:14px;">
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                    <label for="bulk-song-part" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Song Part (itunes:song-part)</label>
+                    <select id="bulk-song-part" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                        <option value="">None (Clear)</option>
+                        <option value="Verse">Verse</option>
+                        <option value="Chorus">Chorus</option>
+                        <option value="Bridge">Bridge</option>
+                        <option value="Intro">Intro</option>
+                        <option value="Outro">Outro</option>
+                        <option value="Pre-Chorus">Pre-Chorus</option>
+                        <option value="Hook">Hook</option>
+                        <option value="Solo">Solo</option>
+                        <option value="custom">Custom...</option>
+                    </select>
+                </div>
+                <div id="bulk-custom-part-wrapper" style="display:none; flex-direction:column; gap:6px;">
+                    <label for="bulk-custom-part" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Custom Song Part Name</label>
+                    <input type="text" id="bulk-custom-part" placeholder="e.g. Verse 3, Chorus (Outro)" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                </div>
+                <div style="display:flex; gap:8px; align-items:center; margin-top:-4px;">
+                    <label for="bulk-part-apply-subsequent" style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:11.5px; color:var(--text-muted);">
+                        <input type="checkbox" id="bulk-part-apply-subsequent" style="accent-color:var(--accent);"> Also apply to subsequent lines (until next part)
+                    </label>
+                </div>
+            </div>
+            <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:20px; border-top:1px solid var(--border); padding-top:16px;">
+                <button type="button" class="btn" id="set-song-part-cancel">Cancel</button>
+                <button type="button" class="btn btn-primary" id="set-song-part-save"><i class="fas fa-check"></i> Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Set Vocal Agent Modal (Selected Lines) -->
+    <div class="modal-overlay" id="set-agent-modal" style="display:none">
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="set-agent-modal-title" style="max-width:400px; width:90vw;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <h3 id="set-agent-modal-title" style="margin:0; display:flex; align-items:center; gap:8px;"><i class="fas fa-user" style="color:var(--accent-text);"></i> Set Vocal Agent</h3>
+                <button type="button" class="icon-btn" id="set-agent-close-top" aria-label="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <p id="set-agent-info" style="color:var(--text-muted); font-size:12.5px; margin:0 0 14px 0;">Applying to selected lines.</p>
+            <div style="display:flex; flex-direction:column; gap:10px;">
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                    <label for="bulk-agent" style="font-size:11px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Vocal Agent (ttm:agent)</label>
+                    <select id="bulk-agent" style="padding:9px 12px; background:var(--bg-dark); color:var(--text-main); border:1px solid var(--border); border-radius:6px;">
+                        <option value="">None (Clear)</option>
+                    </select>
+                </div>
+                <div style="font-size:11px; color:var(--text-muted); line-height:1.4;">
+                    Manage agents in <b>Tools → Metadata Editor...</b> (TTML / Apple tab).
+                </div>
+            </div>
+            <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:20px; border-top:1px solid var(--border); padding-top:16px;">
+                <button type="button" class="btn" id="set-agent-cancel">Cancel</button>
+                <button type="button" class="btn btn-primary" id="set-agent-save"><i class="fas fa-check"></i> Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Set Background Voice Modal (Selected Lines) -->
+    <div class="modal-overlay" id="set-bg-voice-modal" style="display:none">
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="set-bg-voice-modal-title" style="max-width:400px; width:90vw;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <h3 id="set-bg-voice-modal-title" style="margin:0; display:flex; align-items:center; gap:8px;"><i class="fas fa-microphone-lines" style="color:var(--accent-text);"></i> Set Background Voice</h3>
+                <button type="button" class="icon-btn" id="set-bg-voice-close-top" aria-label="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <p id="set-bg-voice-info" style="color:var(--text-muted); font-size:12.5px; margin:0 0 14px 0;">Applying to selected lines.</p>
+            <div style="display:flex; flex-direction:column; gap:8px;">
+                <button type="button" class="btn" id="bulk-bg-set" style="justify-content:flex-start; gap:10px; padding:10px 14px; border-color:rgba(138, 96, 255, 0.35); background:rgba(138, 96, 255, 0.08); color:var(--text-main);">
+                    <i class="fas fa-microphone-lines" style="color:#a78bfa; width:16px; text-align:center;"></i>
+                    <span style="flex:1; text-align:left;">Set as Background Vocal</span>
+                    <span style="font-size:10.5px; color:var(--text-muted); font-family:monospace;">x-bg</span>
+                </button>
+                <button type="button" class="btn" id="bulk-bg-clear" style="justify-content:flex-start; gap:10px; padding:10px 14px;">
+                    <i class="fas fa-microphone" style="color:var(--accent-text); width:16px; text-align:center;"></i>
+                    <span style="flex:1; text-align:left;">Set as Main Vocal</span>
+                    <span style="font-size:10.5px; color:var(--text-muted);">clear</span>
+                </button>
+                <button type="button" class="btn" id="bulk-bg-toggle" style="justify-content:flex-start; gap:10px; padding:10px 14px;">
+                    <i class="fas fa-right-left" style="color:var(--text-muted); width:16px; text-align:center;"></i>
+                    <span style="flex:1; text-align:left;">Toggle Background / Main</span>
+                    <span style="font-size:10.5px; color:var(--text-muted);">flip</span>
+                </button>
+            </div>
+            <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:20px; border-top:1px solid var(--border); padding-top:16px;">
+                <button type="button" class="btn" id="set-bg-voice-cancel">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Drag & Drop Overlay -->
+    <div class="drop-overlay" id="drop-overlay" aria-hidden="true">
+        <div class="drop-overlay-box">
+            <i class="fas fa-cloud-upload-alt"></i>
+            <div class="drop-overlay-title">Drop files to load</div>
+            <div class="drop-overlay-sub">Audio (MP3, WAV, FLAC…) or Lyrics (LRC, SRT, VTT, ASS, TTML…)</div>
+        </div>
+    </div>
+
+
+    <!-- Full Lyrics Preview (fullscreen) -->
+    <div class="lp-overlay" id="lp-overlay" hidden aria-hidden="true" role="dialog" aria-modal="true" aria-label="Full lyrics preview">
+        <div class="lp-stage" id="lp-stage" tabindex="-1">
+            <canvas id="lp-canvas"></canvas>
+
+            <div class="lp-topright" id="lp-topright">
+                <button type="button" class="lp-btn" id="lp-settings-btn" title="Preview settings (S)" aria-label="Preview settings"><i class="fas fa-sliders-h"></i></button>
+                <button type="button" class="lp-btn" id="lp-fs-btn" title="Fullscreen" aria-label="Toggle fullscreen"><i class="fas fa-expand"></i></button>
+                <button type="button" class="lp-btn" id="lp-close" title="Close (Esc or V)" aria-label="Close preview"><i class="fas fa-times"></i></button>
+            </div>
+
+            <div class="lp-controls" id="lp-controls">
+                <button type="button" class="lp-btn" id="lp-prev" title="Previous line (&uarr;)" aria-label="Previous line"><i class="fas fa-step-backward"></i></button>
+                <button type="button" class="lp-btn lp-btn-main" id="lp-play" title="Play / Pause (Space)" aria-label="Play or pause"><i class="fas fa-play"></i></button>
+                <button type="button" class="lp-btn" id="lp-stop" title="Stop (X)" aria-label="Stop"><i class="fas fa-stop"></i></button>
+                <button type="button" class="lp-btn" id="lp-next" title="Next line (&darr;)" aria-label="Next line"><i class="fas fa-step-forward"></i></button>
+                <span class="lp-time" id="lp-time">0:00 / 0:00</span>
+            </div>
+
+            <aside class="lp-settings" id="lp-settings" aria-label="Preview settings">
+                <div class="lp-settings-head">
+                    <h3><i class="fas fa-sliders-h"></i>&nbsp; Preview settings</h3>
+                    <button type="button" class="lp-btn" id="lp-settings-close" title="Close settings" aria-label="Close settings"><i class="fas fa-times"></i></button>
+                </div>
+
+                <div class="lp-field">
+                    <span class="lp-label">Theme</span>
+                    <div class="lp-chips" data-key="themeId"><button type="button" data-value="amber"><span class="lp-dot" style="background:#E8A33D"></span>Amber Glow</button><button type="button" data-value="midnight"><span class="lp-dot" style="background:#4D8FE8"></span>Midnight Blue</button><button type="button" data-value="mono"><span class="lp-dot" style="background:#D8D8D8"></span>Mono Noir</button><button type="button" data-value="sunset"><span class="lp-dot" style="background:#FF6B5F"></span>Sunset Punch</button><button type="button" data-value="neon"><span class="lp-dot" style="background:#39FF88"></span>Neon Pulse</button><button type="button" data-value="custom"><span class="lp-dot" style="background:conic-gradient(#f66,#fc4,#6f8,#4cf,#a6f,#f66)"></span>Custom</button></div>
+                    <div id="lp-custom-theme" style="display:none; flex-direction:column; gap:8px; margin-top:4px;">
+                        <div class="lp-row"><label for="lp-accent-color">Accent</label><input type="color" id="lp-accent-color" value="#e8a33d"><input type="text" id="lp-accent-hex" value="#E8A33D" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Accent hex color"></div>
+                        <div class="lp-row"><label for="lp-bg-color">Background</label><input type="color" id="lp-bg-color" value="#14121a"><input type="text" id="lp-bg-hex" value="#14121A" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Background hex color"></div>
+                    </div>
+                </div>
+
+                <div class="lp-field"><span class="lp-label">Text size</span><div class="lp-seg" data-key="textSize"><button type="button" data-value="sm">Small</button><button type="button" data-value="md">Normal</button><button type="button" data-value="lg">Large</button></div></div>
+                <div class="lp-field"><span class="lp-label">Alignment</span><div class="lp-seg" data-key="textAlign"><button type="button" data-value="left">Left</button><button type="button" data-value="center">Center</button><button type="button" data-value="right">Right</button></div></div>
+                <div class="lp-field"><span class="lp-label">Lyrics edge blur</span><div class="lp-seg" data-key="edgeBlur"><button type="button" data-value="off">Off</button><button type="button" data-value="on">Top &amp; bottom</button></div></div>
+                <div class="lp-field"><span class="lp-label">Word highlight</span><div class="lp-seg" data-key="wordHighlight"><button type="button" data-value="off">Off</button><button type="button" data-value="on">On</button></div></div>
+                <div class="lp-field"><span class="lp-label">Song part labels</span><div class="lp-seg" data-key="songPart"><button type="button" data-value="off">Hide</button><button type="button" data-value="on">Show</button></div></div>
+                <div class="lp-field"><span class="lp-label">Track header</span><div class="lp-seg" data-key="showHeader"><button type="button" data-value="off">Hide</button><button type="button" data-value="on">Show</button></div></div>
+
+                <div class="lp-field">
+                    <span class="lp-label"><span>Background blur</span><span class="lp-val" id="lp-bgblur-val">50%</span></span>
+                    <input type="range" id="lp-bgblur" min="0" max="100" step="5" value="50" aria-label="Background blur">
+                </div>
+
+                <div class="lp-field"><span class="lp-label">Typography</span><div class="lp-chips" data-key="fontPreset"><button type="button" data-value="space" style="font-family:'Space Grotesk',sans-serif">Space Grotesk</button><button type="button" data-value="inter" style="font-family:'Inter',sans-serif">Inter</button><button type="button" data-value="mono" style="font-family:'JetBrains Mono',monospace">JetBrains Mono</button><button type="button" data-value="serif" style="font-family:Georgia,serif">Serif Editorial</button><button type="button" data-value="custom" id="lp-font-custom-chip" style="display:none;"></button></div>
+                    <div class="lp-row">
+                        <button type="button" class="lp-mini" id="lp-font-upload"><i class="fas fa-font"></i> Upload font file</button>
+                        <button type="button" class="lp-mini" id="lp-font-remove" style="display:none;"><i class="fas fa-times"></i> Remove</button>
+                        <input type="file" id="lp-font-input" accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2" class="lp-sr" tabindex="-1" aria-label="Upload custom font file">
+                    </div>
+                    <div class="lp-hint" id="lp-font-status" style="display:none;"></div>
+                    <div class="lp-hint">TTF, OTF, WOFF or WOFF2. Your font is remembered in this browser.</div></div>
+
+                <div class="lp-field">
+                    <span class="lp-label">Timing offset (preview only)</span>
+                    <div class="lp-stepper">
+                        <button type="button" class="lp-mini" id="lp-offset-minus" title="Lyrics earlier by 0.05s" aria-label="Minus 0.05 seconds">&minus;</button>
+                        <input type="number" id="lp-offset" value="0.00" min="-5" max="5" step="0.05" aria-label="Preview timing offset in seconds" style="width:84px; text-align:center; padding:6px 8px; font-size:12px; font-family:'JetBrains Mono',monospace; background:rgba(255,255,255,0.06); color:inherit; border:1px solid rgba(255,255,255,0.12); border-radius:6px;">
+                        <button type="button" class="lp-mini" id="lp-offset-plus" title="Lyrics later by 0.05s" aria-label="Plus 0.05 seconds">+</button>
+                        <span class="lp-hint">sec</span>
+                    </div>
+                </div>
+
+                <div class="lp-field">
+                    <span class="lp-label">Cover image</span>
+                    <div class="lp-hint">Source: <span id="lp-cover-status">None</span>. Auto-detected from the audio file&rsquo;s embedded tags (MP3, FLAC, M4A/MP4, OGG/Opus, WAV, AIFF), or upload your own.</div>
+                    <div class="lp-row">
+                        <button type="button" class="lp-mini" id="lp-cover-upload"><i class="fas fa-image"></i> Upload image</button>
+                        <button type="button" class="lp-mini" id="lp-cover-remove" style="display:none;"><i class="fas fa-times"></i> Remove</button>
+                        <input type="file" id="lp-cover-input" accept="image/*" class="lp-sr" tabindex="-1" aria-label="Upload cover image">
+                    </div>
+                </div>
+
+                <div class="lp-field">
+                    <button type="button" class="lp-mini" id="lp-reset"><i class="fas fa-undo"></i> Reset to defaults</button>
+                    <div class="lp-hint">Shortcuts: Space play/pause &middot; X stop &middot; &larr;/&rarr; seek 5s &middot; &uarr;/&darr; prev/next line &middot; Home/End first/last line &middot; PgUp/PgDn &plusmn;5 lines &middot; S settings &middot; V / Esc close</div>
+                </div>
+            </aside>
+        </div>
+    </div>
+
+    <!-- Local API Transcribe & Forced Align Modal (Cohere Transcribe 2, WhisperX, speech.cpp & audio.cpp) -->
+    <div class="modal-overlay" id="transcribe-modal" style="display:none">
+        <div class="modal-box tr-modal-box" role="dialog" aria-modal="true" aria-labelledby="tr-modal-title">
+            <div class="tr-modal-head">
+                <div class="tr-head-left">
+                    <h3 id="tr-modal-title"><i class="fas fa-microphone" style="color:var(--accent-text);"></i> Local API Transcribe</h3>
+                    <div class="tr-seg" role="tablist" aria-label="Transcription provider">
+                        <button type="button" class="tr-seg-btn active" id="tr-prov-cohere" role="tab" aria-selected="true">Cohere Transcribe 2</button>
+                        <button type="button" class="tr-seg-btn" id="tr-prov-whisperx" role="tab" aria-selected="false">WhisperX Local</button>
+                        <button type="button" class="tr-seg-btn" id="tr-prov-speechcpp" role="tab" aria-selected="false">speech.cpp</button>
+                        <button type="button" class="tr-seg-btn" id="tr-prov-audiocpp" role="tab" aria-selected="false">audio.cpp</button>
+                    </div>
+                </div>
+                <div class="tr-head-right">
+                    <button type="button" class="tr-health-pill" id="tr-health-pill" title="Click to check local API health">
+                        <span class="tr-dot busy" id="tr-health-dot"></span>
+                        <span class="tr-health-text" id="tr-health-text">Checking API...</span>
+                    </button>
+                    <button type="button" class="btn tr-btn-run-top" id="tr-btn-run-top" title="Run transcription / alignment with current settings (Ctrl+Enter)"><i class="fas fa-play"></i> <span id="tr-btn-run-top-label">Run Transcription</span></button>
+                    <button type="button" class="btn tr-btn-danger tr-btn-abort-top tr-hidden" id="tr-btn-abort-top" title="Abort active request"><i class="fas fa-stop"></i> Abort</button>
+                    <button type="button" class="icon-btn" id="tr-close-top" title="Close"><i class="fas fa-times"></i></button>
+                </div>
+            </div>
+
+            <div class="tr-modal-body">
+                <!-- Left Column: Connection, Audio, Parameters -->
+                <div class="tr-col">
+                    <!-- Connection & Model -->
+                    <section class="tr-card">
+                        <div class="tr-card-title">Connection &amp; Model</div>
+
+                        <!-- Cohere Connection -->
+                        <div id="tr-conn-cohere">
+                            <div class="tr-field" style="margin-bottom:8px;">
+                                <label for="tr-cohere-url">API Base URL</label>
+                                <input type="text" id="tr-cohere-url" class="tr-input tr-mono" value="http://127.0.0.1:8000" spellcheck="false" placeholder="http://127.0.0.1:8000">
+                            </div>
+                            <div class="tr-field" style="margin-bottom:8px;">
+                                <label for="tr-cohere-key">API Key <span style="font-weight:400; opacity:0.7;">(optional X-API-Key)</span></label>
+                                <input type="password" id="tr-cohere-key" class="tr-input tr-mono" placeholder="Leave blank if auth is disabled" autocomplete="new-password" spellcheck="false">
+                                <div class="tr-hint" style="margin-top:4px;">Key is not saved in browser storage.</div>
+                            </div>
+                            <div class="tr-field">
+                                <label for="tr-cohere-model">Model (POST /models/switch)</label>
+                                <div class="tr-row-inline">
+                                    <select id="tr-cohere-model" class="tr-select">
+                                        <option value="CohereLabs/cohere-transcribe-2.0-nano">cohere-transcribe-2.0-nano (450M · Fast)</option>
+                                        <option value="CohereLabs/cohere-transcribe-2.0">cohere-transcribe-2.0 (2B · Accurate)</option>
+                                    </select>
+                                    <button type="button" class="btn tr-btn-sm" id="tr-cohere-switch">Switch</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- WhisperX Connection -->
+                        <div id="tr-conn-whisperx" class="tr-hidden">
+                            <div class="tr-field" style="margin-bottom:8px;">
+                                <label for="tr-wx-url">API Base URL</label>
+                                <input type="text" id="tr-wx-url" class="tr-input tr-mono" value="http://127.0.0.1:8765" spellcheck="false" placeholder="http://127.0.0.1:8765">
+                            </div>
+                            <div class="tr-row-2">
+                                <div class="tr-field">
+                                    <label for="tr-wx-apimode">API Version</label>
+                                    <select id="tr-wx-apimode" class="tr-select">
+                                        <option value="v2">v2 · Async (progress)</option>
+                                        <option value="v1">v1 · Sync (OpenAI)</option>
+                                    </select>
+                                </div>
+                                <div class="tr-field">
+                                    <label for="tr-wx-model">Whisper Model</label>
+                                    <select id="tr-wx-model" class="tr-select">
+                                        <option value="tiny">tiny</option>
+                                        <option value="base">base</option>
+                                        <option value="small" selected>small</option>
+                                        <option value="medium">medium</option>
+                                        <option value="large-v2">large-v2</option>
+                                        <option value="large-v3">large-v3</option>
+                                        <option value="turbo">turbo</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- speech.cpp Connection -->
+                        <div id="tr-conn-speechcpp" class="tr-hidden">
+                            <div class="tr-field" style="margin-bottom:8px;">
+                                <label for="tr-sc-url">API Base URL <span style="font-weight:400; opacity:0.7;">(speech serve)</span></label>
+                                <input type="text" id="tr-sc-url" class="tr-input tr-mono" value="http://127.0.0.1:8080" spellcheck="false" placeholder="http://127.0.0.1:8080">
+                            </div>
+                            <div class="tr-field" style="margin-bottom:8px;">
+                                <label for="tr-sc-key">API Key <span style="font-weight:400; opacity:0.7;">(optional Bearer for proxy)</span></label>
+                                <input type="password" id="tr-sc-key" class="tr-input tr-mono" placeholder="Leave blank for local speech serve" autocomplete="new-password" spellcheck="false">
+                                <div class="tr-hint" style="margin-top:4px;">Key is not saved in browser storage.</div>
+                            </div>
+                            <div class="tr-field">
+                                <label for="tr-sc-model">Recognition Model <span style="font-weight:400; opacity:0.7;">(GET /v1/models)</span></label>
+                                <div class="tr-row-inline">
+                                    <select id="tr-sc-model" class="tr-select">
+                                        <option value="">Auto (server active model)</option>
+                                    </select>
+                                    <button type="button" class="btn tr-btn-sm" id="tr-sc-refresh" title="Refresh active models from /v1/models" aria-label="Refresh speech.cpp models"><i class="fas fa-sync-alt"></i></button>
+                                </div>
+                                <div class="tr-server-info tr-hidden" id="tr-sc-server-info"></div>
+                                <div class="tr-cmd-box" style="margin-top:6px;">
+                                    <div class="tr-cmd-head">
+                                        <span>Start server (with CORS):</span>
+                                        <button type="button" class="tr-cmd-copy" id="tr-sc-copy-cmd" title="Copy speech serve command" aria-label="Copy speech serve command"><i class="fas fa-copy"></i> Copy</button>
+                                    </div>
+                                    <code class="tr-cmd-code" id="tr-sc-cmd">speech serve cohere-transcribe-2.0-nano silero-vad --cors-origin "*"</code>
+                                </div>
+                                <div class="tr-hint" id="tr-sc-https-note" style="margin-top:5px;">
+                                    <b>HTTPS → local HTTP:</b> use <code class="tr-code-inline">127.0.0.1</code>, allow browser <b>Local network</b> prompt (Chrome/Edge), disable <b>Brave Shields</b> (Safari blocks HTTP on HTTPS).
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- audio.cpp Connection -->
+                        <div id="tr-conn-audiocpp" class="tr-hidden">
+                            <div class="tr-field" style="margin-bottom:8px;">
+                                <label for="tr-ac-url">API Base URL <span style="font-weight:400; opacity:0.7;">(audiocpp_server)</span></label>
+                                <input type="text" id="tr-ac-url" class="tr-input tr-mono" value="http://127.0.0.1:8080" spellcheck="false" placeholder="http://127.0.0.1:8080">
+                            </div>
+                            <div class="tr-field" style="margin-bottom:8px;">
+                                <label for="tr-ac-key">API Key <span style="font-weight:400; opacity:0.7;">(optional Bearer token)</span></label>
+                                <input type="password" id="tr-ac-key" class="tr-input tr-mono" placeholder="Leave blank if auth is disabled" autocomplete="new-password" spellcheck="false">
+                                <div class="tr-hint" style="margin-top:4px;">Key is not saved in browser storage.</div>
+                            </div>
+                            <div class="tr-field">
+                                <label for="tr-ac-model">ASR Model <span style="font-weight:400; opacity:0.7;">(GET /v1/models)</span></label>
+                                <div class="tr-row-inline">
+                                    <select id="tr-ac-model" class="tr-select">
+                                        <option value="">Auto (first ASR model)</option>
+                                    </select>
+                                    <button type="button" class="btn tr-btn-sm" id="tr-ac-refresh" title="Refresh configured models from /v1/models" aria-label="Refresh audio.cpp models"><i class="fas fa-sync-alt"></i></button>
+                                </div>
+                                <div class="tr-server-info tr-hidden" id="tr-ac-server-info"></div>
+                                <div class="tr-cmd-box" style="margin-top:6px;">
+                                    <div class="tr-cmd-head">
+                                        <span>Start server (set <code class="tr-code-inline">"cors_origins": "*"</code> in config):</span>
+                                        <button type="button" class="tr-cmd-copy" id="tr-ac-copy-cmd" title="Copy audiocpp_server command" aria-label="Copy audiocpp_server command"><i class="fas fa-copy"></i> Copy</button>
+                                    </div>
+                                    <code class="tr-cmd-code" id="tr-ac-cmd">audiocpp_server.exe --config server.json</code>
+                                </div>
+                                <div class="tr-hint" id="tr-ac-https-note" style="margin-top:5px;">
+                                    <b>HTTPS → local HTTP:</b> use <code class="tr-code-inline">127.0.0.1</code>, allow browser <b>Local network</b> prompt (Chrome/Edge), disable <b>Brave Shields</b> (Safari blocks HTTP on HTTPS).
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Audio Source -->
+                    <section class="tr-card">
+                        <div class="tr-card-title">Audio Input</div>
+                        <input type="file" id="tr-audio-input" class="tr-hidden" accept="audio/*,video/*,.wav,.m4a,.mp3,.flac,.ogg,.opus,.aac,.aif,.aiff,.mp4,.mkv,.mov,.webm,.avi" aria-label="Select audio file for transcription">
+                        <div class="tr-audio-active tr-hidden" id="tr-audio-active">
+                            <div class="tr-audio-meta">
+                                <div class="tr-audio-name" id="tr-audio-name">—</div>
+                                <div class="tr-audio-sub" id="tr-audio-sub">—</div>
+                            </div>
+                            <div class="tr-audio-btns">
+                                <button type="button" class="btn tr-btn-sm tr-btn-load-ed tr-hidden" id="tr-btn-load-audio-editor" title="Load this audio / recording into the editor (replaces currently loaded audio)"><i class="fas fa-arrow-up-from-bracket"></i> To Editor</button>
+                                <button type="button" class="btn tr-btn-sm tr-hidden" id="tr-btn-clear-audio">Use Editor</button>
+                            </div>
+                        </div>
+                        <div class="tr-dropzone" id="tr-dropzone" role="button" tabindex="0">
+                            <div class="tr-dropzone-main">Drop audio/video file here or click to browse</div>
+                            <div class="tr-dropzone-sub">Uses loaded editor audio automatically when available</div>
+                        </div>
+                        <div class="tr-mic-controls" id="tr-mic-controls">
+                            <div class="tr-row-inline">
+                                <select id="tr-mic-device" class="tr-select tr-mic-select" title="Select microphone input" aria-label="Microphone input device">
+                                    <option value="">Default microphone</option>
+                                </select>
+                                <button type="button" class="btn tr-btn-sm tr-mic-refresh" id="tr-mic-refresh" title="Refresh microphone devices" aria-label="Refresh microphone devices"><i class="fas fa-sync-alt"></i></button>
+                            </div>
+                            <button type="button" class="tr-mic-btn" id="tr-mic-btn" aria-label="Record from microphone">
+                                <span class="tr-mic-dot" aria-hidden="true"></span>
+                                <i class="fas fa-microphone tr-mic-icon" aria-hidden="true"></i>
+                                <span id="tr-mic-label">Record from Microphone</span>
+                            </button>
+                            <div class="tr-mic-status" id="tr-mic-status" role="status" aria-live="polite"></div>
+                        </div>
+                        <audio id="tr-audio-player" class="tr-audio-player tr-hidden" controls preload="metadata"></audio>
+                    </section>
+
+                    <!-- Provider Parameters -->
+                    <section class="tr-card">
+                        <!-- Cohere Params -->
+                        <div id="tr-params-cohere" style="display:flex; flex-direction:column; gap:10px;">
+                            <div class="tr-seg tr-seg-full" role="tablist">
+                                <button type="button" class="tr-seg-btn active" id="tr-tab-transcribe" role="tab" aria-selected="true">Transcribe</button>
+                                <button type="button" class="tr-seg-btn" id="tr-tab-align" role="tab" aria-selected="false">Forced Align</button>
+                            </div>
+                            <div class="tr-row-2">
+                                <div class="tr-field">
+                                    <label for="tr-cohere-lang">Language</label>
+                                    <select id="tr-cohere-lang" class="tr-select">
+                                        <option value="auto">Auto-detect (14)</option>
+                                        <option value="en">English (en)</option>
+                                        <option value="ja">Japanese (ja)</option>
+                                        <option value="ko">Korean (ko)</option>
+                                        <option value="zh">Mandarin (zh)</option>
+                                        <option value="vi">Vietnamese (vi)</option>
+                                        <option value="ar">Arabic (ar)</option>
+                                        <option value="de">German (de)</option>
+                                        <option value="fr">French (fr)</option>
+                                        <option value="es">Spanish (es)</option>
+                                        <option value="it">Italian (it)</option>
+                                        <option value="pt">Portuguese (pt)</option>
+                                        <option value="nl">Dutch (nl)</option>
+                                        <option value="pl">Polish (pl)</option>
+                                        <option value="el">Greek (el)</option>
+                                    </select>
+                                </div>
+                                <div class="tr-field">
+                                    <label for="tr-cohere-res">Resolution</label>
+                                    <select id="tr-cohere-res" class="tr-select">
+                                        <option value="10ms">10 ms (High)</option>
+                                        <option value="80ms">80 ms (Fast)</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div id="tr-cohere-trans-panel" style="display:flex; flex-direction:column; gap:9px;">
+                                <div class="tr-field">
+                                    <label for="tr-cohere-mode">Transcript Mode</label>
+                                    <select id="tr-cohere-mode" class="tr-select">
+                                        <option value="verbatim">verbatim</option>
+                                        <option value="clean">clean</option>
+                                    </select>
+                                </div>
+                                <div class="tr-checks">
+                                    <label class="tr-check"><input type="checkbox" id="tr-cohere-words" checked> word_timestamps</label>
+                                    <label class="tr-check"><input type="checkbox" id="tr-cohere-punc" checked> punctuation</label>
+                                </div>
+                                <details class="tr-details">
+                                    <summary>Advanced Generation Parameters</summary>
+                                    <div class="tr-row-2" style="margin-bottom:8px;">
+                                        <div class="tr-field">
+                                            <label for="tr-cohere-maxtok">max_new_tokens</label>
+                                            <input type="number" id="tr-cohere-maxtok" class="tr-input tr-mono" value="512" min="32" max="4096" step="32">
+                                        </div>
+                                        <div class="tr-field">
+                                            <label for="tr-cohere-beams">num_beams</label>
+                                            <input type="number" id="tr-cohere-beams" class="tr-input tr-mono" value="1" min="1" max="8" step="1">
+                                        </div>
+                                    </div>
+                                    <div class="tr-row-2">
+                                        <div class="tr-field">
+                                            <label for="tr-cohere-temp">temperature</label>
+                                            <input type="number" id="tr-cohere-temp" class="tr-input tr-mono" value="0" min="0" max="1.5" step="0.1">
+                                        </div>
+                                        <div class="tr-field">
+                                            <label for="tr-cohere-rep">repetition_penalty</label>
+                                            <input type="number" id="tr-cohere-rep" class="tr-input tr-mono" value="1.0" min="0.8" max="2.0" step="0.05">
+                                        </div>
+                                    </div>
+                                </details>
+                            </div>
+
+                            <div id="tr-cohere-align-panel" class="tr-hidden">
+                                <div class="tr-field">
+                                    <label for="tr-align-text">
+                                        <span>Reference Lyrics (line breaks kept)</span>
+                                        <span id="tr-align-stats" class="tr-mono" style="font-size:10.5px;">0 lines · 0 words</span>
+                                    </label>
+                                    <textarea id="tr-align-text" class="tr-textarea" placeholder="Paste exact lyrics or transcript text here..."></textarea>
+                                    <div style="display:flex; justify-content:flex-end; margin-top:4px;">
+                                        <button type="button" class="btn tr-btn-sm" id="tr-btn-fill-lyrics"><i class="fas fa-copy"></i> Fill from Editor</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- WhisperX Params -->
+                        <div id="tr-params-whisperx" class="tr-hidden" style="display:flex; flex-direction:column; gap:9px;">
+                            <div class="tr-row-2">
+                                <div class="tr-field">
+                                    <label for="tr-wx-task">Task Mode</label>
+                                    <select id="tr-wx-task" class="tr-select">
+                                        <option value="transcribe">Transcribe (original)</option>
+                                        <option value="translate">Translate (to English)</option>
+                                    </select>
+                                </div>
+                                <div class="tr-field">
+                                    <label for="tr-wx-lang">Language</label>
+                                    <select id="tr-wx-lang" class="tr-select">
+                                        <option value="auto">Auto detect</option>
+                                        <option value="id">Indonesian (id)</option>
+                                        <option value="en">English (en)</option>
+                                        <option value="ja">Japanese (ja)</option>
+                                        <option value="zh">Chinese (zh)</option>
+                                        <option value="ko">Korean (ko)</option>
+                                        <option value="ms">Malay (ms)</option>
+                                        <option value="th">Thai (th)</option>
+                                        <option value="vi">Vietnamese (vi)</option>
+                                        <option value="ar">Arabic (ar)</option>
+                                        <option value="de">German (de)</option>
+                                        <option value="es">Spanish (es)</option>
+                                        <option value="fr">French (fr)</option>
+                                        <option value="pt">Portuguese (pt)</option>
+                                        <option value="ru">Russian (ru)</option>
+                                        <option value="it">Italian (it)</option>
+                                        <option value="hi">Hindi (hi)</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="tr-row-2">
+                                <div class="tr-field">
+                                    <label for="tr-wx-device">Device</label>
+                                    <select id="tr-wx-device" class="tr-select">
+                                        <option value="auto">Auto</option>
+                                        <option value="cuda">CUDA</option>
+                                        <option value="cpu">CPU</option>
+                                    </select>
+                                </div>
+                                <div class="tr-field">
+                                    <label for="tr-wx-compute">Precision</label>
+                                    <select id="tr-wx-compute" class="tr-select">
+                                        <option value="auto">Auto</option>
+                                        <option value="int8">INT8</option>
+                                        <option value="float16">FP16</option>
+                                        <option value="float32">FP32</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="tr-field">
+                                <label for="tr-wx-batch"><span>Batch Size</span><span id="tr-wx-batch-val" class="tr-mono" style="color:var(--accent-text);">4</span></label>
+                                <input type="range" id="tr-wx-batch" min="1" max="16" value="4" style="accent-color:var(--accent);">
+                            </div>
+                            <div class="tr-checks">
+                                <label class="tr-check"><input type="checkbox" id="tr-wx-align" checked> Word-level alignment</label>
+                                <label class="tr-check"><input type="checkbox" id="tr-wx-fallback" checked> Auto fallback to Small</label>
+                                <label class="tr-check"><input type="checkbox" id="tr-wx-diarize"> Speaker diarization</label>
+                            </div>
+                            <div id="tr-wx-token-box" class="tr-details tr-hidden">
+                                <div class="tr-field" style="margin-bottom:8px;">
+                                    <label for="tr-wx-hftoken">Hugging Face Read Token</label>
+                                    <input type="password" id="tr-wx-hftoken" class="tr-input tr-mono" placeholder="hf_…" autocomplete="new-password">
+                                </div>
+                                <div class="tr-row-2">
+                                    <div class="tr-field">
+                                        <label for="tr-wx-minspk">Min Speakers</label>
+                                        <input type="number" id="tr-wx-minspk" class="tr-input tr-mono" min="0" max="30" value="0">
+                                    </div>
+                                    <div class="tr-field">
+                                        <label for="tr-wx-maxspk">Max Speakers</label>
+                                        <input type="number" id="tr-wx-maxspk" class="tr-input tr-mono" min="0" max="30" value="0">
+                                    </div>
+                                </div>
+                                <div class="tr-hint" style="margin-top:6px;">Token is not saved in browser storage.</div>
+                            </div>
+                        </div>
+
+                        <!-- speech.cpp Params -->
+                        <div id="tr-params-speechcpp" class="tr-hidden" style="display:flex; flex-direction:column; gap:9px;">
+                            <div class="tr-row-2">
+                                <div class="tr-field">
+                                    <label for="tr-sc-lang">Language</label>
+                                    <select id="tr-sc-lang" class="tr-select">
+                                        <option value="auto">Auto-detect</option>
+                                        <option value="en">English (en)</option>
+                                        <option value="ja">Japanese (ja)</option>
+                                        <option value="zh">Chinese (zh)</option>
+                                        <option value="yue">Cantonese (yue)</option>
+                                        <option value="ko">Korean (ko)</option>
+                                        <option value="id">Indonesian (id)</option>
+                                        <option value="ms">Malay (ms)</option>
+                                        <option value="th">Thai (th)</option>
+                                        <option value="vi">Vietnamese (vi)</option>
+                                        <option value="fil">Filipino (fil)</option>
+                                        <option value="ar">Arabic (ar)</option>
+                                        <option value="hi">Hindi (hi)</option>
+                                        <option value="fa">Persian (fa)</option>
+                                        <option value="tr">Turkish (tr)</option>
+                                        <option value="ru">Russian (ru)</option>
+                                        <option value="uk">Ukrainian (uk)</option>
+                                        <option value="de">German (de)</option>
+                                        <option value="fr">French (fr)</option>
+                                        <option value="es">Spanish (es)</option>
+                                        <option value="pt">Portuguese (pt)</option>
+                                        <option value="it">Italian (it)</option>
+                                        <option value="nl">Dutch (nl)</option>
+                                        <option value="pl">Polish (pl)</option>
+                                        <option value="cs">Czech (cs)</option>
+                                        <option value="sv">Swedish (sv)</option>
+                                        <option value="da">Danish (da)</option>
+                                        <option value="fi">Finnish (fi)</option>
+                                        <option value="el">Greek (el)</option>
+                                        <option value="ro">Romanian (ro)</option>
+                                        <option value="hu">Hungarian (hu)</option>
+                                        <option value="bg">Bulgarian (bg)</option>
+                                        <option value="hr">Croatian (hr)</option>
+                                        <option value="sk">Slovak (sk)</option>
+                                        <option value="sl">Slovenian (sl)</option>
+                                        <option value="lt">Lithuanian (lt)</option>
+                                        <option value="lv">Latvian (lv)</option>
+                                        <option value="et">Estonian (et)</option>
+                                        <option value="mk">Macedonian (mk)</option>
+                                    </select>
+                                </div>
+                                <div class="tr-field">
+                                    <label for="tr-sc-vad">VAD Chunking</label>
+                                    <select id="tr-sc-vad" class="tr-select" title="chunking_strategy: transcribe speech regions using a loaded detection model (e.g. silero-vad)">
+                                        <option value="auto_detect">Auto (use VAD if loaded)</option>
+                                        <option value="auto">server_vad (default)</option>
+                                        <option value="server_vad">server_vad (custom)</option>
+                                        <option value="off">Off (whole audio)</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div id="tr-sc-vad-box" class="tr-details tr-hidden">
+                                <div class="tr-row-2" style="margin-bottom:8px;">
+                                    <div class="tr-field">
+                                        <label for="tr-sc-vad-thresh">threshold (0–1)</label>
+                                        <input type="number" id="tr-sc-vad-thresh" class="tr-input tr-mono" min="0.05" max="0.95" step="0.05" value="0.5">
+                                    </div>
+                                    <div class="tr-field">
+                                        <label for="tr-sc-vad-pad">prefix_padding_ms</label>
+                                        <input type="number" id="tr-sc-vad-pad" class="tr-input tr-mono" min="0" max="2000" step="50" value="300">
+                                    </div>
+                                </div>
+                                <div class="tr-field">
+                                    <label for="tr-sc-vad-sil">silence_duration_ms</label>
+                                    <input type="number" id="tr-sc-vad-sil" class="tr-input tr-mono" min="100" max="5000" step="50" value="500">
+                                </div>
+                            </div>
+
+                            <div class="tr-row-2">
+                                <div class="tr-field">
+                                    <label for="tr-sc-tmode">Transcript Mode</label>
+                                    <select id="tr-sc-tmode" class="tr-select" title="Supported by Cohere Transcribe (verbatim / clean) and Haas v1.5 (verbatim / intended)">
+                                        <option value="">Model default</option>
+                                        <option value="verbatim">verbatim</option>
+                                        <option value="clean">clean (Cohere)</option>
+                                        <option value="intended">intended (Haas v1.5)</option>
+                                    </select>
+                                </div>
+                                <div class="tr-field">
+                                    <label for="tr-sc-decoding">Decoding</label>
+                                    <select id="tr-sc-decoding" class="tr-select" title="Supported by ReazonSpeech v2 (beam / greedy)">
+                                        <option value="">Model default</option>
+                                        <option value="beam">beam</option>
+                                        <option value="greedy">greedy (faster)</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="tr-checks">
+                                <label class="tr-check" title="Request word and segment timestamps via verbose_json (automatically falls back when the loaded model is untimed, e.g. Qwen3-ASR)"><input type="checkbox" id="tr-sc-timestamps" checked> Word &amp; segment timestamps</label>
+                                <label class="tr-check" title="Request speaker labels (A, B, ...) via diarized_json (requires nemotron-3-diarization + silero-vad, or nemotron-3.5-transcribe)"><input type="checkbox" id="tr-sc-diarize"> Speaker diarization</label>
+                            </div>
+
+                            <details class="tr-details">
+                                <summary>Advanced Options (Prompt, Noise Reduction, Keywords)</summary>
+                                <div class="tr-field" style="margin-bottom:8px;">
+                                    <label for="tr-sc-prompt">Prompt <span style="font-weight:400; opacity:0.7;">(Qwen3-ASR, Nemotron, ZONOS3)</span></label>
+                                    <input type="text" id="tr-sc-prompt" class="tr-input" placeholder="Names, terms, or song context...">
+                                </div>
+                                <div class="tr-field" style="margin-bottom:8px;">
+                                    <label for="tr-sc-noise">Noise Reduction <span style="font-weight:400; opacity:0.7;">(requires re-use model)</span></label>
+                                    <select id="tr-sc-noise" class="tr-select">
+                                        <option value="">Off</option>
+                                        <option value="near_field">near_field</option>
+                                        <option value="far_field">far_field</option>
+                                    </select>
+                                </div>
+                                <div class="tr-field">
+                                    <label for="tr-sc-keywords">Custom Keywords <span style="font-weight:400; opacity:0.7;">(Haas, one per line; disables timestamps)</span></label>
+                                    <textarea id="tr-sc-keywords" class="tr-textarea tr-mono" rows="2" style="min-height:56px; font-size:11.5px;" placeholder="Haas=ハース,ハウス"></textarea>
+                                </div>
+                            </details>
+                            <div class="tr-hint">Non-WAV audio (MP3, FLAC, M4A, OGG…) and files &gt;24 MB are automatically converted to 16-bit mono WAV in your browser.</div>
+                        </div>
+
+                        <!-- audio.cpp Params -->
+                        <div id="tr-params-audiocpp" class="tr-hidden" style="display:flex; flex-direction:column; gap:9px;">
+                            <div class="tr-seg tr-seg-full" role="tablist">
+                                <button type="button" class="tr-seg-btn active" id="tr-ac-tab-transcribe" role="tab" aria-selected="true">Transcribe</button>
+                                <button type="button" class="tr-seg-btn" id="tr-ac-tab-align" role="tab" aria-selected="false">Forced Align</button>
+                            </div>
+                            <div class="tr-field">
+                                <label for="tr-ac-lang">Language <span id="tr-ac-lang-hint" class="tr-hidden" style="font-weight:400; opacity:0.7;">(required for align)</span></label>
+                                <select id="tr-ac-lang" class="tr-select">
+                                    <option value="auto">Auto-detect</option>
+                                    <option value="en">English (en)</option>
+                                    <option value="ja">Japanese (ja)</option>
+                                    <option value="zh">Chinese (zh)</option>
+                                    <option value="yue">Cantonese (yue)</option>
+                                    <option value="ko">Korean (ko)</option>
+                                    <option value="id">Indonesian (id)</option>
+                                    <option value="ms">Malay (ms)</option>
+                                    <option value="th">Thai (th)</option>
+                                    <option value="vi">Vietnamese (vi)</option>
+                                    <option value="fil">Filipino (fil)</option>
+                                    <option value="ar">Arabic (ar)</option>
+                                    <option value="hi">Hindi (hi)</option>
+                                    <option value="fa">Persian (fa)</option>
+                                    <option value="tr">Turkish (tr)</option>
+                                    <option value="ru">Russian (ru)</option>
+                                    <option value="uk">Ukrainian (uk)</option>
+                                    <option value="de">German (de)</option>
+                                    <option value="fr">French (fr)</option>
+                                    <option value="es">Spanish (es)</option>
+                                    <option value="pt">Portuguese (pt)</option>
+                                    <option value="it">Italian (it)</option>
+                                    <option value="nl">Dutch (nl)</option>
+                                    <option value="pl">Polish (pl)</option>
+                                    <option value="cs">Czech (cs)</option>
+                                    <option value="sv">Swedish (sv)</option>
+                                    <option value="da">Danish (da)</option>
+                                    <option value="fi">Finnish (fi)</option>
+                                    <option value="el">Greek (el)</option>
+                                    <option value="ro">Romanian (ro)</option>
+                                    <option value="hu">Hungarian (hu)</option>
+                                    <option value="bg">Bulgarian (bg)</option>
+                                    <option value="hr">Croatian (hr)</option>
+                                    <option value="sk">Slovak (sk)</option>
+                                    <option value="sl">Slovenian (sl)</option>
+                                    <option value="lt">Lithuanian (lt)</option>
+                                    <option value="lv">Latvian (lv)</option>
+                                    <option value="et">Estonian (et)</option>
+                                    <option value="mk">Macedonian (mk)</option>
+                                </select>
+                            </div>
+                            <div id="tr-ac-trans-panel" style="display:flex; flex-direction:column; gap:9px;">
+                                <div class="tr-field">
+                                    <label for="tr-ac-chunk-sec">Chunk Length <span style="font-weight:400; opacity:0.7;">(quiet-frame split)</span></label>
+                                    <select id="tr-ac-chunk-sec" class="tr-select" title="Split long audio at quiet frames before uploading to avoid encoder limits like Qwen3 max_source_positions (~110s per pass)">
+                                        <option value="0">Auto (only &gt;24 MB)</option>
+                                        <option value="25">25s</option>
+                                        <option value="30">30s</option>
+                                        <option value="60">60s</option>
+                                        <option value="90">90s (Qwen3 safe)</option>
+                                        <option value="120">120s (2 min)</option>
+                                        <option value="300">300s (5 min)</option>
+                                    </select>
+                                </div>
+                                <div class="tr-checks">
+                                    <label class="tr-check" title="Calls POST /v1/audio/transcriptions/details with options={&quot;return_timestamps&quot;:true} to preserve words, segments, and speaker_turns (falls back to /v1/audio/transcriptions if unavailable)"><input type="checkbox" id="tr-ac-timestamps" checked> Word &amp; segment timestamps</label>
+                                </div>
+                                <div class="tr-field">
+                                    <label for="tr-ac-prompt">Prompt <span style="font-weight:400; opacity:0.7;">(optional context)</span></label>
+                                    <input type="text" id="tr-ac-prompt" class="tr-input" placeholder="Names, terms, or song context...">
+                                </div>
+                                <div class="tr-hint">Uses <code class="tr-code-inline">/v1/audio/transcriptions/details</code> for word timestamps &amp; speaker turns (falls back to <code class="tr-code-inline">/v1/audio/transcriptions</code>). Non-WAV audio and files &gt;24 MB are converted to 16-bit mono WAV automatically.</div>
+                            </div>
+                            <div id="tr-ac-align-panel" class="tr-hidden">
+                                <div class="tr-checks" style="margin-bottom:8px;">
+                                    <label class="tr-check" title="Use timed editor lines (selected lines, or all if none selected) and automatically slice audio into ≤ 90s batches for POST /v1/audio/alignments (avoids Qwen3's ~110s max_source_positions limit)"><input type="checkbox" id="tr-ac-align-batched"> Align timed editor lines in ≤ 90s batches</label>
+                                </div>
+                                <div class="tr-field">
+                                    <label for="tr-ac-align-text">
+                                        <span>Reference Lyrics (line breaks kept)</span>
+                                        <span id="tr-ac-align-stats" class="tr-mono" style="font-size:10.5px;">0 lines · 0 words</span>
+                                    </label>
+                                    <textarea id="tr-ac-align-text" class="tr-textarea" placeholder="Paste exact lyrics or transcript text here..."></textarea>
+                                    <div style="display:flex; justify-content:flex-end; margin-top:4px;">
+                                        <button type="button" class="btn tr-btn-sm" id="tr-ac-btn-fill-lyrics"><i class="fas fa-copy"></i> Fill from Editor</button>
+                                    </div>
+                                </div>
+                                <div class="tr-hint" style="margin-top:6px;">Calls <code class="tr-code-inline">POST /v1/audio/alignments</code> (e.g. <code class="tr-code-inline">qwen3_forced_aligner</code>). Select a specific <b>Language</b> (not Auto-detect). Single unbatched clips on Qwen3 are capped at ~110s (<code class="tr-code-inline">max_source_positions</code>) — enable batch mode above when your editor already has line timings (e.g. from <code class="tr-code-inline">.lrc</code>).</div>
+                            </div>
+                            <details class="tr-details">
+                                <summary>Advanced Request Options (JSON)</summary>
+                                <div class="tr-field">
+                                    <label for="tr-ac-options-json">Extra <code class="tr-code-inline">options</code> JSON <span style="font-weight:400; opacity:0.7;">(model-specific, optional)</span></label>
+                                    <textarea id="tr-ac-options-json" class="tr-textarea tr-mono" rows="2" style="min-height:52px; font-size:11.5px;" spellcheck="false" placeholder='{"beam_size": 4, "temperature": 0}'></textarea>
+                                    <div class="tr-hint" style="margin-top:4px;">Merged into the multipart <code class="tr-code-inline">options</code> field for <code class="tr-code-inline">/v1/audio/transcriptions/details</code> and <code class="tr-code-inline">/v1/audio/alignments</code>.</div>
+                                </div>
+                            </details>
+                        </div>
+
+                        <!-- Actions & Progress -->
+                        <div class="tr-actions">
+                            <button type="button" class="btn btn-run" id="tr-btn-run">Run Transcription</button>
+                            <button type="button" class="btn tr-btn-danger" id="tr-btn-abort" disabled>Abort</button>
+                        </div>
+                        <div class="tr-progress-wrap tr-hidden" id="tr-progress-wrap">
+                            <div class="tr-progress-track">
+                                <div class="tr-progress-bar" id="tr-progress-bar"></div>
+                            </div>
+                        </div>
+                        <div class="tr-status-line" id="tr-status-line">
+                            <span id="tr-status-text">Ready. Press Ctrl+Enter to run.</span>
+                            <span class="tr-mono" id="tr-elapsed" style="font-size:11px; flex-shrink:0;"></span>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- Right Column: Line Break Rules, Stats, Preview -->
+                <div class="tr-col">
+                    <section class="tr-card" style="flex:1;">
+                        <div class="tr-stats tr-hidden" id="tr-stats">
+                            <span>Provider: <b id="tr-st-provider">—</b></span>
+                            <span>Model: <b id="tr-st-model" class="tr-mono">—</b></span>
+                            <span>Lang: <b id="tr-st-lang">—</b></span>
+                            <span>Words: <b id="tr-st-words">0</b></span>
+                            <span>Lines: <b id="tr-st-lines">—</b></span>
+                            <span>Time: <b id="tr-st-time">—</b></span>
+                        </div>
+
+                        <div id="tr-warnings" style="display:flex; flex-direction:column; gap:6px;"></div>
+
+                        <!-- Line Break Controls -->
+                        <div class="tr-lb-bar">
+                            <div class="tr-card-title" style="margin:0;">
+                                <span>Line Formatting (before loading to editor)</span>
+                                <label class="tr-check tr-hidden" id="tr-wx-keep-seg-wrap" style="font-size:11px; text-transform:none; letter-spacing:0;">
+                                    <input type="checkbox" id="tr-wx-keep-seg"> Keep WhisperX segments
+                                </label>
+                                <label class="tr-check tr-hidden" id="tr-sc-keep-seg-wrap" style="font-size:11px; text-transform:none; letter-spacing:0;">
+                                    <input type="checkbox" id="tr-sc-keep-seg"> Keep speech.cpp segments
+                                </label>
+                                <label class="tr-check tr-hidden" id="tr-ac-keep-seg-wrap" style="font-size:11px; text-transform:none; letter-spacing:0;">
+                                    <input type="checkbox" id="tr-ac-keep-seg"> Keep audio.cpp segments
+                                </label>
+                            </div>
+                            <div class="tr-lb-controls">
+                                <label class="tr-lb-opt">
+                                    Line Pause
+                                    <input type="range" id="tr-lb-pause" min="0.2" max="2.0" step="0.1" value="0.6">
+                                    <span id="tr-lb-pause-val" class="tr-lb-val">0.6s</span>
+                                </label>
+                                <div class="tr-lb-opt">
+                                    <label for="tr-lb-maxw">Max Words / Line</label>
+                                    <span class="tr-num-spinner">
+                                        <input type="number" id="tr-lb-maxw" min="2" max="40" step="1" value="10">
+                                        <span class="tr-spin-btns">
+                                            <button type="button" class="tr-spin-btn" id="tr-lb-maxw-inc" title="Increase Max Words / Line" aria-label="Increase Max Words per Line"><i class="fas fa-chevron-up"></i></button>
+                                            <button type="button" class="tr-spin-btn" id="tr-lb-maxw-dec" title="Decrease Max Words / Line" aria-label="Decrease Max Words per Line"><i class="fas fa-chevron-down"></i></button>
+                                        </span>
+                                    </span>
+                                </div>
+                                <label class="tr-lb-opt" title="New line after a word ending in . ! ? … 。！？">
+                                    <input type="checkbox" id="tr-lb-dot"> Break at "."
+                                </label>
+                                <label class="tr-lb-opt" title="New line after a word ending in , ; : ，、；：">
+                                    <input type="checkbox" id="tr-lb-comma"> Break at ","
+                                </label>
+                                <span id="tr-lb-hint" class="tr-lb-hint"></span>
+                            </div>
+                        </div>
+
+                        <!-- Preview / Raw JSON Header -->
+                        <div class="tr-preview-header">
+                            <div class="tr-seg" role="tablist">
+                                <button type="button" class="tr-seg-btn active" id="tr-out-tab-preview" role="tab" aria-selected="true">Preview</button>
+                                <button type="button" class="tr-seg-btn" id="tr-out-tab-json" role="tab" aria-selected="false">Raw JSON</button>
+                            </div>
+                            <div class="tr-preview-tools">
+                                <button type="button" class="btn tr-btn-sm" id="tr-btn-import-json" title="Paste or load Raw JSON from Cohere Transcribe 2, WhisperX Local, or speech.cpp"><i class="fas fa-file-import"></i> Import JSON</button>
+                                <input type="text" id="tr-word-filter" class="tr-input" placeholder="Highlight word..." aria-label="Highlight word filter">
+                                <label class="tr-check" style="font-size:11.5px;"><input type="checkbox" id="tr-chk-autoscroll" checked> Auto-scroll</label>
+                                <label class="tr-check" style="font-size:11.5px;"><input type="checkbox" id="tr-chk-line-ts" checked> Line ts</label>
+                                <label class="tr-check" style="font-size:11.5px;"><input type="checkbox" id="tr-chk-word-ts"> Word ts</label>
+                            </div>
+                        </div>
+
+                        <div id="tr-out-view-preview">
+                            <div class="tr-preview-box show-line-ts" id="tr-preview-box">
+                                <div class="tr-empty">Configure your local API, select audio, and run transcription or forced alignment.<br>Adjust <b>Line Pause</b>, <b>Max Words / Line</b>, <b>Break at "."</b>, and <b>Break at ","</b> to preview lines before loading into the editor.</div>
+                            </div>
+                        </div>
+
+                        <div id="tr-out-view-json" class="tr-hidden">
+                            <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:6px;">
+                                <button type="button" class="btn tr-btn-sm" id="tr-btn-import-json-2"><i class="fas fa-file-import"></i> Import JSON</button>
+                                <button type="button" class="btn tr-btn-sm" id="tr-btn-copy-json"><i class="fas fa-copy"></i> Copy JSON</button>
+                            </div>
+                            <pre class="tr-code-pre" id="tr-json-out">{}</pre>
+                        </div>
+                    </section>
+                </div>
+            </div>
+
+            <div class="tr-modal-foot">
+                <div class="tr-replace-note" id="tr-replace-note">
+                    <i class="fas fa-info-circle"></i> Preview lines first, then load into the timeline.
+                </div>
+                <div class="tr-foot-btns">
+                    <button type="button" class="btn tr-btn-reset" id="tr-btn-reset" title="Reset Local API Transcribe settings to defaults"><i class="fas fa-undo"></i> Reset Defaults</button>
+                    <button type="button" class="btn" id="tr-btn-cancel-modal">Close</button>
+                    <button type="button" class="btn tr-apply-both-btn tr-hidden" id="tr-btn-apply-both" disabled title="Load this audio / microphone recording AND the transcription result into the editor"><i class="fas fa-layer-group"></i> Load Mic + Result</button>
+                    <button type="button" class="btn tr-apply-btn" id="tr-btn-apply" disabled><i class="fas fa-file-import"></i> Load into Editor</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Standalone Line Break & Pause Formatter Modal -->
+    <div class="modal-overlay" id="linebreak-modal" style="display:none">
+        <div class="modal-box lb-modal-box" role="dialog" aria-modal="true" aria-labelledby="lb-modal-title">
+            <div class="tr-modal-head">
+                <div class="tr-head-left">
+                    <h3 id="lb-modal-title"><i class="fas fa-text-height" style="color:var(--accent-text);"></i> Line Break &amp; Pause Formatter</h3>
+                </div>
+                <button type="button" class="icon-btn" id="lb-close-top" title="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="lb-modal-body">
+                <div class="lb-grid">
+                    <div class="tr-field">
+                        <label for="lb-pause"><span>Line Pause</span><span id="lb-pause-val" class="tr-lb-val">0.6s</span></label>
+                        <div class="lb-range-row">
+                            <input type="range" id="lb-pause" min="0.2" max="2.0" step="0.1" value="0.6">
+                        </div>
+                    </div>
+                    <div class="tr-field">
+                        <label for="lb-maxw">Max Words / Line</label>
+                        <div class="tr-num-spinner tr-num-spinner-full">
+                            <input type="number" id="lb-maxw" class="tr-input tr-mono" min="2" max="40" step="1" value="10">
+                            <div class="tr-spin-btns">
+                                <button type="button" class="tr-spin-btn" id="lb-maxw-inc" title="Increase Max Words / Line" aria-label="Increase Max Words per Line"><i class="fas fa-chevron-up"></i></button>
+                                <button type="button" class="tr-spin-btn" id="lb-maxw-dec" title="Decrease Max Words / Line" aria-label="Decrease Max Words per Line"><i class="fas fa-chevron-down"></i></button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="tr-row-2" style="align-items:center;">
+                    <div class="tr-checks">
+                        <label class="tr-check" title="New line after a word ending in . ! ? … 。！？"><input type="checkbox" id="lb-dot"> Break at "."</label>
+                        <label class="tr-check" title="New line after a word ending in , ; : ，、；："><input type="checkbox" id="lb-comma"> Break at ","</label>
+                    </div>
+                    <div class="tr-field">
+                        <label for="lb-scope">Scope</label>
+                        <select id="lb-scope" class="tr-select">
+                            <option value="all">All lines</option>
+                            <option value="selected">Selected lines only</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="lb-summary" id="lb-summary">
+                    <span>Result: <b>0</b> lines → <b>0</b> lines</span>
+                </div>
+                <label class="tr-check">
+                    <input type="checkbox" id="lb-show-preview" checked> Show preview (optional)
+                </label>
+                <div id="lb-preview-wrap">
+                    <div class="tr-preview-box lb-preview-box show-line-ts" id="lb-preview-box"></div>
+                </div>
+            </div>
+            <div class="tr-modal-foot">
+                <div class="tr-replace-note">
+                    <i class="fas fa-info-circle"></i> Undo (Ctrl+Z) stays available after applying.
+                </div>
+                <div class="tr-foot-btns">
+                    <button type="button" class="btn" id="lb-cancel">Cancel</button>
+                    <button type="button" class="btn tr-apply-btn" id="lb-apply"><i class="fas fa-check"></i> Apply Formatting</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Quick Break: Max Words / Line Modal -->
+    <div class="modal-overlay" id="quick-max-words-modal" style="display:none">
+        <div class="modal-box qmw-modal-box" role="dialog" aria-modal="true" aria-labelledby="qmw-modal-title">
+            <div class="tr-modal-head">
+                <div class="tr-head-left">
+                    <h3 id="qmw-modal-title"><i class="fas fa-scissors" style="color:var(--accent-text);"></i> Quick Break: Max Words / Line</h3>
+                </div>
+                <button type="button" class="icon-btn" id="qmw-close-top" title="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="qmw-modal-body">
+                <p style="color:var(--text-muted); font-size:12.5px; line-height:1.45; margin:0;">Split only lines that exceed the word limit below. Existing line breaks stay unchanged (lines are never merged). Uses selected lines (or all lines if none are selected).</p>
+                <div class="tr-field">
+                    <label for="qmw-input">Max Words / Line (2–40)</label>
+                    <div class="tr-num-spinner tr-num-spinner-full">
+                        <input type="number" id="qmw-input" class="tr-input tr-mono" min="2" max="40" step="1" value="10" aria-label="Maximum words per line">
+                        <div class="tr-spin-btns">
+                            <button type="button" class="tr-spin-btn" id="qmw-inc" title="Increase Max Words / Line" aria-label="Increase Max Words per Line"><i class="fas fa-chevron-up"></i></button>
+                            <button type="button" class="tr-spin-btn" id="qmw-dec" title="Decrease Max Words / Line" aria-label="Decrease Max Words per Line"><i class="fas fa-chevron-down"></i></button>
+                        </div>
+                    </div>
+                </div>
+                <div class="qmw-presets">
+                    <button type="button" class="btn qmw-preset-btn" data-words="4">4</button>
+                    <button type="button" class="btn qmw-preset-btn" data-words="6">6</button>
+                    <button type="button" class="btn qmw-preset-btn" data-words="8">8</button>
+                    <button type="button" class="btn qmw-preset-btn" data-words="10">10</button>
+                    <button type="button" class="btn qmw-preset-btn" data-words="12">12</button>
+                </div>
+                <div class="qmw-preview" id="qmw-preview"></div>
+            </div>
+            <div class="tr-modal-foot">
+                <div class="tr-replace-note">
+                    <i class="fas fa-info-circle"></i> Undo (Ctrl+Z) stays available.
+                </div>
+                <div class="tr-foot-btns">
+                    <button type="button" class="btn" id="qmw-cancel">Cancel</button>
+                    <button type="button" class="btn tr-apply-btn" id="qmw-apply"><i class="fas fa-scissors"></i> Split Lines</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Import Raw JSON Modal (Cohere Transcribe 2 / WhisperX / speech.cpp / audio.cpp) -->
+    <div class="modal-overlay" id="import-raw-json-modal" style="display:none">
+        <div class="modal-box lb-modal-box" role="dialog" aria-modal="true" aria-labelledby="irj-modal-title">
+            <div class="tr-modal-head">
+                <div class="tr-head-left">
+                    <h3 id="irj-modal-title"><i class="fas fa-file-code" style="color:var(--accent-text);"></i> Import Raw JSON (Cohere / WhisperX / speech.cpp / audio.cpp)</h3>
+                </div>
+                <button type="button" class="icon-btn" id="irj-close-top" title="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="lb-modal-body">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                    <span class="tr-hint">Supports Cohere Transcribe 2 (<code>/v2/audio/transcriptions</code>, <code>/align</code>), WhisperX (v1 <code>verbose_json</code>, v2 result), speech.cpp (<code>verbose_json</code> / <code>diarized_json</code>, <code>speech asr --format json</code>), and audio.cpp (<code>start_sample</code>/<code>end_sample</code>, <code>speaker_turns</code>).</span>
+                    <div>
+                        <input type="file" id="irj-file-input" class="tr-hidden" accept=".json,.txt,application/json,text/plain" aria-label="Load raw JSON or text file">
+                        <button type="button" class="btn tr-btn-sm" id="irj-browse-btn"><i class="fas fa-folder-open"></i> Load .json / .txt File</button>
+                    </div>
+                </div>
+                <textarea id="irj-textarea" class="tr-textarea tr-mono" rows="12" placeholder='Paste Raw JSON here, e.g. {"model":"...","words":[{"word":"Hello","start":0.1,"end":0.4}]} or {"segments":[...]}' spellcheck="false" aria-label="Raw JSON input" style="min-height:220px; font-size:11.5px;"></textarea>
+                <div class="tr-status-line tr-hidden" id="irj-status">
+                    <span id="irj-status-text"></span>
+                </div>
+            </div>
+            <div class="tr-modal-foot">
+                <div class="tr-replace-note">
+                    <i class="fas fa-info-circle"></i> Opens in the Preview pane so you can adjust Line Pause / Max Words / Break rules first.
+                </div>
+                <div class="tr-foot-btns">
+                    <button type="button" class="btn" id="irj-cancel">Cancel</button>
+                    <button type="button" class="btn" id="irj-load-direct" title="Import directly into the editor timeline immediately">Load Direct</button>
+                    <button type="button" class="btn tr-apply-btn" id="irj-load-preview"><i class="fas fa-eye"></i> Preview &amp; Format</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Quick Transcribe Confirm Modal -->
+    <div class="modal-overlay" id="quick-transcribe-confirm-modal" style="display:none">
+        <div class="modal-box qt-modal-box" role="dialog" aria-modal="true" aria-labelledby="qt-modal-title">
+            <h3 id="qt-modal-title" style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+                <i class="fas fa-microphone" style="color:var(--accent-text);"></i> Quick Transcribe
+            </h3>
+            <p style="color:var(--text-muted); font-size:12.5px;">Run transcription immediately using your saved settings?</p>
+            <div class="qt-info-list">
+                <div class="qt-info-row"><span>Provider</span><span id="qt-provider">—</span></div>
+                <div class="qt-info-row"><span>API URL</span><span id="qt-url" class="tr-mono" style="font-size:11px;">—</span></div>
+                <div class="qt-info-row"><span>Audio</span><span id="qt-audio">—</span></div>
+            </div>
+            <div class="qt-warn tr-hidden" id="qt-warn"></div>
+            <div style="display:flex; gap:8px; justify-content:space-between; align-items:center; flex-wrap:wrap;">
+                <button type="button" class="btn tr-btn-sm" id="qt-configure"><i class="fas fa-sliders-h"></i> Configure...</button>
+                <div style="display:flex; gap:8px;">
+                    <button type="button" class="btn" id="qt-cancel">Cancel</button>
+                    <button type="button" class="btn tr-apply-btn" id="qt-continue">Continue</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Compact Quick Transcribe Progress & Abort Widget (shown instead of full modal) -->
+    <div class="qt-progress-widget tr-hidden" id="qt-progress-widget" role="status" aria-live="polite">
+        <div class="qt-prog-head">
+            <div class="qt-prog-title-wrap">
+                <i class="fas fa-spinner fa-spin qt-prog-icon" id="qt-prog-icon"></i>
+                <span class="qt-prog-title" id="qt-prog-title">Transcribing...</span>
+            </div>
+            <div class="qt-prog-head-right">
+                <span class="tr-mono qt-prog-elapsed" id="qt-prog-elapsed">0.0s</span>
+                <button type="button" class="qt-prog-mini-btn" id="qt-prog-expand" title="Open full Transcribe popup"><i class="fas fa-up-right-from-square"></i></button>
+                <button type="button" class="qt-prog-mini-btn" id="qt-prog-close" title="Hide"><i class="fas fa-times"></i></button>
+            </div>
+        </div>
+        <div class="tr-progress-track">
+            <div class="tr-progress-bar indeterminate" id="qt-prog-bar"></div>
+        </div>
+        <div class="qt-prog-foot">
+            <span class="qt-prog-status" id="qt-prog-status">Preparing...</span>
+            <button type="button" class="btn tr-btn-danger qt-prog-abort-btn" id="qt-prog-abort"><i class="fas fa-stop"></i> Abort</button>
+        </div>
+    </div>
+
+    <!-- Toast Notifications -->
+    <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+    <script src="parser.js"></script>
+    <script src="metadata-editor.js"></script>
+    <script src="script.js"></script>
+    <script src="transcribe.js"></script>
+    <script src="lyrics-preview.js"></script>
+
+</body>
+
+</html>

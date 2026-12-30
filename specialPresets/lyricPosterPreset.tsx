@@ -92,18 +92,44 @@ const MOTION_INDEX_MAP: Record<Exclude<LyricPosterMotion, 'random'>, number> = {
 
 const MONO_FONT = `'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
 
-// ── Optional Online Font Loader (Graceful Offline Fallback) ──────────────────
+// ── Local Bundled Font Loader (Offline-First, CDN Fallback If Missing) ──────
 
 let posterFontsPromise: Promise<void> | null = null;
 let posterFontEpoch = 0;
 
 function ensurePosterFonts(): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve();
   if (posterFontsPromise) return posterFontsPromise;
 
   posterFontsPromise = (async () => {
     try {
+      const loadTargets = async (): Promise<boolean> => {
+        if (!document.fonts?.load) return true;
+        if (document.fonts.ready) {
+          await Promise.race([
+            document.fonts.ready,
+            new Promise<void>(resolve => setTimeout(resolve, 400)),
+          ]);
+        }
+        const results = await Promise.race([
+          Promise.allSettled([
+            document.fonts.load('900 48px "Big Shoulders Display"', 'AaBbZz'),
+            document.fonts.load('800 48px "Unbounded"', 'AaBbZz'),
+            document.fonts.load('italic 400 48px "Instrument Serif"', 'AaBbZz'),
+          ]),
+          new Promise<PromiseSettledResult<FontFace[]>[]>(resolve =>
+            setTimeout(() => resolve([]), 1800)
+          ),
+        ]);
+        return (
+          results.length === 3 &&
+          results.every(r => r.status === 'fulfilled' && r.value.length > 0 && r.value.every(f => f.status === 'loaded'))
+        );
+      };
+
+      if (await loadTargets()) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
       if (!document.getElementById('lyric-poster-fonts')) {
         if (!document.getElementById('google-fonts-preconnect')) {
           const p1 = document.createElement('link');

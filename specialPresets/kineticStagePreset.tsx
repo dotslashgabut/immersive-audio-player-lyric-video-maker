@@ -81,17 +81,34 @@ const INTER_STACK = `'Inter', 'Space Grotesk', 'Noto Sans Arabic', 'Open Sans', 
 const SERIF_STACK = `'Instrument Serif', 'Playfair Display', Georgia, 'Noto Sans Arabic', 'Open Sans', serif`;
 const MONO_STACK = `'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
 
-// ── Optional Online Fonts (Graceful Offline Fallback) ────────────────────────
+// ── Local Bundled Font Loader (Offline-First, CDN Fallback If Missing) ──────
 
 let kineticStageFontsPromise: Promise<void> | null = null;
 
 function ensureKineticStageFonts(): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve();
   if (kineticStageFontsPromise) return kineticStageFontsPromise;
 
   kineticStageFontsPromise = (async () => {
     try {
+      const loadLocal = async (): Promise<boolean> => {
+        if (!document.fonts?.load) return true;
+        if (document.fonts.ready) {
+          await Promise.race([
+            document.fonts.ready,
+            new Promise<void>(resolve => setTimeout(resolve, 400)),
+          ]);
+        }
+        const faces = await Promise.race([
+          document.fonts.load('italic 400 48px "Instrument Serif"', 'AaBbZz'),
+          new Promise<FontFace[]>(resolve => setTimeout(() => resolve([]), 1500)),
+        ]);
+        return faces.length > 0 && faces.every(f => f.status === 'loaded');
+      };
+
+      if (await loadLocal()) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
       if (!document.getElementById('kinetic-stage-fonts')) {
         if (!document.getElementById('google-fonts-preconnect')) {
           const p1 = document.createElement('link');

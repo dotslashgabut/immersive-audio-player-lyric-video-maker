@@ -3,6 +3,20 @@
 # 2.4.4
 
 ## What's New
+- **`audio.cpp` Local API Transcription & Forced Alignment Integration** *(New Feature)*:
+  - Added full **`audio.cpp`** (`audiocpp_server`, default `http://127.0.0.1:8080`) support as a 5th transcription provider across `services/localTranscribeService.ts`, `services/transcriptionConfig.ts`, `components/TranscriptionSettingsModal.tsx`, `components/PlaylistEditor.tsx`, `utils/parsers.ts`, `App.tsx`, and `components/RenderSettings.tsx`:
+    - **Live Server Model Discovery (`GET /v1/models`)**: Automatically probes running `audiocpp_server` models (`id`, `task`, `family`, `device`, and `loaded` status), filters **Transcribe** vs **Forced Align** models by task, and provides CORS / `audiocpp_server.exe --config server.json` setup guidance.
+    - **Transcribe & Forced Alignment Endpoints**: Uses `POST /v1/audio/transcriptions/details` (with `options={"return_timestamps":true}` to preserve words, segments, and `speaker_turns`, automatically falling back to `/v1/audio/transcriptions` if `/details` is unavailable) and `POST /v1/audio/alignments` (requires explicit language, keeps reference line breaks, and supports **batched `≤ 90s` alignment** of timed player lines to avoid Qwen3's `~110s` `max_source_positions` limit).
+    - **Auto Mono WAV Conversion & Configurable Chunking**: Automatically converts non-WAV audio and files `>24 MB` to 16-bit mono WAV in the browser, with selectable `maxChunkSec` options (`Auto (only >24 MB)`, `25s`, `30s`, `60s`, `90s (Qwen3 safe)`, `120s`, `300s`).
+    - **Rich Controls & In-Memory Auth**: Supports 37 languages + auto-detect, optional `prompt`, custom Advanced options JSON, `Keep audio.cpp segments`, and optional `Authorization: Bearer` API key (kept strictly in memory only; never saved to `localStorage`, with legacy purge).
+    - **Raw JSON Import Parity**: Updated `detectAndNormalizeRawJson()`, `parseJSON()`, and `PlaylistEditor`'s `FileCode` importer to auto-detect `audio.cpp` payloads (`start_sample`/`end_sample`, `speaker_turns`, and `\n`-delimited segment breaks).
+    - **Modal Layout Fix**: Fixed the `audio.cpp` tab info note wrapping bug in `components/TranscriptionSettingsModal.tsx` where inline `<code>` tags inside a `flex` `<p>` split into separate columns.
+
+- **Expanded Offline Bundled Fonts (`58` → `68` Families, `693` WOFF2 Subsets)** *(Enhancement)*:
+  - Added **10 new locally bundled Google Font families** (`46` `.woff2` files, `~924.2 KB`) used by `specialPresets/` into `public/fonts/` and `public/fonts/fonts.css` — **Instrument Serif**, **Syne**, **Big Shoulders Display**, **Unbounded**, **Bagel Fat One**, **Fredoka**, **DM Mono**, **DM Sans**, **Fraunces**, and **IBM Plex Mono** — and upgraded **`Inter`** normal variable subsets from `400 700` to **`200 900`** for true ExtraLight/ExtraBold/Black rendering offline.
+  - Added all 10 new families to **`fontGroups`** (`utils/fonts.ts`) so they appear directly in the main `FontSelector` dropdown (68 total built-in offline families, verified 1:1 with `fonts.css`), and updated `preloadFontsForRender` with accurate per-family weight/style specs and per-preset font lists.
+  - Updated `ensure*Fonts()` in all 7 Special Visual Presets (`kineticStagePreset`, `kinetikPreset`, `lyricPosterPreset`, `mochiLyricsPreset`, `vectorStagePreset`, `verseMotionPreset`, `versoPreset`) to be **offline-first** — loading and verifying local `/fonts/fonts.css` faces first with zero external CDN requests when intact, while retaining automatic Google Fonts CDN fallback if any local file is missing while online.
+
 - **`speech.cpp` Local API Transcription Integration** *(New Feature)*:
   - Added full **`speech.cpp`** (`speech serve`, default `http://127.0.0.1:8080`) support as a 4th transcription provider across `services/localTranscribeService.ts`, `services/transcriptionConfig.ts`, `components/TranscriptionSettingsModal.tsx`, `components/PlaylistEditor.tsx`, and `utils/parsers.ts`:
     - **Live Server Capability Probing (`GET /v1/models`)**: Automatically inspects loaded recognition models (`id`, architecture, weight quantization, device, target sample rate), Voice Activity Detection (`silero-vad`), speaker diarization, and speech enhancement capabilities — complete with a one-click copyable `speech serve --cors-origin ...` CLI helper and HTTPS → local HTTP guidance.
@@ -55,7 +69,7 @@
     - **`E`**: Capture single-frame `.png` image at the current seekbar timestamp.
 
 - **API Key Security Hardening & Transcription Defaults** *(Security / Enhancement)*:
-  - **In-Memory API Keys & Legacy Purge**: API keys for **Gemini**, **Cohere**, and **`speech.cpp`** are now stored strictly in memory for the active session and never written to `localStorage`; added `purgeLegacyApiKeysFromStorage()` to automatically remove any legacy stored keys.
+  - **In-Memory API Keys & Legacy Purge**: API keys for **Gemini**, **Cohere**, **`speech.cpp`**, and **`audio.cpp`** are now stored strictly in memory for the active session and never written to `localStorage`; added `purgeLegacyApiKeysFromStorage()` to automatically remove any legacy stored keys.
   - **Production Build Secret Guard (`vite.config.ts`)**: Restricted `.env` `GEMINI_API_KEY` injection strictly to local `vite serve` development so secret keys are never bundled into production builds, and switched `fetchGeminiModels()` from `?key=` query parameters to the `x-goog-api-key` header.
   - **Updated Defaults**: Prioritized **`gemini-flash-lite-latest`** as the default Gemini model and **`Cohere Transcribe 2`** as the default local-first transcription provider.
 

@@ -1315,7 +1315,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
         //   'CustomFont'  → uploaded file for lyrics     (real name = customFontName)
         //   'ChannelFont' → uploaded file for watermark  (real name = customChannelFontName)
         //   'InfoFont'    → uploaded file for song-info  (real name = customInfoFontName)
-        // Locally bundled WOFF2 fonts (58 built-in families) work 100% offline.
+        // Locally bundled WOFF2 fonts (68 built-in families) work 100% offline.
         // External Google Fonts loaded via GoogleFontLoader require internet on the target machine.
         type FontNote = {
             slot: string;
@@ -3608,7 +3608,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                                         title="Open AI ASR Transcription & Cohere Forced Alignment modal for neural phoneme-level alignment"
                                     >
                                         <Mic size={11} className="text-purple-400 shrink-0" />
-                                        <span>Need Neural AI ASR? Open Cohere / Gemini / WhisperX</span>
+                                        <span>Need Neural AI ASR? Open Cohere / Gemini / WhisperX / speech.cpp / audio.cpp</span>
                                     </button>
                                 )}
                             </div>

@@ -89,17 +89,42 @@ const LONG_GAP_THRESHOLD = 2.2;
 const HOLD_AFTER_END = 1.2;
 const EXIT_DURATION = 0.32;
 
-// ── Optional Online Load for Exact DM Sans / DM Mono Fonts ───────────────────
+// ── Local Bundled DM Sans / DM Mono (Offline-First, CDN Fallback If Missing) ─
 
 let dmFontsPromise: Promise<void> | null = null;
 
 function ensureVerseFonts(): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve();
   if (dmFontsPromise) return dmFontsPromise;
 
   dmFontsPromise = (async () => {
     try {
+      const loadTargets = async (): Promise<boolean> => {
+        if (!document.fonts?.load) return true;
+        if (document.fonts.ready) {
+          await Promise.race([
+            document.fonts.ready,
+            new Promise<void>(resolve => setTimeout(resolve, 400)),
+          ]);
+        }
+        const results = await Promise.race([
+          Promise.allSettled([
+            document.fonts.load('800 64px "DM Sans"', 'AaBbZz0123456789'),
+            document.fonts.load('500 24px "DM Mono"', 'AaBbZz0123456789'),
+          ]),
+          new Promise<PromiseSettledResult<FontFace[]>[]>(resolve =>
+            setTimeout(() => resolve([]), 1800)
+          ),
+        ]);
+        return (
+          results.length === 2 &&
+          results.every(r => r.status === 'fulfilled' && r.value.length > 0 && r.value.every(f => f.status === 'loaded'))
+        );
+      };
+
+      if (await loadTargets()) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
       if (!document.getElementById('verse-motion-fonts')) {
         if (!document.getElementById('google-fonts-preconnect')) {
           const p1 = document.createElement('link');
