@@ -49,7 +49,7 @@ export default defineConfig(({ command, mode }) => {
               options: {
                 cacheName: 'local-bundled-fonts-v1',
                 expiration: {
-                  maxEntries: 750,
+                  maxEntries: 850,
                   maxAgeSeconds: 60 * 60 * 24 * 365, // 1 year
                 },
                 cacheableResponse: {

@@ -55,9 +55,9 @@ export const SPECIAL_PRESET_DEFINITIONS: Partial<Record<VideoPreset, Partial<Ren
 export const CORE_PRESET_DEFINITIONS: Partial<Record<VideoPreset, Partial<RenderConfig>>> = {
     'default': { fontSizeScale: 1.0, fontFamily: 'ui-sans-serif, system-ui, sans-serif', textCase: 'none', textAlign: 'center', fontColor: '#ffffff' },
     'large': { fontSizeScale: 1.8, fontFamily: 'ui-sans-serif, system-ui, sans-serif', fontColor: '#ffffff', fontWeight: 'bold' }, // font-black (approx)
-    'classic': { fontSizeScale: 1.0, fontFamily: 'ui-serif, Georgia, Cambria, "Times New Roman", Times, serif', fontColor: '#fef3c7', fontStyle: 'italic', fontWeight: 'bold' },
+    'classic': { fontSizeScale: 1.0, fontFamily: "'Tinos', 'Gelasio', ui-serif, Georgia, Cambria, \"Times New Roman\", Times, serif", fontColor: '#fef3c7', fontStyle: 'italic', fontWeight: 'bold' },
     'large_upper': { fontSizeScale: 1.6, fontFamily: 'ui-sans-serif, system-ui, sans-serif', textCase: 'upper', fontColor: '#ffffff', fontWeight: 'bold' },
-    'monospace': { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace', fontColor: '#ffffff', fontWeight: 'bold' },
+    'monospace': { fontFamily: "'Courier Prime', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace", fontColor: '#ffffff', fontWeight: 'bold' },
     'big_center': { fontSizeScale: 1.6, fontFamily: 'ui-sans-serif, system-ui, sans-serif', textCase: 'upper', textAlign: 'center', contentPosition: 'center', fontColor: '#ffffff', fontWeight: 'bold' },
     'metal': { fontFamily: '"Metal Mania", cursive', fontSizeScale: 1.6, textCase: 'upper', fontColor: '#ffffff' },
     'kids': { fontFamily: '"Fredoka One", cursive', fontSizeScale: 1.6, textCase: 'upper', fontColor: '#ffffff' },

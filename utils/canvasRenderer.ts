@@ -976,8 +976,8 @@ export const drawCanvasFrame = (
     };
 
     const sansFont = 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
-    const serifFont = 'ui-serif, Georgia, Cambria, "Times New Roman", Times, serif';
-    const monoFont = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
+    const serifFont = "'Tinos', 'Gelasio', ui-serif, Georgia, Cambria, \"Times New Roman\", Times, serif";
+    const monoFont = "'Courier Prime', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace";
     const rockFont = '"Metal Mania", cursive';
     const kidsFont = '"Fredoka One", cursive';
     const sadFont = '"Shadows Into Light", cursive';

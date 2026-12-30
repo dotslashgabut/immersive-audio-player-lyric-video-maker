@@ -476,7 +476,7 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
     const rawSc: Partial<SpeechCppTranscribeConfig> =
       raw.speechcpp && typeof raw.speechcpp === 'object' ? raw.speechcpp : {};
     const mergedSpeechCpp: SpeechCppTranscribeConfig = {
-      url: typeof rawSc.url === 'string' && rawSc.url.trim() ? rawSc.url.trim() : defaults.speechcpp.url,
+      url: typeof rawSc.url === 'string' ? rawSc.url : defaults.speechcpp.url,
       apiKey: memoryApiKeys.speechcpp,
       model: typeof rawSc.model === 'string' ? rawSc.model : defaults.speechcpp.model,
       language: typeof rawSc.language === 'string' && rawSc.language ? rawSc.language : defaults.speechcpp.language,
@@ -521,7 +521,7 @@ export function loadTranscriptionConfig(): TranscriptionConfig {
     const validChunkValues: AudioCppChunkSec[] = [0, 25, 30, 60, 90, 120, 300];
     const parsedChunk = Number(rawAc.maxChunkSec);
     const mergedAudioCpp: AudioCppTranscribeConfig = {
-      url: typeof rawAc.url === 'string' && rawAc.url.trim() ? rawAc.url.trim() : defaults.audiocpp.url,
+      url: typeof rawAc.url === 'string' ? rawAc.url : defaults.audiocpp.url,
       apiKey: memoryApiKeys.audiocpp,
       model: typeof rawAc.model === 'string' ? rawAc.model : defaults.audiocpp.model,
       mode: rawAc.mode === 'align' ? 'align' : 'transcribe',
