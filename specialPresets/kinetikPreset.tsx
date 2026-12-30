@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shuffle, Type } from '../components/Icons';
+import { Type } from '../components/Icons';
 import {
   adaptLyricsForSpecialPreset,
   clamp,
@@ -8,14 +8,19 @@ import {
   fgRgba,
   formatClipTime,
   getCommonConfig,
+  hasRtlChars,
   hexToRgba,
+  isRtlText,
   resolveSpecialFonts,
   resolveThemeAndAccent,
   roundRectPath,
+  sanitizeSpecialSeed,
+  setCanvasDirection,
   type AdaptedSpecialLine,
 } from './shared';
 import {
   SPECIAL_SLIDER_CLASS,
+  SpecialSeedControl,
   SpecialSharedSettings,
   SpecialToggleRow,
 } from './SpecialSharedSettings';
@@ -112,23 +117,47 @@ const LONG_GAP_THRESHOLD = 2.2;
 const HOLD_AFTER_END = 1.2;
 const GAP_FADE_DURATION = 0.8;
 
-const RTL_CHAR_RE = /[\u0590-\u08FF]/;
-const SYNE_STACK = `'Syne', 'Space Grotesk', 'Archivo Black', 'Inter', sans-serif`;
-const SERIF_STACK = `'Instrument Serif', 'Playfair Display', Georgia, serif`;
-const SANS_STACK = `'Space Grotesk', 'Inter', sans-serif`;
-const MONO_STACK = `'JetBrains Mono', ui-monospace, monospace`;
+const SYNE_STACK = `'Syne', 'Space Grotesk', 'Archivo Black', 'Inter', 'Noto Sans Arabic', 'Open Sans', sans-serif`;
+const SERIF_STACK = `'Instrument Serif', 'Playfair Display', Georgia, 'Noto Sans Arabic', 'Open Sans', serif`;
+const SANS_STACK = `'Space Grotesk', 'Inter', 'Noto Sans Arabic', 'Open Sans', sans-serif`;
+const MONO_STACK = `'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
 
-// ── Optional Online Load for Exact Sample Editorial Fonts (Graceful Offline Fallback) ──
+// ── Local Bundled Editorial Fonts (Offline-First, CDN Fallback If Missing) ──
 
 let editorialFontsLoadPromise: Promise<void> | null = null;
 
 function ensureEditorialFonts(): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve();
   if (editorialFontsLoadPromise) return editorialFontsLoadPromise;
 
   editorialFontsLoadPromise = (async () => {
     try {
+      const loadTargets = async (): Promise<boolean> => {
+        if (!document.fonts?.load) return true;
+        if (document.fonts.ready) {
+          await Promise.race([
+            document.fonts.ready,
+            new Promise<void>(resolve => setTimeout(resolve, 400)),
+          ]);
+        }
+        const results = await Promise.race([
+          Promise.allSettled([
+            document.fonts.load('800 64px "Syne"', 'AaBbZz0123456789'),
+            document.fonts.load('italic 400 64px "Instrument Serif"', 'AaBbZz0123456789'),
+          ]),
+          new Promise<PromiseSettledResult<FontFace[]>[]>(resolve =>
+            setTimeout(() => resolve([]), 1800)
+          ),
+        ]);
+        return (
+          results.length === 2 &&
+          results.every(r => r.status === 'fulfilled' && r.value.length > 0 && r.value.every(f => f.status === 'loaded'))
+        );
+      };
+
+      if (await loadTargets()) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
       if (!document.getElementById('kinetik-editorial-fonts')) {
         if (!document.getElementById('google-fonts-preconnect')) {
           const p1 = document.createElement('link');
@@ -564,7 +593,7 @@ function measureTrackedText(
   trackingPx: number,
   allowSplit: boolean
 ): { totalW: number; parts: string[]; widths: number[] } {
-  if (!allowSplit || RTL_CHAR_RE.test(text)) {
+  if (!allowSplit || hasRtlChars(text)) {
     const w = ctx.measureText(text).width;
     return { totalW: w, parts: [text], widths: [w] };
   }
@@ -638,6 +667,7 @@ function drawGhostWord(
   ctx.scale(scale * fitScale, scale * fitScale);
   ctx.globalAlpha = alpha;
   ctx.fillStyle = style.isAccent ? style.accent : palette.ink;
+  setCanvasDirection(ctx, isRtlText(style.text));
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   drawTrackedTextLeft(ctx, measured.parts, measured.widths, -measured.totalW / 2, 0, trackPx);
@@ -665,7 +695,8 @@ function drawActiveWord(
   // Scale animation duration cleanly on fast songs while matching sample timings on normal words
   const animDur = Math.max(0.14, Math.min(baseDur, Math.max(0.24, wordDur * 1.8)) / speed);
   const rawU = clamp(elapsed / animDur, 0, 1);
-  const isRtl = RTL_CHAR_RE.test(style.text);
+  const isRtl = hasRtlChars(style.text);
+  const wordDirRtl = isRtlText(style.text);
 
   // Measure target font size and auto-fit cleanly inside stage bounds
   const initialSpec = resolveWordFontSpec(style.fontClass, style.fontSize, sharedDisplayFont);
@@ -809,6 +840,7 @@ function drawActiveWord(
 
     ctx.font = spec.font;
     ctx.fillStyle = textColor;
+    setCanvasDirection(ctx, wordDirRtl);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     drawTrackedTextLeft(
@@ -836,11 +868,16 @@ function drawActiveWord(
 
     case 'clipRevealLeft': {
       const p = easeSwiss(rawU);
-      const clipW = (maskW + fSize * 0.5) * p;
+      const fullW = maskW + fSize * 0.5;
+      const clipW = fullW * p;
       ctx.beginPath();
-      ctx.rect(maskLeft - fSize * 0.15, maskTop - 4 * refS, clipW, maskH + 8 * refS);
+      if (wordDirRtl) {
+        ctx.rect(maskLeft - fSize * 0.15 + (fullW - clipW), maskTop - 4 * refS, clipW, maskH + 8 * refS);
+      } else {
+        ctx.rect(maskLeft - fSize * 0.15, maskTop - 4 * refS, clipW, maskH + 8 * refS);
+      }
       ctx.clip();
-      drawTextElement(0.4 + 0.6 * p, finalTrackPx, -(1 - p) * 24 * refS, 0);
+      drawTextElement(0.4 + 0.6 * p, finalTrackPx, (wordDirRtl ? 1 : -1) * (1 - p) * 24 * refS, 0);
       break;
     }
 
@@ -1660,15 +1697,13 @@ const KinetikSettingsPanel: React.FC<SpecialPresetSettingsProps> = ({
         </div>
       </div>
 
-      {/* Re-roll Seed */}
-      <button
-        type="button"
-        onClick={() => updateKinetik({ seed: (kCfg.seed + 1) % 99999 || 1 })}
-        className="w-full py-2 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-xs font-medium text-zinc-200 flex items-center justify-center gap-2 transition-colors"
-      >
-        <Shuffle size={13} /> Re-roll Choreography Seed
-        <span className="text-[10px] font-mono text-zinc-400">#{kCfg.seed}</span>
-      </button>
+      {/* Choreography Seed */}
+      <SpecialSeedControl
+        label="Choreography Seed"
+        seed={kCfg.seed}
+        defaultSeed={DEFAULT_KINETIK_CONFIG.seed}
+        onChange={seed => updateKinetik({ seed })}
+      />
 
       {/* Visual Toggles */}
       <div className="space-y-2">
@@ -1805,10 +1840,7 @@ export const kinetikPreset: SpecialPresetDefinition = {
           src.coverBackdrop !== undefined
             ? Boolean(src.coverBackdrop)
             : DEFAULT_KINETIK_CONFIG.coverBackdrop,
-        seed:
-          Number.isFinite(seedNum) && seedNum >= 1
-            ? Math.round(seedNum) % 99999 || 1
-            : DEFAULT_KINETIK_CONFIG.seed,
+        seed: sanitizeSpecialSeed(seedNum, DEFAULT_KINETIK_CONFIG.seed),
       } satisfies KinetikSpecialConfig,
     };
   },

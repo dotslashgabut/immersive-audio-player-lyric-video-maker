@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shuffle, Type } from '../components/Icons';
+import { Type } from '../components/Icons';
 import {
   adaptLyricsForSpecialPreset,
   clamp,
@@ -8,13 +8,19 @@ import {
   fgRgba,
   formatClipTime,
   getCommonConfig,
+  hasRtlChars,
   hexToRgba,
+  isRtlText,
+  reorderWordsVisually,
   resolveThemeAndAccent,
   roundRectPath,
+  sanitizeSpecialSeed,
+  setCanvasDirection,
   type AdaptedSpecialLine,
 } from './shared';
 import {
   SPECIAL_SLIDER_CLASS,
+  SpecialSeedControl,
   SpecialSharedSettings,
   SpecialToggleRow,
 } from './SpecialSharedSettings';
@@ -93,26 +99,54 @@ const ANIM_BASE_DUR: Record<WordAnim, number> = {
   'a-focus': 0.66,
 };
 
-const SYNE_STACK = `'Syne', 'Space Grotesk', 'Inter', sans-serif`;
-const FRAUNCES_STACK = `'Fraunces', 'Playfair Display', Georgia, serif`;
-const DM_SANS_STACK = `'DM Sans', 'Inter', 'Space Grotesk', sans-serif`;
-const PLEX_MONO_STACK = `'IBM Plex Mono', 'JetBrains Mono', ui-monospace, monospace`;
+const SYNE_STACK = `'Syne', 'Space Grotesk', 'Inter', 'Noto Sans Arabic', 'Open Sans', sans-serif`;
+const FRAUNCES_STACK = `'Fraunces', 'Playfair Display', Georgia, 'Noto Sans Arabic', 'Open Sans', serif`;
+const DM_SANS_STACK = `'DM Sans', 'Inter', 'Space Grotesk', 'Noto Sans Arabic', 'Open Sans', sans-serif`;
+const PLEX_MONO_STACK = `'IBM Plex Mono', 'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
 
-const RTL_CHAR_RE = /[\u0590-\u08FF]/;
 const LONG_GAP_THRESHOLD = 1.6;
 const EXIT_DURATION = 0.24;
 
-// ── Optional Online Load for Exact VERSO Editorial Google Fonts ──────────────
+// ── Local Bundled VERSO Editorial Fonts (Offline-First, CDN Fallback) ────────
 
 let versoFontsPromise: Promise<void> | null = null;
 
 function ensureVersoFonts(): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve();
   if (versoFontsPromise) return versoFontsPromise;
 
   versoFontsPromise = (async () => {
     try {
+      const loadTargets = async (): Promise<boolean> => {
+        if (!document.fonts?.load) return true;
+        if (document.fonts.ready) {
+          await Promise.race([
+            document.fonts.ready,
+            new Promise<void>(resolve => setTimeout(resolve, 400)),
+          ]);
+        }
+        const results = await Promise.race([
+          Promise.allSettled([
+            document.fonts.load('800 64px "Syne"', 'AaBbZz0123456789'),
+            document.fonts.load('italic 300 64px "Fraunces"', 'AaBbZz0123456789'),
+            document.fonts.load('600 64px "Fraunces"', 'AaBbZz0123456789'),
+            document.fonts.load('800 64px "DM Sans"', 'AaBbZz0123456789'),
+            document.fonts.load('200 64px "DM Sans"', 'AaBbZz0123456789'),
+            document.fonts.load('400 24px "IBM Plex Mono"', 'AaBbZz0123456789'),
+          ]),
+          new Promise<PromiseSettledResult<FontFace[]>[]>(resolve =>
+            setTimeout(() => resolve([]), 1800)
+          ),
+        ]);
+        return (
+          results.length === 6 &&
+          results.every(r => r.status === 'fulfilled' && r.value.length > 0 && r.value.every(f => f.status === 'loaded'))
+        );
+      };
+
+      if (await loadTargets()) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
       if (!document.getElementById('verso-editorial-fonts')) {
         if (!document.getElementById('google-fonts-preconnect')) {
           const p1 = document.createElement('link');
@@ -254,7 +288,7 @@ function measureTracked(
   trackingPx: number,
   allowSplit: boolean
 ): { totalW: number; parts: string[]; widths: number[] } {
-  if (!allowSplit || RTL_CHAR_RE.test(text)) {
+  if (!allowSplit || hasRtlChars(text)) {
     const w = ctx.measureText(text).width;
     return { totalW: w, parts: [text], widths: [w] };
   }
@@ -661,7 +695,7 @@ function buildStyledWord(
 
   ctx.font = font;
   const trackingPx = trackingEm * fontSize;
-  const isRtl = RTL_CHAR_RE.test(displayText);
+  const isRtl = hasRtlChars(displayText);
   const measured = measureTracked(ctx, displayText, trackingPx, !isRtl);
   const boxW = measured.totalW + padX * 2;
   const boxH = fontSize * 1.04 + padTop + padBot;
@@ -731,11 +765,33 @@ function layoutLineComposition(
   stageLeft: number,
   stageW: number,
   baseFontSize: number,
-  refS: number
+  refS: number,
+  lineIsRtl: boolean
 ): { positioned: PositionedWord[]; totalH: number; metaAlign: 'left' | 'center' | 'right' | 'split' } {
   const colGap = baseFontSize * 0.24;
   const rowGap = baseFontSize * 0.1;
   const positioned: PositionedWord[] = [];
+
+  const placeRowWords = (
+    rowWords: StyledWord[],
+    startX: number,
+    rowCenterY: number,
+    gap: number,
+    baseLogicalIdx: number
+  ) => {
+    const vis = reorderWordsVisually(rowWords, w => w.displayText, lineIsRtl);
+    let x = startX;
+    for (const vw of vis) {
+      const w = vw.item;
+      positioned.push({
+        word: w,
+        x,
+        centerY: rowCenterY + w.yOffset,
+        idx: baseLogicalIdx + vw.logicalIndex,
+      });
+      x += w.boxW + gap;
+    }
+  };
 
   if (layout === 'split' && words.length >= 2) {
     const mid = Math.ceil(words.length / 2);
@@ -747,22 +803,18 @@ function layoutLineComposition(
     const splitGap = clamp(stageW * 0.045, 28 * refS, 72 * refS);
 
     let y = 0;
-    let idx = 0;
+    let logicalOffset = 0;
     for (const r of topRows) {
-      let x = stageLeft;
-      for (const w of r.words) {
-        positioned.push({ word: w, x, centerY: y + r.height * 0.5 + w.yOffset, idx: idx++ });
-        x += w.boxW + colGap;
-      }
+      const x = lineIsRtl ? stageLeft + stageW - r.width : stageLeft;
+      placeRowWords(r.words, x, y + r.height * 0.5, colGap, logicalOffset);
+      logicalOffset += r.words.length;
       y += r.height + rowGap;
     }
     y += splitGap;
     for (const r of botRows) {
-      let x = stageLeft + stageW - r.width;
-      for (const w of r.words) {
-        positioned.push({ word: w, x, centerY: y + r.height * 0.5 + w.yOffset, idx: idx++ });
-        x += w.boxW + colGap;
-      }
+      const x = lineIsRtl ? stageLeft : stageLeft + stageW - r.width;
+      placeRowWords(r.words, x, y + r.height * 0.5, colGap, logicalOffset);
+      logicalOffset += r.words.length;
       y += r.height + rowGap;
     }
     return { positioned, totalH: Math.max(0, y - rowGap), metaAlign: 'split' };
@@ -772,7 +824,7 @@ function layoutLineComposition(
     const chunkSize = words.length <= 3 ? 1 : 2;
     let y = 0;
     let rowIdx = 0;
-    let idx = 0;
+    let logicalOffset = 0;
     for (let i = 0; i < words.length; i += chunkSize) {
       const slice = words.slice(i, i + chunkSize);
       const naturalW = slice.reduce((acc, w) => acc + w.boxW, 0) + Math.max(0, slice.length - 1) * colGap;
@@ -782,47 +834,52 @@ function layoutLineComposition(
       const subRows = wrapWordsIntoRows(slice, Math.max(120, stageW - indent), colGap * 0.92);
 
       for (const r of subRows) {
-        let x = stageLeft + Math.min(indent, Math.max(0, stageW - r.width));
-        for (const w of r.words) {
-          positioned.push({ word: w, x, centerY: y + r.height * 0.5 + w.yOffset, idx: idx++ });
-          x += w.boxW + colGap * 0.92;
-        }
+        const clampedIndent = Math.min(indent, Math.max(0, stageW - r.width));
+        const x = lineIsRtl
+          ? stageLeft + stageW - clampedIndent - r.width
+          : stageLeft + clampedIndent;
+        placeRowWords(r.words, x, y + r.height * 0.5, colGap * 0.92, logicalOffset);
+        logicalOffset += r.words.length;
         y += r.height + rowGap * 0.7;
       }
       rowIdx++;
     }
-    return { positioned, totalH: Math.max(0, y - rowGap * 0.7), metaAlign: 'left' };
+    return {
+      positioned,
+      totalH: Math.max(0, y - rowGap * 0.7),
+      metaAlign: lineIsRtl ? 'right' : 'left',
+    };
   }
 
   if (layout === 'architectural') {
     const maxW = Math.min(960 * Math.max(0.85, refS), stageW * 0.94);
     const rows = wrapWordsIntoRows(words, maxW, colGap * 0.92);
     let y = 0;
-    let idx = 0;
+    let logicalOffset = 0;
     for (const r of rows) {
-      let x = stageLeft + (stageW - r.width) / 2;
-      for (const w of r.words) {
-        positioned.push({ word: w, x, centerY: y + r.height * 0.5 + w.yOffset, idx: idx++ });
-        x += w.boxW + colGap * 0.92;
-      }
+      const x = stageLeft + (stageW - r.width) / 2;
+      placeRowWords(r.words, x, y + r.height * 0.5, colGap * 0.92, logicalOffset);
+      logicalOffset += r.words.length;
       y += r.height + rowGap;
     }
     return { positioned, totalH: Math.max(0, y - rowGap), metaAlign: 'center' };
   }
 
-  // Default: 'poster' (Left-anchored monumental stack)
+  // Default: 'poster' (Start-anchored monumental stack: left for LTR, right for RTL)
   const rows = wrapWordsIntoRows(words, stageW * 0.92, colGap);
   let y = 0;
-  let idx = 0;
+  let logicalOffset = 0;
   for (const r of rows) {
-    let x = stageLeft;
-    for (const w of r.words) {
-      positioned.push({ word: w, x, centerY: y + r.height * 0.5 + w.yOffset, idx: idx++ });
-      x += w.boxW + colGap;
-    }
+    const x = lineIsRtl ? stageLeft + stageW - r.width : stageLeft;
+    placeRowWords(r.words, x, y + r.height * 0.5, colGap, logicalOffset);
+    logicalOffset += r.words.length;
     y += r.height + rowGap * 0.85;
   }
-  return { positioned, totalH: Math.max(0, y - rowGap * 0.85), metaAlign: 'left' };
+  return {
+    positioned,
+    totalH: Math.max(0, y - rowGap * 0.85),
+    metaAlign: lineIsRtl ? 'right' : 'left',
+  };
 }
 
 // ── Single Word Kinetic Renderer (All 7 Animations + Pending + Exit) ─────────
@@ -841,7 +898,8 @@ function drawVersoWord(
   const w = pw.word;
   const cx = pw.x + w.boxW / 2;
   const cy = originY + pw.centerY;
-  const isRtl = RTL_CHAR_RE.test(w.displayText);
+  const isRtl = hasRtlChars(w.displayText);
+  const wordDirRtl = isRtlText(w.displayText);
 
   // Pending word state before w.start (dimmed 0.2 opacity just like .word.pending)
   const isPending = time < w.start;
@@ -970,6 +1028,7 @@ function drawVersoWord(
   }
 
   ctx.fillStyle = w.color;
+  setCanvasDirection(ctx, wordDirRtl);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   drawTrackedLeft(ctx, measured.parts, measured.widths, -measured.totalW / 2, 0, trackOverride);
@@ -1097,6 +1156,7 @@ function renderVersoFrame(rc: SpecialPresetRenderContext) {
       const maxStageH = H * 0.68;
 
       let baseFontSize = clamp(W * 0.056, 32 * refS, 92 * refS) * fontScale;
+      const lineIsRtl = isRtlText(line.text);
       const rawWords = line.words
         .map(w => ({ text: w.text.replace(/\s+/g, ' ').trim(), start: w.start, end: w.end }))
         .filter(w => w.text.length > 0);
@@ -1110,7 +1170,8 @@ function renderVersoFrame(rc: SpecialPresetRenderContext) {
         centeredLeft,
         stageW,
         baseFontSize,
-        refS
+        refS,
+        lineIsRtl
       );
 
       // Fit composition cleanly within vertical bounds (and longest word horizontally)
@@ -1130,7 +1191,8 @@ function renderVersoFrame(rc: SpecialPresetRenderContext) {
           centeredLeft,
           stageW,
           baseFontSize,
-          refS
+          refS,
+          lineIsRtl
         );
       }
 
@@ -1181,6 +1243,10 @@ function renderVersoFrame(rc: SpecialPresetRenderContext) {
           const startX =
             comp.metaAlign === 'center'
               ? W / 2 - totalMetaW / 2
+              : comp.metaAlign === 'right'
+              ? layout === 'cascade'
+                ? centeredLeft + stageW * 0.96 - totalMetaW
+                : centeredLeft + stageW - totalMetaW
               : layout === 'cascade'
               ? centeredLeft + stageW * 0.04
               : centeredLeft;
@@ -1522,7 +1588,7 @@ const VersoSettingsPanel: React.FC<SpecialPresetSettingsProps> = ({
               Audio Reactivity
             </span>
             <span className="text-[10px] text-zinc-400 font-mono">
-              {vCfg.reactivity.toFixed(1)}×
+              {vCfg.reactivity === 0 ? '0.0× (Off)' : `${vCfg.reactivity.toFixed(1)}×`}
             </span>
           </div>
           <div className="flex items-center gap-2 bg-zinc-800 border border-white/10 rounded-lg px-2 py-1.5">
@@ -1540,15 +1606,13 @@ const VersoSettingsPanel: React.FC<SpecialPresetSettingsProps> = ({
         </div>
       </div>
 
-      {/* Shuffle Styles Seed */}
-      <button
-        type="button"
-        onClick={() => updateVerso({ seed: (vCfg.seed + 1) % 99999 || 1 })}
-        className="w-full py-2 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-xs font-medium text-zinc-200 flex items-center justify-center gap-2 transition-colors"
-      >
-        <Shuffle size={13} /> Shuffle Styles &amp; Layouts
-        <span className="text-[10px] font-mono text-zinc-400">#{vCfg.seed}</span>
-      </button>
+      {/* Styles & Layouts Seed */}
+      <SpecialSeedControl
+        label="Styles & Layouts Seed"
+        seed={vCfg.seed}
+        defaultSeed={DEFAULT_VERSO_CONFIG.seed}
+        onChange={seed => updateVerso({ seed })}
+      />
 
       {/* Feature Toggles */}
       <div className="space-y-2">
@@ -1702,10 +1766,7 @@ export const versoPreset: SpecialPresetDefinition = {
           0,
           2.0
         ),
-        seed:
-          Number.isFinite(seedNum) && seedNum >= 1
-            ? Math.round(seedNum) % 99999 || 1
-            : DEFAULT_VERSO_CONFIG.seed,
+        seed: sanitizeSpecialSeed(seedNum, DEFAULT_VERSO_CONFIG.seed),
       } satisfies VersoSpecialConfig,
     };
   },

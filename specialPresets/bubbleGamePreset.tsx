@@ -11,9 +11,11 @@ import {
   getCommonConfig,
   getLyricBackdrop,
   hexToRgba,
+  isRtlText,
   resolveSpecialFonts,
   resolveThemeAndAccent,
   roundRectPath,
+  setCanvasDirection,
   type AdaptedSpecialLine,
 } from './shared';
 import { SpecialSharedSettings, SpecialToggleRow } from './SpecialSharedSettings';
@@ -650,8 +652,10 @@ function renderBubbleGameFrame(rc: SpecialPresetRenderContext) {
         ctx.font = pillFont;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
+        const unitIsRtl = isRtlText(u.text);
         const ty0 = py - ph / 2 + fs * 0.4 + lineH / 2;
         for (let rI = 0; rI < rows.length; rI++) {
+          setCanvasDirection(ctx, isRtlText(rows[rI], unitIsRtl));
           ctx.globalAlpha = ua * (1 - singAmt);
           ctx.fillStyle = '#2b2140';
           ctx.fillText(rows[rI], 0, ty0 + rI * lineH);

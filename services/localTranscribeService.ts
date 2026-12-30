@@ -1,11 +1,15 @@
 import { LyricLine, LyricWord } from '../types';
 import {
+  AudioCppCachedModel,
+  AudioCppTranscribeConfig,
   CohereTranscribeConfig,
   LineBreakOptions,
   SpeechCppTranscribeConfig,
   TranscriptionProvider,
   WhisperXTranscribeConfig,
   clampNum,
+  isAudioCppAlignModel,
+  isAudioCppAsrModel,
 } from './transcriptionConfig';
 
 export interface NormalizedWord {
@@ -26,7 +30,7 @@ export interface NormalizedSegment {
 }
 
 export interface NormalizedTranscriptResult {
-  provider: 'cohere' | 'whisperx' | 'speechcpp';
+  provider: 'cohere' | 'whisperx' | 'speechcpp' | 'audiocpp';
   mode: string;
   model: string;
   device: string;
@@ -82,6 +86,27 @@ export interface SpeechCppServerInfo {
   genericModels: string[];
 }
 
+export interface AudioCppModelEntry extends AudioCppCachedModel {}
+
+export interface AudioCppServerInfo {
+  checked: boolean;
+  baseUrl: string;
+  version: string;
+  models: AudioCppModelEntry[];
+  asrModels: AudioCppModelEntry[];
+  alignModels: AudioCppModelEntry[];
+  modelsError: string;
+}
+
+export interface AudioCppAlignBatch {
+  lines: { text: string; startMs: number; endMs: number }[];
+  text: string;
+  startMs: number;
+  endMs: number;
+  sliceStartMs: number;
+  sliceEndMs: number;
+}
+
 export interface HealthCheckResult {
   ok: boolean;
   status: 'ok' | 'busy' | 'err';
@@ -92,6 +117,8 @@ export interface HealthCheckResult {
   whisperxModels?: { value: string; label: string; cached?: boolean }[];
   speechCppInfo?: SpeechCppServerInfo;
   speechCppModels?: { value: string; label: string }[];
+  audioCppInfo?: AudioCppServerInfo;
+  audioCppModels?: AudioCppCachedModel[];
 }
 
 const DOT_RE = /[.!?…。！？]["'”’)\]]*$/;
@@ -114,6 +141,16 @@ let cachedSpeechCppServerInfo: SpeechCppServerInfo = {
   hasEnhancement: false,
   enhancementId: '',
   genericModels: [],
+};
+
+let cachedAudioCppServerInfo: AudioCppServerInfo = {
+  checked: false,
+  baseUrl: '',
+  version: '',
+  models: [],
+  asrModels: [],
+  alignModels: [],
+  modelsError: '',
 };
 
 function isPlainObj(v: unknown): v is Record<string, any> {
@@ -199,6 +236,28 @@ export function buildSpeechCppConnectError(targetUrl: string): string {
     return `Cannot reach speech.cpp or blocked by CORS / HTTPS rules. Run: ${cmd} — and allow browser "Local network" prompt (Chrome/Edge) or disable Brave Shields (Safari blocks HTTP on HTTPS).`;
   }
   return `Cannot reach speech.cpp or blocked by CORS. Start server with: ${cmd}`;
+}
+
+export function normalizeAudioCppUrl(raw: string): string {
+  return normalizeUrl(raw, 'http://127.0.0.1:8080').replace(/\/v1$/i, '');
+}
+
+export function audioCppHeaders(apiKey?: string, extra: Record<string, string> = {}): Record<string, string> {
+  const k = String(apiKey || '').trim();
+  if (!k) return { ...extra };
+  return { ...extra, Authorization: /^Bearer\s+/i.test(k) ? k : `Bearer ${k}` };
+}
+
+export function getAudioCppServeCommand(): string {
+  return 'audiocpp_server.exe --config server.json';
+}
+
+export function buildAudioCppConnectError(targetUrl: string): string {
+  const cmd = getAudioCppServeCommand();
+  if (isHttpsToHttpMix(targetUrl)) {
+    return `Cannot reach audio.cpp or blocked by CORS / HTTPS rules. Set "cors_origins": "*" in server.json, run ${cmd}, and allow browser "Local network" prompt (Chrome/Edge) or disable Brave Shields (Safari blocks HTTP on HTTPS).`;
+  }
+  return `Cannot reach audio.cpp or blocked by CORS. Set "cors_origins": "*" in server.json and run: ${cmd}`;
 }
 
 export function extractApiError(payload: any, status: number): string {
@@ -343,12 +402,20 @@ export async function probeSpeechCppServer(
       ? await mRes.json().catch(() => null)
       : await mRes.text().catch(() => '');
     if (!mRes.ok) {
-      throw new Error(extractApiError(body, mRes.status));
+      if (hRes && hRes.ok) {
+        mData = { data: [] };
+      } else {
+        throw new Error(extractApiError(body, mRes.status));
+      }
+    } else if (!isPlainObj(body)) {
+      if (hRes && hRes.ok) {
+        mData = { data: [] };
+      } else {
+        throw new Error(`Not speech.cpp /v1/models JSON (HTTP ${mRes.status})`);
+      }
+    } else {
+      mData = body;
     }
-    if (!isPlainObj(body)) {
-      throw new Error(`Not speech.cpp /v1/models JSON (HTTP ${mRes.status})`);
-    }
-    mData = body;
   } else if (hRes) {
     const hCt = hRes.headers.get('content-type') || '';
     const hBody = hCt.includes('json')
@@ -437,6 +504,180 @@ export async function checkSpeechCppHealth(
         ? 'Timed out after 10s. Is speech serve running?'
         : e instanceof TypeError
           ? buildSpeechCppConnectError(base)
+          : String(e?.message || e);
+    return { ok: false, status: 'err', label: 'API Offline (retry)', detail };
+  } finally {
+    clearTimeout(timeout);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+// ── audio.cpp Model Discovery & Health ─────────────────────────────────────────
+
+export function parseAudioCppModelsPayload(
+  mData: any,
+  baseUrl: string,
+  hData: any = null
+): AudioCppServerInfo {
+  const info: AudioCppServerInfo = {
+    checked: true,
+    baseUrl,
+    version: isPlainObj(hData) && typeof hData.version === 'string' ? hData.version : '',
+    models: [],
+    asrModels: [],
+    alignModels: [],
+    modelsError: '',
+  };
+  const items = isPlainObj(mData) && Array.isArray(mData.data) ? mData.data : [];
+  for (const item of items) {
+    if (!isPlainObj(item) || typeof item.id !== 'string' || !item.id.trim()) continue;
+    const id = item.id.trim();
+    const task = typeof item.task === 'string' ? item.task.trim().toLowerCase() : '';
+    const family = typeof item.family === 'string' ? item.family.trim() : '';
+    const device =
+      typeof item.device === 'string'
+        ? item.device.trim()
+        : typeof item.backend === 'string'
+          ? item.backend.trim()
+          : '';
+    const loaded = item.loaded !== undefined ? Boolean(item.loaded) : item.status === 'loaded';
+    const entry: AudioCppModelEntry = { id, task, family, device, loaded };
+    info.models.push(entry);
+    if (isAudioCppAlignModel(entry)) info.alignModels.push(entry);
+    if (isAudioCppAsrModel(entry)) info.asrModels.push(entry);
+  }
+  return info;
+}
+
+export function getAudioCppModeModels(
+  info: AudioCppServerInfo | null | undefined,
+  mode: 'transcribe' | 'align'
+): AudioCppModelEntry[] {
+  if (!info) return [];
+  const specific = mode === 'align' ? info.alignModels : info.asrModels;
+  if (Array.isArray(specific) && specific.length > 0) return specific;
+  return Array.isArray(info.models) ? info.models : [];
+}
+
+export async function probeAudioCppServer(
+  base: string,
+  apiKey?: string,
+  signal?: AbortSignal
+): Promise<AudioCppServerInfo> {
+  const headers = audioCppHeaders(apiKey);
+  const [mOutcome, hOutcome] = await Promise.allSettled([
+    fetch(`${base}/v1/models`, { headers, signal, cache: 'no-store' }),
+    fetch(`${base}/health`, { headers, signal, cache: 'no-store' }),
+  ]);
+
+  if (mOutcome.status === 'rejected' && hOutcome.status === 'rejected') {
+    throw mOutcome.reason || hOutcome.reason;
+  }
+
+  const mRes = mOutcome.status === 'fulfilled' ? mOutcome.value : null;
+  const hRes = hOutcome.status === 'fulfilled' ? hOutcome.value : null;
+  let hData: any = null;
+  if (hRes && hRes.ok) {
+    const hCt = hRes.headers.get('content-type') || '';
+    if (hCt.includes('json')) hData = await hRes.json().catch(() => null);
+  }
+
+  if (mRes) {
+    const mCt = mRes.headers.get('content-type') || '';
+    const body = mCt.includes('json')
+      ? await mRes.json().catch(() => null)
+      : await mRes.text().catch(() => '');
+    if (!mRes.ok) {
+      if (hRes && hRes.ok) {
+        const info = parseAudioCppModelsPayload({ data: [] }, base, hData);
+        info.modelsError = extractApiError(body, mRes.status);
+        cachedAudioCppServerInfo = info;
+        return info;
+      }
+      throw new Error(extractApiError(body, mRes.status));
+    }
+    if (!isPlainObj(body)) {
+      throw new Error(`Not audio.cpp /v1/models JSON (HTTP ${mRes.status})`);
+    }
+    const info = parseAudioCppModelsPayload(body, base, hData);
+    cachedAudioCppServerInfo = info;
+    return info;
+  }
+
+  if (hRes && hRes.ok) {
+    const info = parseAudioCppModelsPayload({ data: [] }, base, hData);
+    info.modelsError =
+      mOutcome.status === 'rejected'
+        ? String(mOutcome.reason?.message || mOutcome.reason || 'Request failed')
+        : 'Request failed';
+    cachedAudioCppServerInfo = info;
+    return info;
+  }
+
+  throw (mOutcome.status === 'rejected' ? mOutcome.reason : null) || new Error('audio.cpp health check failed');
+}
+
+export async function checkAudioCppHealth(
+  cfg: AudioCppTranscribeConfig,
+  externalSignal?: AbortSignal
+): Promise<HealthCheckResult> {
+  const ctrl = new AbortController();
+  const timeout = setTimeout(() => ctrl.abort(), 10000);
+  const onExternalAbort = () => ctrl.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  const base = normalizeAudioCppUrl(cfg.url);
+  try {
+    const info = await probeAudioCppServer(base, cfg.apiKey, ctrl.signal);
+    if (info.modelsError) {
+      return {
+        ok: false,
+        status: 'busy',
+        label: 'Connected · /v1/models error',
+        detail: info.modelsError,
+        audioCppInfo: info,
+        audioCppModels: info.models,
+      };
+    }
+
+    const modeModels = getAudioCppModeModels(info, cfg.mode);
+    const picked =
+      modeModels.find((m) => m.id === cfg.model) ||
+      info.models.find((m) => m.id === cfg.model) ||
+      modeModels[0] ||
+      null;
+
+    if (picked) {
+      const devPart = picked.device ? ` (${picked.device})` : '';
+      const extras = ['audio.cpp'];
+      if (info.version) extras.push(`v${info.version}`);
+      if (picked.family) extras.push(picked.family);
+      extras.push(`${info.models.length} model(s)`);
+      return {
+        ok: true,
+        status: 'ok',
+        label: `Online · ${picked.id}${devPart}`,
+        detail: extras.join(' · '),
+        activeModel: picked.id,
+        audioCppInfo: info,
+        audioCppModels: info.models,
+      };
+    }
+
+    return {
+      ok: false,
+      status: 'busy',
+      label: 'Connected · no models',
+      detail: `audio.cpp is running with no models listed. Configure models in server.json and run: ${getAudioCppServeCommand()}`,
+      audioCppInfo: info,
+      audioCppModels: info.models,
+    };
+  } catch (e: any) {
+    const detail =
+      e?.name === 'AbortError'
+        ? 'Timed out after 10s. Is audiocpp_server running?'
+        : e instanceof TypeError
+          ? buildAudioCppConnectError(base)
           : String(e?.message || e);
     return { ok: false, status: 'err', label: 'API Offline (retry)', detail };
   } finally {
@@ -712,10 +953,22 @@ export function inspectWavHeader(
     );
   if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return { valid: false };
 
+  const totalBytes =
+    totalFileSize !== undefined && Number.isFinite(totalFileSize) && totalFileSize > 0
+      ? totalFileSize
+      : view.byteLength;
+  const riffSize = view.getUint32(4, true);
+  if (riffSize < 36 || 8 + riffSize !== totalBytes) return { valid: false };
+
   let fmt: { channels: number; sampleRate: number; bitsPerSample: number } | null = null;
   for (let at = 12; at + 8 <= view.byteLength; ) {
     const id = tag(at);
     const size = view.getUint32(at + 4, true);
+    const pad = size & 1;
+    const step = 8 + size + pad;
+    // Reject truncated/placeholder chunks (e.g. streamed TTS WAVs) so we re-encode cleanly
+    if (step <= 0 || at + step > totalBytes) return { valid: false };
+
     if (id === 'fmt ' && size >= 16 && at + 24 <= view.byteLength) {
       const rawCode = view.getUint16(at + 8, true);
       const channels = view.getUint16(at + 10, true);
@@ -725,25 +978,22 @@ export function inspectWavHeader(
       if (rawCode === 0xfffe && size >= 40 && at + 34 <= view.byteLength) {
         effCode = view.getUint16(at + 32, true);
       }
-      const supportedPcm = effCode === 1 && (bitsPerSample === 16 || bitsPerSample === 24 || bitsPerSample === 32);
+      const supportedPcm =
+        effCode === 1 && (bitsPerSample === 16 || bitsPerSample === 24 || bitsPerSample === 32);
       const supportedFloat = effCode === 3 && bitsPerSample === 32;
       if ((!supportedPcm && !supportedFloat) || channels === 0 || sampleRate === 0) {
         return { valid: false };
       }
       fmt = { channels, sampleRate, bitsPerSample };
     } else if (id === 'data') {
-      if (!fmt) return { valid: false };
-      const totalBytes =
-        totalFileSize !== undefined && Number.isFinite(totalFileSize) && totalFileSize > 0
-          ? totalFileSize
-          : view.byteLength;
-      const dataBytes = Math.max(0, Math.min(size, totalBytes - (at + 8)));
+      if (!fmt || size === 0) return { valid: false };
+      // Only pass raw WAV through when `data` ends cleanly at EOF (no uninspected trailing chunk)
+      if (at + step !== totalBytes) return { valid: false };
       const bytesPerFrame = fmt.channels * (fmt.bitsPerSample / 8);
-      const durationSec = bytesPerFrame > 0 ? dataBytes / (bytesPerFrame * fmt.sampleRate) : 0;
-      return { valid: dataBytes > 0, ...fmt, durationSec };
+      if (bytesPerFrame <= 0 || size % bytesPerFrame !== 0) return { valid: false };
+      const durationSec = size / (bytesPerFrame * fmt.sampleRate);
+      return { valid: true, ...fmt, durationSec };
     }
-    const step = 8 + size + (size & 1);
-    if (step <= 0) break;
     at += step;
   }
   return { valid: false };
@@ -829,39 +1079,14 @@ export interface SpeechCppWavPiece {
   totalDurationSec: number;
 }
 
-export async function prepareSpeechCppWavPieces(
+export async function decodeAudioToMonoSamples(
   file: File,
   targetRate: number,
   signal?: AbortSignal,
-  onStatus?: (msg: string) => void
-): Promise<SpeechCppWavPiece[]> {
+  onStatus?: (msg: string) => void,
+  providerLabel = 'speech.cpp'
+): Promise<{ samples: Float32Array; sampleRate: number; totalDurationSec: number }> {
   const safeRate = Math.round(clampNum(Number(targetRate), 8000, 48000, 16000));
-  const rawBase =
-    String((file && file.name) || 'audio')
-      .replace(/\.[^/.]+$/, '')
-      .trim() || 'audio';
-
-  if (file.size <= MAX_SPEECHCPP_WAV_BYTES) {
-    try {
-      const head = await file.slice(0, 65536).arrayBuffer();
-      const wavInfo = inspectWavHeader(head, file.size);
-      if (wavInfo.valid) {
-        const dur = wavInfo.durationSec || 0;
-        return [
-          {
-            blob: file,
-            filename: /\.wav$/i.test(file.name || '') ? file.name : `${rawBase}.wav`,
-            startSec: 0,
-            durationSec: dur,
-            totalDurationSec: dur,
-          },
-        ];
-      }
-    } catch {
-      // fall through to Web Audio conversion
-    }
-  }
-
   if (file.size > MAX_SPEECHCPP_INPUT_BYTES) {
     throw new Error(
       `Audio file (${formatBytes(file.size)}) exceeds the 250 MB browser conversion limit. Convert it to 16 kHz mono WAV first (ffmpeg -i input -ac 1 -ar 16000 out.wav).`
@@ -876,7 +1101,7 @@ export async function prepareSpeechCppWavPieces(
     );
   }
 
-  onStatus?.('Converting audio to 16-bit mono WAV for speech.cpp...');
+  onStatus?.(`Converting audio to 16-bit mono WAV for ${providerLabel}...`);
   const arr = await file.arrayBuffer();
   if (signal?.aborted) throw createAbortError();
 
@@ -953,15 +1178,118 @@ export async function prepareSpeechCppWavPieces(
   }
 
   if (signal?.aborted) throw createAbortError();
+  return { samples: monoSamples, sampleRate: outRate, totalDurationSec };
+}
 
-  const rawPieces = cutSpeechPieces(monoSamples, outRate, MAX_SPEECHCPP_WAV_BYTES);
+export async function prepareSpeechCppWavPieces(
+  file: File,
+  targetRate: number,
+  signal?: AbortSignal,
+  onStatus?: (msg: string) => void,
+  opts: { maxChunkSec?: number; providerLabel?: string } = {}
+): Promise<SpeechCppWavPiece[]> {
+  const safeRate = Math.round(clampNum(Number(targetRate), 8000, 48000, 16000));
+  const maxChunkSec =
+    Number.isFinite(Number(opts.maxChunkSec)) && Number(opts.maxChunkSec) > 0
+      ? Number(opts.maxChunkSec)
+      : 0;
+  const maxChunkBytes =
+    maxChunkSec > 0
+      ? Math.min(MAX_SPEECHCPP_WAV_BYTES, 44 + Math.max(1, Math.round(maxChunkSec)) * safeRate * 2)
+      : MAX_SPEECHCPP_WAV_BYTES;
+  const providerLabel = opts.providerLabel || 'speech.cpp';
+  const rawBase =
+    String((file && file.name) || 'audio')
+      .replace(/\.[^/.]+$/, '')
+      .trim() || 'audio';
+
+  if (file.size <= MAX_SPEECHCPP_WAV_BYTES) {
+    try {
+      const head = await file.slice(0, 65536).arrayBuffer();
+      const wavInfo = inspectWavHeader(head, file.size);
+      const dur = wavInfo.durationSec || 0;
+      if (wavInfo.valid && (!(maxChunkSec > 0) || dur <= maxChunkSec)) {
+        return [
+          {
+            blob: file,
+            filename: /\.wav$/i.test(file.name || '') ? file.name : `${rawBase}.wav`,
+            startSec: 0,
+            durationSec: dur,
+            totalDurationSec: dur,
+          },
+        ];
+      }
+    } catch {
+      // fall through to Web Audio conversion
+    }
+  }
+
+  const decoded = await decodeAudioToMonoSamples(file, safeRate, signal, onStatus, providerLabel);
+  const rawPieces = cutSpeechPieces(decoded.samples, decoded.sampleRate, maxChunkBytes);
   return rawPieces.map((p, idx) => ({
-    blob: encodePcm16MonoWavBlob(p.samples, outRate),
+    blob: encodePcm16MonoWavBlob(p.samples, decoded.sampleRate),
     filename: rawPieces.length > 1 ? `${rawBase}-part${idx + 1}.wav` : `${rawBase}.wav`,
     startSec: p.startSec,
-    durationSec: p.samples.length / outRate,
-    totalDurationSec,
+    durationSec: p.samples.length / decoded.sampleRate,
+    totalDurationSec: decoded.totalDurationSec,
   }));
+}
+
+export function buildAudioCppAlignBatches(
+  lyricLines: Pick<LyricLine, 'text' | 'time' | 'endTime'>[],
+  opts: { maxWindowMs?: number; padMs?: number; totalDurationMs?: number } = {}
+): AudioCppAlignBatch[] {
+  const maxWindowMs = Number(opts.maxWindowMs) > 0 ? Number(opts.maxWindowMs) : 90000;
+  const padMs = Number(opts.padMs) >= 0 ? Number(opts.padMs) : 400;
+  const totalDurationMs = Number(opts.totalDurationMs) > 0 ? Number(opts.totalDurationMs) : 0;
+
+  const valid = (Array.isArray(lyricLines) ? lyricLines : [])
+    .map((l) => {
+      if (!l) return null;
+      const text = String(l.text || '').trim();
+      const startMs = Math.round(Number(l.time) * 1000);
+      const endMs = Math.round(Number(l.endTime) * 1000);
+      if (!text || !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
+      return { text, startMs: Math.max(0, startMs), endMs: Math.max(0, endMs) };
+    })
+    .filter((v): v is { text: string; startMs: number; endMs: number } => Boolean(v))
+    .sort((a, b) => a.startMs - b.startMs);
+
+  if (!valid.length) return [];
+
+  const groups: { lines: { text: string; startMs: number; endMs: number }[]; startMs: number; endMs: number }[] = [];
+  for (const item of valid) {
+    const cur = groups[groups.length - 1];
+    if (!cur) {
+      groups.push({ lines: [item], startMs: item.startMs, endMs: item.endMs });
+      continue;
+    }
+    const newEnd = Math.max(cur.endMs, item.endMs);
+    if (newEnd - cur.startMs <= maxWindowMs) {
+      cur.lines.push(item);
+      cur.endMs = newEnd;
+    } else {
+      groups.push({ lines: [item], startMs: item.startMs, endMs: item.endMs });
+    }
+  }
+
+  return groups.map((g, idx) => {
+    const prev = idx > 0 ? groups[idx - 1] : null;
+    const next = idx < groups.length - 1 ? groups[idx + 1] : null;
+    const prevPad = prev ? Math.max(0, Math.min(padMs, (g.startMs - prev.endMs) / 2)) : padMs;
+    const nextPad = next ? Math.max(0, Math.min(padMs, (next.startMs - g.endMs) / 2)) : padMs;
+    const sliceStartMs = Math.max(0, Math.floor(g.startMs - prevPad));
+    const rawSliceEndMs = Math.ceil(g.endMs + nextPad);
+    const sliceEndMs = totalDurationMs > 0 ? Math.min(totalDurationMs, rawSliceEndMs) : rawSliceEndMs;
+    return {
+      lines: g.lines,
+      text: g.lines.map((l) => l.text).join('\n'),
+      startMs: g.startMs,
+      endMs: g.endMs,
+      sliceStartMs,
+      sliceEndMs: Math.max(sliceStartMs + 20, sliceEndMs),
+    };
+  });
 }
 
 // ── Normalizers ────────────────────────────────────────────────────────────────
@@ -1284,6 +1612,245 @@ export function normalizeSpeechCppResult(
   };
 }
 
+// ── audio.cpp Normalizer & Payload Helpers ─────────────────────────────────────
+
+export function audioCppSpanToSeconds(item: any, sampleRate: number): { start: number; end: number } {
+  const sr = Number(sampleRate) > 0 ? Number(sampleRate) : 16000;
+  let s = NaN;
+  let e = NaN;
+  if (item?.start !== undefined && item?.start !== null && typeof item.start !== 'boolean' && Number.isFinite(Number(item.start))) {
+    s = Number(item.start);
+  } else if (
+    item?.start_sample !== undefined &&
+    item?.start_sample !== null &&
+    typeof item.start_sample !== 'boolean' &&
+    Number.isFinite(Number(item.start_sample))
+  ) {
+    s = Number(item.start_sample) / sr;
+  } else if (
+    item?.start_ms !== undefined &&
+    item?.start_ms !== null &&
+    typeof item.start_ms !== 'boolean' &&
+    Number.isFinite(Number(item.start_ms))
+  ) {
+    s = Number(item.start_ms) / 1000;
+  }
+  if (item?.end !== undefined && item?.end !== null && typeof item.end !== 'boolean' && Number.isFinite(Number(item.end))) {
+    e = Number(item.end);
+  } else if (
+    item?.end_sample !== undefined &&
+    item?.end_sample !== null &&
+    typeof item.end_sample !== 'boolean' &&
+    Number.isFinite(Number(item.end_sample))
+  ) {
+    e = Number(item.end_sample) / sr;
+  } else if (
+    item?.end_ms !== undefined &&
+    item?.end_ms !== null &&
+    typeof item.end_ms !== 'boolean' &&
+    Number.isFinite(Number(item.end_ms))
+  ) {
+    e = Number(item.end_ms) / 1000;
+  }
+  if (!Number.isFinite(s)) s = 0;
+  if (!Number.isFinite(e)) e = s;
+  const clampedStart = Math.max(0, s);
+  return { start: clampedStart, end: Math.max(clampedStart, e) };
+}
+
+export interface NormalizeAudioCppExtra {
+  warnings?: string[];
+  mode?: string;
+  text?: string;
+  offsetSec?: number;
+  duration?: number;
+  model?: string;
+  device?: string;
+}
+
+export function normalizeAudioCppResult(
+  data: any,
+  fileName: string,
+  fallbackLang = 'auto',
+  fallbackModel = '',
+  extra: NormalizeAudioCppExtra = {}
+): NormalizedTranscriptResult {
+  const safe = isPlainObj(data) ? data : {};
+  const sr =
+    Number.isFinite(Number(safe.sample_rate)) && Number(safe.sample_rate) > 0
+      ? Number(safe.sample_rate)
+      : 16000;
+  const offsetSec = Number(extra.offsetSec) || 0;
+
+  // Parse speaker_turns (used to attribute speaker labels to words/segments when available)
+  const speakerTurns = Array.isArray(safe.speaker_turns)
+    ? safe.speaker_turns
+        .filter(isPlainObj)
+        .map((t) => {
+          const span = audioCppSpanToSeconds(t, t.sample_rate || sr);
+          return {
+            start: span.start + offsetSec,
+            end: span.end + offsetSec,
+            speaker: String(t.speaker_id || t.speaker || '').trim(),
+          };
+        })
+        .filter((t) => t.speaker)
+    : [];
+  const findTurnSpeaker = (startSec: number, endSec: number): string => {
+    if (!speakerTurns.length) return '';
+    const mid = (startSec + endSec) / 2;
+    const hit = speakerTurns.find((t) => mid >= t.start && mid <= t.end);
+    return hit ? hit.speaker : '';
+  };
+
+  const rawWords: any[] = Array.isArray(safe.words)
+    ? safe.words.filter(isPlainObj)
+    : Array.isArray(safe.alignment)
+      ? safe.alignment.filter(isPlainObj)
+      : Array.isArray(safe.alignments)
+        ? safe.alignments.filter(isPlainObj)
+        : [];
+  const rawSegments: any[] = Array.isArray(safe.segments) ? safe.segments.filter(isPlainObj) : [];
+
+  // audio.cpp emits confidence: 0 as a placeholder when the model does not report word confidence
+  const allCandidateWords: any[] = [...rawWords];
+  for (const seg of rawSegments) {
+    if (Array.isArray(seg.words)) {
+      for (const w of seg.words) {
+        if (isPlainObj(w)) allCandidateWords.push(w);
+      }
+    }
+  }
+  const hasMeaningfulConf = allCandidateWords.some((w) => {
+    const c =
+      typeof w.confidence === 'number' && Number.isFinite(w.confidence)
+        ? w.confidence
+        : typeof w.score === 'number' && Number.isFinite(w.score)
+          ? w.score
+          : 0;
+    return c > 0;
+  });
+
+  const flatWords: NormalizedWord[] = [];
+  for (const w of rawWords) {
+    const text = typeof w.word === 'string' ? w.word.trim() : typeof w.text === 'string' ? w.text.trim() : '';
+    if (!text) continue;
+    const span = audioCppSpanToSeconds(w, w.sample_rate || sr);
+    const start = span.start + offsetSec;
+    const end = span.end + offsetSec;
+    const rawScore =
+      typeof w.confidence === 'number' && Number.isFinite(w.confidence)
+        ? w.confidence
+        : typeof w.score === 'number' && Number.isFinite(w.score)
+          ? w.score
+          : null;
+    const spk = String(w.speaker_id || w.speaker || '').trim() || findTurnSpeaker(start, end);
+    const obj: NormalizedWord = { word: text, start, end };
+    if (hasMeaningfulConf && rawScore !== null) {
+      obj.score = rawScore;
+      obj.confidence = Math.round(rawScore * 100);
+    }
+    if (spk) obj.speaker = spk;
+    flatWords.push(obj);
+  }
+
+  const normSegments: NormalizedSegment[] = [];
+  for (const seg of rawSegments) {
+    const span = audioCppSpanToSeconds(seg, seg.sample_rate || sr);
+    const start = span.start + offsetSec;
+    const end = span.end + offsetSec;
+    const segWords: NormalizedWord[] = Array.isArray(seg.words)
+      ? (seg.words
+          .filter(isPlainObj)
+          .map((w: any) => {
+            const text = typeof w.word === 'string' ? w.word.trim() : typeof w.text === 'string' ? w.text.trim() : '';
+            if (!text) return null;
+            const ws = audioCppSpanToSeconds(w, w.sample_rate || seg.sample_rate || sr);
+            const obj: NormalizedWord = {
+              word: text,
+              start: ws.start + offsetSec,
+              end: ws.end + offsetSec,
+            };
+            const spk =
+              String(w.speaker_id || w.speaker || '').trim() || findTurnSpeaker(obj.start, obj.end);
+            if (spk) obj.speaker = spk;
+            const rawScore =
+              typeof w.confidence === 'number' && Number.isFinite(w.confidence)
+                ? w.confidence
+                : typeof w.score === 'number' && Number.isFinite(w.score)
+                  ? w.score
+                  : null;
+            if (hasMeaningfulConf && rawScore !== null) {
+              obj.score = rawScore;
+              obj.confidence = Math.round(rawScore * 100);
+            }
+            return obj;
+          })
+          .filter(Boolean) as NormalizedWord[])
+      : [];
+    const text = typeof seg.text === 'string' ? seg.text.trim() : segWords.map((w) => w.word).join(' ');
+    const spk = String(seg.speaker_id || seg.speaker || '').trim() || findTurnSpeaker(start, end);
+    normSegments.push({ start, end, text, words: segWords, speaker: spk });
+    if (!flatWords.length && segWords.length > 0) {
+      flatWords.push(...segWords);
+    }
+  }
+
+  let dur = 0;
+  if (Number.isFinite(Number(safe.duration)) && Number(safe.duration) > 0) {
+    dur = Number(safe.duration);
+  } else if (
+    isPlainObj(safe.timing) &&
+    Number.isFinite(Number(safe.timing.audio_duration_ms)) &&
+    Number(safe.timing.audio_duration_ms) > 0
+  ) {
+    dur = Number(safe.timing.audio_duration_ms) / 1000;
+  } else if (Number.isFinite(Number(extra.duration)) && Number(extra.duration) > 0) {
+    dur = Number(extra.duration);
+  }
+
+  const warnings = Array.isArray(extra.warnings) ? [...extra.warnings] : [];
+  const lang =
+    typeof safe.language === 'string' && safe.language.trim()
+      ? safe.language.trim()
+      : fallbackLang || 'auto';
+  const resolvedMode = extra.mode === 'align' ? 'align' : 'transcribe';
+  const resolvedModel = safe.model || extra.model || fallbackModel || 'audio.cpp';
+  const resolvedDevice = safe.device || extra.device || '';
+  const resolvedText =
+    resolvedMode === 'align' && typeof extra.text === 'string' && extra.text.trim()
+      ? extra.text
+      : typeof safe.text === 'string'
+        ? safe.text
+        : normSegments.length > 0
+          ? normSegments.map((s) => s.text).join('\n')
+          : flatWords.map((w) => w.word).join(' ');
+
+  // When audio.cpp omits `segments` and encodes line/segment breaks with `\n` in `text`,
+  // materialize segments so "Keep audio.cpp segments" and Raw JSON Import preserve them.
+  if (!normSegments.length && flatWords.length > 0 && typeof resolvedText === 'string' && resolvedText.includes('\n')) {
+    const built = buildLinesFromAlignedText(resolvedText, flatWords);
+    if (built && built.length > 0) {
+      normSegments.push(...built);
+    }
+  }
+
+  return {
+    provider: 'audiocpp',
+    mode: resolvedMode,
+    model: resolvedModel,
+    device: resolvedDevice,
+    filename: safe.filename || fileName || 'audio',
+    language: lang,
+    duration: dur,
+    text: resolvedText,
+    words: flatWords,
+    segments: normSegments,
+    warnings,
+    raw: safe,
+  };
+}
+
 function unwrapRawJson(raw: any): any | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (
@@ -1416,6 +1983,26 @@ export function detectAndNormalizeRawJson(
     'model_fallback' in payload ||
     /^CohereLabs\//i.test(modelStr);
 
+  const isExplicitAudioCpp =
+    payload.provider === 'audiocpp' ||
+    Array.isArray(payload.speaker_turns) ||
+    (hasWords && payload.words.some((w: any) => isPlainObj(w) && ('start_sample' in w || 'end_sample' in w))) ||
+    (hasSegments &&
+      payload.segments.some((s: any) => isPlainObj(s) && ('start_sample' in s || 'end_sample' in s))) ||
+    (isPlainObj(payload.timing) && ('audio_duration_ms' in payload.timing || 'wall_ms' in payload.timing));
+
+  if (isExplicitAudioCpp) {
+    // Preserve `\n`-delimited lines immediately when importing audio.cpp JSON without `segments`
+    const preserveNewlines =
+      !hasSegments && hasWords && typeof payload.text === 'string' && payload.text.includes('\n');
+    return normalizeAudioCppResult(
+      payload,
+      fileName,
+      payload.language || 'auto',
+      payload.model || '',
+      preserveNewlines ? { mode: 'align', text: payload.text } : {}
+    );
+  }
   if (isExplicitSpeechCpp) {
     return normalizeSpeechCppResult(payload, fileName, payload.language || 'auto', payload.model || '');
   }
@@ -1430,6 +2017,9 @@ export function detectAndNormalizeRawJson(
       payload.model || '',
       payload.language || 'auto'
     );
+  }
+  if (preferredProvider === 'audiocpp') {
+    return normalizeAudioCppResult(payload, fileName, payload.language || 'auto', payload.model || '');
   }
   if (preferredProvider === 'speechcpp') {
     return normalizeSpeechCppResult(payload, fileName, payload.language || 'auto', payload.model || '');
@@ -1892,7 +2482,7 @@ export async function runSpeechCppTranscription(
         vadStrategy !== 'off' &&
         !useDiarize &&
         !retryState.retriedVad &&
-        errParam.startsWith('chunking_strategy')
+        (errParam.startsWith('chunking_strategy') || /chunking_strategy/i.test(errMsg))
       ) {
         vadStrategy = 'off';
         return postPiece(piece, { ...retryState, retriedVad: true });
@@ -2004,6 +2594,382 @@ export async function runSpeechCppTranscription(
     model: explicitModel || (rec && rec.id) || '',
     device: (rec && rec.device) || '',
   });
+}
+
+export interface RunAudioCppOptions {
+  serverInfo?: AudioCppServerInfo | null;
+  onServerInfo?: (info: AudioCppServerInfo) => void;
+  alignText?: string;
+  timedLines?: Pick<LyricLine, 'text' | 'time' | 'endTime'>[];
+  signal?: AbortSignal;
+  onStatus?: (msg: string) => void;
+  onProgress?: (pct: number, indeterminate: boolean) => void;
+}
+
+export async function runAudioCppTranscription(
+  file: File,
+  cfg: AudioCppTranscribeConfig,
+  options: RunAudioCppOptions = {}
+): Promise<NormalizedTranscriptResult | null> {
+  const base = normalizeAudioCppUrl(cfg.url);
+  const isAlign = cfg.mode === 'align';
+
+  let serverInfo =
+    options.serverInfo && options.serverInfo.checked && options.serverInfo.baseUrl === base
+      ? options.serverInfo
+      : cachedAudioCppServerInfo.checked && cachedAudioCppServerInfo.baseUrl === base
+        ? cachedAudioCppServerInfo
+        : null;
+
+  // Lightweight /v1/models probe if not yet checked for this base URL
+  if (!serverInfo) {
+    const probeCtrl = new AbortController();
+    const probeTimer = setTimeout(() => probeCtrl.abort(), 4000);
+    const onOuterAbort = () => probeCtrl.abort();
+    options.signal?.addEventListener('abort', onOuterAbort, { once: true });
+    try {
+      serverInfo = await probeAudioCppServer(base, cfg.apiKey, probeCtrl.signal);
+      options.onServerInfo?.(serverInfo);
+    } catch {
+      // Continue even if /v1/models is unavailable behind a custom proxy
+    } finally {
+      clearTimeout(probeTimer);
+      options.signal?.removeEventListener('abort', onOuterAbort);
+    }
+  }
+  if (options.signal?.aborted) throw createAbortError();
+
+  const serverMatched = Boolean(serverInfo && serverInfo.checked && serverInfo.baseUrl === base);
+  const modeList = serverMatched ? getAudioCppModeModels(serverInfo, cfg.mode) : [];
+  const autoModel = modeList[0] || null;
+  const explicitModel = String(cfg.model || '').trim() || (autoModel ? autoModel.id : '');
+  const resolvedDevice =
+    serverMatched && serverInfo?.models
+      ? serverInfo.models.find((m) => m.id === explicitModel)?.device || ''
+      : '';
+
+  const maxChunkSec = !isAlign && Number(cfg.maxChunkSec) > 0 ? Number(cfg.maxChunkSec) : 0;
+  const pieces = await prepareSpeechCppWavPieces(file, 16000, options.signal, options.onStatus, {
+    maxChunkSec,
+    providerLabel: 'audio.cpp',
+  });
+  if (options.signal?.aborted) throw createAbortError();
+
+  const warnings: string[] = [];
+  const langTag = cfg.language && cfg.language !== 'auto' ? cfg.language : '';
+  let extraOptionsObj: Record<string, any> | null = null;
+  const rawOptsJson = String(cfg.optionsJson || '').trim();
+  if (rawOptsJson) {
+    let parsedOpts: any;
+    try {
+      parsedOpts = JSON.parse(rawOptsJson);
+    } catch (err: any) {
+      throw new Error(`Invalid audio.cpp Advanced options JSON: ${err?.message || err}`);
+    }
+    if (!isPlainObj(parsedOpts)) {
+      throw new Error('audio.cpp Advanced options JSON must be a JSON object (e.g. {"beam_size": 4}).');
+    }
+    extraOptionsObj = parsedOpts;
+  }
+
+  if (isAlign) {
+    if (!langTag) {
+      throw new Error('Select a specific Language (not Auto-detect) for audio.cpp Forced Alignment.');
+    }
+
+    const postAlignRequest = async (blob: Blob, filename: string, textToAlign: string) => {
+      const fd = new FormData();
+      fd.append('file', blob, filename);
+      if (explicitModel) fd.append('model', explicitModel);
+      fd.append('language', langTag);
+      fd.append('text', textToAlign);
+      if (extraOptionsObj && Object.keys(extraOptionsObj).length > 0) {
+        fd.append('options', JSON.stringify(extraOptionsObj));
+      }
+
+      let res: Response;
+      try {
+        res = await fetch(`${base}/v1/audio/alignments`, {
+          method: 'POST',
+          headers: audioCppHeaders(cfg.apiKey),
+          body: fd,
+          signal: options.signal,
+        });
+      } catch (fetchErr: any) {
+        if (fetchErr?.name === 'AbortError') throw fetchErr;
+        if (fetchErr instanceof TypeError) {
+          throw new Error(buildAudioCppConnectError(base));
+        }
+        throw fetchErr;
+      }
+
+      const ct = res.headers.get('content-type') || '';
+      const payload = ct.includes('json')
+        ? await res.json().catch(() => null)
+        : await res.text().catch(() => '');
+      if (!res.ok) {
+        const errMsg = extractApiError(payload, res.status);
+        if (/max_source_positions/i.test(errMsg)) {
+          throw new Error(
+            `${errMsg} — Qwen3 in audio.cpp caps each clip at ~110s (1500 encoder positions). Enable "Align timed editor lines in ≤ 90s batches", trim the clip to ~90–100s, or use Cohere Transcribe 2 (Forced Align).`
+          );
+        }
+        throw new Error(errMsg);
+      }
+      return isPlainObj(payload) ? payload : {};
+    };
+
+    if (cfg.alignBatched) {
+      const editorTargets = options.timedLines || [];
+      const rawBatches = buildAudioCppAlignBatches(editorTargets, { maxWindowMs: 90000 });
+      if (!rawBatches.length) {
+        throw new Error(
+          'No timed lyrics lines found for batched alignment. Load timed lyrics (.lrc/.srt) first or disable batch mode.'
+        );
+      }
+
+      const decoded = await decodeAudioToMonoSamples(file, 16000, options.signal, options.onStatus, 'audio.cpp');
+      const batches = buildAudioCppAlignBatches(editorTargets, {
+        maxWindowMs: 90000,
+        totalDurationMs: Math.round(decoded.totalDurationSec * 1000),
+      });
+      const rawBase =
+        String((file && file.name) || 'audio')
+          .replace(/\.[^/.]+$/, '')
+          .trim() || 'audio';
+
+      const mergedWords: NormalizedWord[] = [];
+      const mergedSegments: NormalizedSegment[] = [];
+      const mergedTexts: string[] = [];
+      let lastData: any = {};
+
+      for (let i = 0; i < batches.length; i++) {
+        if (options.signal?.aborted) throw createAbortError();
+        const b = batches[i];
+        const startSample = Math.max(
+          0,
+          Math.min(decoded.samples.length - 1, Math.floor((b.sliceStartMs / 1000) * decoded.sampleRate))
+        );
+        const endSample = Math.max(
+          startSample + 1,
+          Math.min(decoded.samples.length, Math.ceil((b.sliceEndMs / 1000) * decoded.sampleRate))
+        );
+        const sliceSamples = decoded.samples.subarray(startSample, endSample);
+        const sliceStartSec = startSample / decoded.sampleRate;
+        const blob = encodePcm16MonoWavBlob(sliceSamples, decoded.sampleRate);
+        const fname = batches.length > 1 ? `${rawBase}-align${i + 1}.wav` : `${rawBase}.wav`;
+
+        const pct = Math.round((i / batches.length) * 100);
+        options.onProgress?.(pct, i === 0);
+        options.onStatus?.(
+          `Aligning with audio.cpp (batch ${i + 1}/${batches.length} · ${fmtClock(b.sliceStartMs / 1000)}–${fmtClock(b.sliceEndMs / 1000)})...`
+        );
+
+        const data = await postAlignRequest(blob, fname, b.text);
+        lastData = data;
+        const normBatch = normalizeAudioCppResult(data, file.name, langTag, explicitModel, {
+          mode: 'align',
+          text: b.text,
+          offsetSec: sliceStartSec,
+          duration: sliceSamples.length / decoded.sampleRate,
+          model: explicitModel,
+          device: resolvedDevice,
+        });
+        mergedTexts.push(b.text);
+        mergedWords.push(...normBatch.words);
+        mergedSegments.push(...normBatch.segments);
+      }
+
+      return {
+        provider: 'audiocpp',
+        mode: 'align',
+        model: explicitModel || 'audio.cpp',
+        device: resolvedDevice,
+        filename: file.name || 'audio',
+        language: langTag,
+        duration: decoded.totalDurationSec,
+        text: mergedTexts.join('\n'),
+        words: mergedWords,
+        segments: mergedSegments,
+        warnings,
+        raw: lastData,
+      };
+    }
+
+    const alignText = String(options.alignText || '').trim();
+    if (!alignText) {
+      throw new Error('Enter reference lyrics/transcript for Forced Alignment.');
+    }
+    if (pieces.length > 1) {
+      throw new Error(
+        'Audio exceeds 24 MB after WAV conversion. Enable "Align timed editor lines in ≤ 90s batches" or trim the audio below 24 MB.'
+      );
+    }
+
+    options.onStatus?.(`Uploading & aligning with audio.cpp${explicitModel ? ` (${explicitModel})` : ''}...`);
+    options.onProgress?.(0, true);
+
+    const data = await postAlignRequest(pieces[0].blob, pieces[0].filename, alignText);
+    return normalizeAudioCppResult(data, file.name, langTag, explicitModel, {
+      mode: 'align',
+      text: alignText,
+      warnings,
+      duration: pieces[0].totalDurationSec,
+      model: explicitModel,
+      device: resolvedDevice,
+    });
+  }
+
+  const promptText = String(cfg.prompt || '').trim();
+  let useDetailsEndpoint = true;
+  let sendReturnTs = Boolean(cfg.returnTimestamps);
+
+  const buildForm = (piece: SpeechCppWavPiece, includeOptions: boolean): FormData => {
+    const fd = new FormData();
+    fd.append('file', piece.blob, piece.filename);
+    if (explicitModel) fd.append('model', explicitModel);
+    if (langTag) fd.append('language', langTag);
+    if (promptText) fd.append('prompt', promptText);
+    if (includeOptions) {
+      const mergedOpts: Record<string, any> = extraOptionsObj ? { ...extraOptionsObj } : {};
+      if (sendReturnTs && mergedOpts.return_timestamps === undefined) {
+        mergedOpts.return_timestamps = true;
+      }
+      if (Object.keys(mergedOpts).length > 0) {
+        fd.append('options', JSON.stringify(mergedOpts));
+      }
+    }
+    return fd;
+  };
+
+  const postPiece = async (
+    piece: SpeechCppWavPiece,
+    retryState: { retriedEndpoint?: boolean; retriedOpts?: boolean } = {}
+  ): Promise<Record<string, any>> => {
+    const endpoint = useDetailsEndpoint
+      ? `${base}/v1/audio/transcriptions/details`
+      : `${base}/v1/audio/transcriptions`;
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: audioCppHeaders(cfg.apiKey),
+        body: buildForm(piece, useDetailsEndpoint),
+        signal: options.signal,
+      });
+    } catch (fetchErr: any) {
+      if (fetchErr?.name === 'AbortError') throw fetchErr;
+      if (fetchErr instanceof TypeError) {
+        throw new Error(buildAudioCppConnectError(base));
+      }
+      throw fetchErr;
+    }
+
+    // Fallback to /v1/audio/transcriptions if server does not expose /details
+    if ((res.status === 404 || res.status === 405) && useDetailsEndpoint && !retryState.retriedEndpoint) {
+      useDetailsEndpoint = false;
+      warnings.push(
+        'Server did not expose /v1/audio/transcriptions/details; fell back to /v1/audio/transcriptions (may omit word timestamps).'
+      );
+      return postPiece(piece, { ...retryState, retriedEndpoint: true });
+    }
+
+    const ct = res.headers.get('content-type') || '';
+    const payload = ct.includes('json')
+      ? await res.json().catch(() => null)
+      : await res.text().catch(() => '');
+
+    if (!res.ok) {
+      const errMsg = extractApiError(payload, res.status);
+      if (
+        res.status === 400 &&
+        useDetailsEndpoint &&
+        sendReturnTs &&
+        !retryState.retriedOpts &&
+        /return_timestamps|options/i.test(errMsg)
+      ) {
+        sendReturnTs = false;
+        warnings.push('Model rejected options={"return_timestamps":true}; retried without it.');
+        return postPiece(piece, { ...retryState, retriedOpts: true });
+      }
+      if (/max_source_positions/i.test(errMsg)) {
+        const tip =
+          maxChunkSec > 0
+            ? 'Try a smaller Chunk Length (e.g. 25s) in audio.cpp options.'
+            : 'Set Chunk Length to 25s or 30s in audio.cpp options to auto-split long audio at quiet frames.';
+        throw new Error(`${errMsg} — ${tip}`);
+      }
+      throw new Error(errMsg);
+    }
+
+    return isPlainObj(payload) ? payload : { text: String(payload || '') };
+  };
+
+  if (pieces.length === 1) {
+    options.onStatus?.(
+      `Uploading & transcribing with audio.cpp${explicitModel ? ` (${explicitModel})` : ''}...`
+    );
+    options.onProgress?.(0, true);
+    const data = await postPiece(pieces[0]);
+    return normalizeAudioCppResult(data, file.name, cfg.language, cfg.model, {
+      warnings,
+      duration: pieces[0].totalDurationSec,
+      model: explicitModel,
+      device: resolvedDevice,
+    });
+  }
+
+  let mergedText = '';
+  const mergedWords: NormalizedWord[] = [];
+  const mergedSegments: NormalizedSegment[] = [];
+  const mergedLangs: string[] = [];
+  let totalDur = 0;
+  let lastData: any = {};
+
+  for (let i = 0; i < pieces.length; i++) {
+    if (options.signal?.aborted) throw createAbortError();
+    const p = pieces[i];
+    const pct = Math.round((i / pieces.length) * 100);
+    options.onProgress?.(pct, i === 0);
+    options.onStatus?.(
+      `Transcribing with audio.cpp (part ${i + 1}/${pieces.length} · ${fmtClock(p.startSec)})...`
+    );
+
+    const data = await postPiece(p);
+    lastData = data;
+    const normPiece = normalizeAudioCppResult(data, file.name, cfg.language, cfg.model, {
+      offsetSec: p.startSec,
+      duration: p.durationSec,
+      model: explicitModel,
+      device: resolvedDevice,
+    });
+    mergedText = joinSpeechText(mergedText, normPiece.text || '');
+    mergedWords.push(...normPiece.words);
+    mergedSegments.push(...normPiece.segments);
+    if (
+      normPiece.language &&
+      normPiece.language !== 'auto' &&
+      mergedLangs[mergedLangs.length - 1] !== normPiece.language
+    ) {
+      mergedLangs.push(normPiece.language);
+    }
+    totalDur = Math.max(totalDur, p.startSec + (normPiece.duration || p.durationSec || 0));
+  }
+
+  return {
+    provider: 'audiocpp',
+    mode: 'transcribe',
+    model: explicitModel || 'audio.cpp',
+    device: resolvedDevice,
+    filename: file.name || 'audio',
+    language: mergedLangs.length > 0 ? mergedLangs.join(',') : cfg.language || 'auto',
+    duration: totalDur,
+    text: mergedText,
+    words: mergedWords,
+    segments: mergedSegments,
+    warnings,
+    raw: lastData,
+  };
 }
 
 export async function abortLocalJob(
@@ -2210,7 +3176,7 @@ export function buildPreviewLines(
   }
 
   if (
-    (result.provider === 'whisperx' || result.provider === 'speechcpp') &&
+    (result.provider === 'whisperx' || result.provider === 'speechcpp' || result.provider === 'audiocpp') &&
     keepSegments &&
     Array.isArray(result.segments) &&
     result.segments.length > 0
@@ -2346,7 +3312,7 @@ export function encodeMonoWav(audioBuffer: AudioBuffer): Blob {
   let offset = 44;
   for (let i = 0; i < numSamples; i++, offset += 2) {
     const s = Math.max(-1, Math.min(1, mono[i]));
-    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    view.setInt16(offset, Math.round(s * 32767), true);
   }
   return new Blob([buffer], { type: 'audio/wav' });
 }

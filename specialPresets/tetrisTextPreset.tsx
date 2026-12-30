@@ -1,5 +1,5 @@
 import React from 'react';
-import { Activity, Shuffle } from '../components/Icons';
+import { Activity } from '../components/Icons';
 import {
   adaptLyricsForSpecialPreset,
   clamp,
@@ -9,14 +9,20 @@ import {
   fgRgba,
   formatClipTime,
   getCommonConfig,
+  hasRtlChars,
   hexToRgba,
+  isRtlText,
+  reorderWordsVisually,
   resolveSpecialFonts,
   resolveThemeAndAccent,
+  sanitizeSpecialSeed,
+  setCanvasDirection,
   type AdaptedSpecialLine,
   type AdaptedSpecialWord,
 } from './shared';
 import {
   SPECIAL_SLIDER_CLASS,
+  SpecialSeedControl,
   SpecialSharedSettings,
   SpecialToggleRow,
 } from './SpecialSharedSettings';
@@ -35,15 +41,14 @@ import {
 
 // ── Constants & Classic Retro Palettes ───────────────────────────────────────
 
-const PIXEL_FONT = `'Press Start 2P', 'JetBrains Mono', ui-monospace, monospace`;
-const VT_FONT = `'VT323', 'JetBrains Mono', ui-monospace, monospace`;
-const MONO_FONT = `'JetBrains Mono', ui-monospace, monospace`;
+const PIXEL_FONT = `'Press Start 2P', 'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
+const VT_FONT = `'VT323', 'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
+const MONO_FONT = `'JetBrains Mono', 'Noto Sans Arabic', 'Open Sans', ui-monospace, monospace`;
 
 const WELL_COLS = 10;
 const CLEAR_FLASH_DUR = 0.56;
 const LOCK_FLASH_DUR = 0.14;
 const PILE_MAX_LINES = 6;
-const RTL_CHAR_RE = /[\u0590-\u08FF]/;
 
 interface ResolvedTetrisPalette {
   outerBg: string;
@@ -346,7 +351,7 @@ function extractTetrisLines(
       const rotRoll = hash01(gIdx, seed, 17);
       let rotStartDeg = 0;
       // Rotate shorter words +/-90 deg at spawn like classic falling tetrominoes
-      if (txt.length <= 9 && !RTL_CHAR_RE.test(txt)) {
+      if (txt.length <= 9 && !hasRtlChars(txt)) {
         if (rotRoll < 0.22) rotStartDeg = -90;
         else if (rotRoll < 0.44) rotStartDeg = 90;
       }
@@ -431,6 +436,7 @@ function drawTetrisGlyphText(
 ) {
   if (alpha <= 0.01) return;
   ctx.save();
+  setCanvasDirection(ctx, isRtlText(text));
   ctx.globalAlpha = alpha;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -874,14 +880,17 @@ function renderTetrisTextFrame(rc: SpecialPresetRenderContext) {
       const lineBottom = cursorBottomY;
       const lineTop = lineBottom - pl.subRows.length * rowH;
       const isCurrentLine = time >= pl.line.start - dropTime && time <= pl.line.end + 0.12;
+      const lineIsRtl = isRtlText(pl.line.words.map(w => w.text).join(' '));
 
       for (let sr = 0; sr < pl.subRows.length; sr++) {
         const row = pl.subRows[sr];
         const rowCenterY = lineTop + sr * rowH + rowH * 0.5;
+        const visRow = reorderWordsVisually(row.words, w => w.text, lineIsRtl);
         let rx = innerX + (innerW - row.totalW) / 2;
-        for (let wi = 0; wi < row.words.length; wi++) {
-          const w = row.words[wi];
-          const ww = row.widths[wi];
+        for (let vi = 0; vi < visRow.length; vi++) {
+          const vw = visRow[vi];
+          const w = vw.item;
+          const ww = row.widths[vw.logicalIndex];
           rowRenderItems.push({
             word: w,
             targetX: rx + ww / 2,
@@ -1613,15 +1622,13 @@ const TetrisTextSettingsPanel: React.FC<SpecialPresetSettingsProps> = ({
         </div>
       </div>
 
-      {/* Color / Rotation Seed */}
-      <button
-        type="button"
-        onClick={() => updateTetris({ seed: (tCfg.seed + 1) % 99999 || 1 })}
-        className="w-full py-2 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-xs font-medium text-zinc-200 flex items-center justify-center gap-2 transition-colors"
-      >
-        <Shuffle size={13} /> Shuffle Piece Colors &amp; Spins
-        <span className="text-[10px] font-mono text-zinc-400">#{tCfg.seed}</span>
-      </button>
+      {/* Piece Colors & Spins Seed */}
+      <SpecialSeedControl
+        label="Piece Colors & Spins Seed"
+        seed={tCfg.seed}
+        defaultSeed={DEFAULT_TETRIS_TEXT_CONFIG.seed}
+        onChange={seed => updateTetris({ seed })}
+      />
 
       {/* Feature Toggles */}
       <div className="space-y-2">
@@ -1755,10 +1762,7 @@ export const tetrisTextPreset: SpecialPresetDefinition = {
           src.screenShake !== undefined
             ? Boolean(src.screenShake)
             : DEFAULT_TETRIS_TEXT_CONFIG.screenShake,
-        seed:
-          Number.isFinite(seedNum) && seedNum >= 1
-            ? Math.round(seedNum) % 99999 || 1
-            : DEFAULT_TETRIS_TEXT_CONFIG.seed,
+        seed: sanitizeSpecialSeed(seedNum, DEFAULT_TETRIS_TEXT_CONFIG.seed),
       } satisfies TetrisTextSpecialConfig,
     };
   },

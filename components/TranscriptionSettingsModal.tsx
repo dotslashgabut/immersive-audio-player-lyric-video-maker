@@ -6,6 +6,7 @@ import {
   Server,
   Cpu,
   Terminal,
+  Sliders,
   Mic,
   Upload,
   Loader2,
@@ -29,6 +30,9 @@ import { LyricLine } from '../types';
 import { parseTimestamp } from '../utils/parsers';
 import { useUI } from '../contexts/UIContext';
 import {
+  AUDIOCPP_CHUNK_OPTIONS,
+  AUDIOCPP_LANGUAGES,
+  AudioCppChunkSec,
   COHERE_LANGUAGES,
   COHERE_MODELS,
   SPEECHCPP_LANGUAGES,
@@ -39,6 +43,7 @@ import {
   TranscriptionProvider,
   WHISPERX_LANGUAGES,
   clampNum,
+  getAudioCppModelOptions,
   getGeminiModelOptions,
   getProviderLabel,
   getProviderShortLabel,
@@ -53,13 +58,16 @@ import {
   transcribeAudio as transcribeWithGemini,
 } from '../services/geminiService';
 import {
+  AudioCppServerInfo,
   HealthCheckResult,
   NormalizedTranscriptResult,
   NormalizedWord,
   SpeechCppServerInfo,
   abortLocalJob,
   blobToWavFile,
+  buildAudioCppAlignBatches,
   buildPreviewLines,
+  checkAudioCppHealth,
   checkCohereHealth,
   checkSpeechCppHealth,
   checkWhisperXHealth,
@@ -67,10 +75,13 @@ import {
   fileToBase64,
   fmtClock,
   formatBytes,
+  getAudioCppServeCommand,
   getSpeechCppServeCommand,
   isHttpsToHttpMix,
+  normalizeAudioCppUrl,
   normalizeSpeechCppUrl,
   normalizedResultToLyricLines,
+  runAudioCppTranscription,
   runCohereTranscription,
   runSpeechCppTranscription,
   runWhisperXTranscription,
@@ -148,27 +159,33 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [showCohereKey, setShowCohereKey] = useState(false);
   const [showSpeechCppKey, setShowSpeechCppKey] = useState(false);
+  const [showAudioCppKey, setShowAudioCppKey] = useState(false);
   const [copiedServeCmd, setCopiedServeCmd] = useState(false);
+  const [copiedAudioCppCmd, setCopiedAudioCppCmd] = useState(false);
   const [speechCppServerInfo, setSpeechCppServerInfo] = useState<SpeechCppServerInfo | null>(null);
+  const [audioCppServerInfo, setAudioCppServerInfo] = useState<AudioCppServerInfo | null>(null);
   const [customGeminiModel, setCustomGeminiModel] = useState('');
   const [fetchingGeminiModels, setFetchingGeminiModels] = useState(false);
   const [switchingCohereModel, setSwitchingCohereModel] = useState(false);
   const [alignText, setAlignText] = useState('');
+  const [audioCppAlignText, setAudioCppAlignText] = useState('');
   const [hfToken, setHfToken] = useState(''); // intentionally NOT saved to localStorage
   const [outputTab, setOutputTab] = useState<'preview' | 'json'>('preview');
   const [wordFilter, setWordFilter] = useState('');
   const [copiedJson, setCopiedJson] = useState(false);
 
   // Track last probed URLs to avoid auto-sending API keys to newly edited untrusted hosts on blur
-  const lastCheckedUrlsRef = useRef<{ cohere: string; speechcpp: string }>({
+  const lastCheckedUrlsRef = useRef<{ cohere: string; speechcpp: string; audiocpp: string }>({
     cohere: config.cohere.url,
     speechcpp: config.speechcpp.url,
+    audiocpp: config.audiocpp.url,
   });
 
   // Import Raw JSON sub-modal
   const [showImportJson, setShowImportJson] = useState(false);
   const [importJsonText, setImportJsonText] = useState('');
   const [importJsonFileName, setImportJsonFileName] = useState('');
+  const [importJsonSnapshot, setImportJsonSnapshot] = useState('');
   const [importJsonError, setImportJsonError] = useState('');
   const importFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -201,6 +218,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
 
   // Running job state
   const [isRunning, setIsRunning] = useState(false);
+  const [isAborting, setIsAborting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ msg: string; tone: 'idle' | 'ok' | 'warn' | 'err' }>({
     msg: 'Ready. Press Ctrl+Enter to run.',
     tone: 'idle',
@@ -212,6 +230,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
   });
   const [elapsedSec, setElapsedSec] = useState<string>('');
   const abortCtrlRef = useRef<AbortController | null>(null);
+  const abortFallbackTimerRef = useRef<number | null>(null);
   const activeJobRef = useRef<{ provider: TranscriptionProvider; jobId: string | null } | null>(null);
   const abortRequestedRef = useRef(false);
   const timerRef = useRef<number | null>(null);
@@ -236,10 +255,24 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
       ),
     [cachedModels.speechcpp, cachedModels.speechcppActiveId, speechCppServerInfo, config.speechcpp.model]
   );
+  const audioCppModels = useMemo(
+    () =>
+      getAudioCppModelOptions(
+        audioCppServerInfo?.checked ? audioCppServerInfo.models : cachedModels.audiocpp,
+        config.audiocpp.mode,
+        config.audiocpp.model
+      ),
+    [audioCppServerInfo, cachedModels.audiocpp, config.audiocpp.mode, config.audiocpp.model]
+  );
   const speechCppServeCmd = useMemo(() => getSpeechCppServeCommand(), []);
+  const audioCppServeCmd = useMemo(() => getAudioCppServeCommand(), []);
   const speechCppHttpsMix = useMemo(
     () => isHttpsToHttpMix(normalizeSpeechCppUrl(config.speechcpp.url)),
     [config.speechcpp.url]
+  );
+  const audioCppHttpsMix = useMemo(
+    () => isHttpsToHttpMix(normalizeAudioCppUrl(config.audiocpp.url)),
+    [config.audiocpp.url]
   );
 
   // Manage preview object URL
@@ -317,7 +350,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
 
   // Health check helper
   const runHealthCheck = useCallback(
-    async (provider: TranscriptionProvider = config.provider, syncActiveModel = false) => {
+    async (provider: TranscriptionProvider = config.provider, syncActiveModel = false, urlOverride?: string) => {
       const seq = ++healthSeqRef.current;
       if (provider === 'gemini') {
         const key = resolveGeminiApiKey(config.gemini.apiKey);
@@ -342,25 +375,34 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
 
       setCheckingHealth(true);
       setHealth({ ok: false, status: 'busy', label: 'Checking API...', detail: 'Pinging local server...' });
+      const cohereCfg = urlOverride && provider === 'cohere' ? { ...config.cohere, url: urlOverride } : config.cohere;
+      const speechCfg = urlOverride && provider === 'speechcpp' ? { ...config.speechcpp, url: urlOverride } : config.speechcpp;
+      const audioCfg = urlOverride && provider === 'audiocpp' ? { ...config.audiocpp, url: urlOverride } : config.audiocpp;
+      const whisperCfg = urlOverride && provider === 'whisperx' ? { ...config.whisperx, url: urlOverride } : config.whisperx;
+
       if (provider === 'cohere') {
-        lastCheckedUrlsRef.current.cohere = config.cohere.url;
+        lastCheckedUrlsRef.current.cohere = cohereCfg.url;
       } else if (provider === 'speechcpp') {
-        lastCheckedUrlsRef.current.speechcpp = config.speechcpp.url;
+        lastCheckedUrlsRef.current.speechcpp = speechCfg.url;
+      } else if (provider === 'audiocpp') {
+        lastCheckedUrlsRef.current.audiocpp = audioCfg.url;
       }
 
       const res =
         provider === 'cohere'
-          ? await checkCohereHealth(config.cohere)
+          ? await checkCohereHealth(cohereCfg)
           : provider === 'speechcpp'
-            ? await checkSpeechCppHealth(config.speechcpp)
-            : await checkWhisperXHealth(config.whisperx);
+            ? await checkSpeechCppHealth(speechCfg)
+            : provider === 'audiocpp'
+              ? await checkAudioCppHealth(audioCfg)
+              : await checkWhisperXHealth(whisperCfg);
 
       if (seq !== healthSeqRef.current) return;
       setCheckingHealth(false);
       setHealth(res);
 
       if (provider === 'cohere') {
-        if (res.resolvedUrl && res.resolvedUrl !== config.cohere.url) {
+        if (res.resolvedUrl && res.resolvedUrl !== cohereCfg.url) {
           lastCheckedUrlsRef.current.cohere = res.resolvedUrl;
           updateConfig(prev => ({ ...prev, cohere: { ...prev.cohere, url: res.resolvedUrl! } }));
         }
@@ -384,6 +426,15 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
             speechcppActiveId: res.speechCppInfo?.recognition?.id || '',
           });
         }
+      } else if (provider === 'audiocpp') {
+        if (res.audioCppInfo) {
+          setAudioCppServerInfo(res.audioCppInfo);
+        }
+        if (res.audioCppModels) {
+          updateCachedModels({
+            audiocpp: res.audioCppModels,
+          });
+        }
       }
     },
     [
@@ -393,6 +444,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
       config.cohere,
       config.whisperx,
       config.speechcpp,
+      config.audiocpp,
       updateConfig,
       updateCachedModels,
     ]
@@ -428,15 +480,41 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
     }
   }, [isOpen, refreshMicDevices]);
 
-  // Cleanup mic on unmount
+  // Cleanup mic & timers on unmount
   useEffect(() => {
     return () => {
       if (micTimerRef.current) clearInterval(micTimerRef.current);
       if (timerRef.current) clearInterval(timerRef.current);
+      if (abortFallbackTimerRef.current) clearTimeout(abortFallbackTimerRef.current);
+      if (micRecorderRef.current?.state === 'recording') {
+        try {
+          micRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
       micStreamRef.current?.getTracks().forEach(t => t.stop());
       cancelAnimationFrame(rafRef.current);
     };
   }, []);
+
+  // Release active microphone stream and pause preview audio when modal closes
+  useEffect(() => {
+    if (isOpen) return;
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+    }
+    if (micRecorderRef.current?.state === 'recording') {
+      try {
+        micRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+    } else if (micStreamRef.current) {
+      stopMicStream();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   const stopMicStream = () => {
     if (micTimerRef.current) {
@@ -604,6 +682,17 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
     }
   };
 
+  const handleCopyAudioCppServeCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(audioCppServeCmd);
+      setCopiedAudioCppCmd(true);
+      setTimeout(() => setCopiedAudioCppCmd(false), 1800);
+      toast.success('audiocpp_server command copied.');
+    } catch {
+      toast.error('Failed to copy command.');
+    }
+  };
+
   // Run transcription
   const handleRun = useCallback(async () => {
     if (isRunning) return;
@@ -632,6 +721,21 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
         toast.error('Enter reference lyrics text for Cohere Forced Alignment.');
         return;
       }
+    } else if (provider === 'audiocpp' && config.audiocpp.mode === 'align') {
+      if (config.audiocpp.alignBatched) {
+        const batchCount = buildAudioCppAlignBatches(currentLyrics, { maxWindowMs: 90000 }).length;
+        if (!batchCount) {
+          toast.error('No timed lyrics lines found in player for batched alignment. Load timed lyrics (.lrc/.srt) first.');
+          return;
+        }
+      } else if (!audioCppAlignText.trim()) {
+        toast.error('Enter reference lyrics text for audio.cpp Forced Alignment.');
+        return;
+      }
+      if (!config.audiocpp.language || config.audiocpp.language === 'auto') {
+        toast.error('Select a specific Language (not Auto-detect) for audio.cpp Forced Alignment.');
+        return;
+      }
     } else if (provider === 'whisperx') {
       if (config.whisperx.diarize && !hfToken.trim()) {
         toast.error('Enter a Hugging Face read token to enable diarization.');
@@ -639,7 +743,12 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
       }
     }
 
+    if (abortFallbackTimerRef.current) {
+      clearTimeout(abortFallbackTimerRef.current);
+      abortFallbackTimerRef.current = null;
+    }
     setIsRunning(true);
+    setIsAborting(false);
     abortRequestedRef.current = false;
     const ctrl = new AbortController();
     abortCtrlRef.current = ctrl;
@@ -699,6 +808,19 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
           onStatus: msg => setStatusMsg({ msg, tone: 'idle' }),
           onProgress: (pct, ind) => setProgress({ pct, indeterminate: ind, visible: true }),
         });
+      } else if (provider === 'audiocpp') {
+        normalized = await runAudioCppTranscription(selectedAudioFile, config.audiocpp, {
+          serverInfo: audioCppServerInfo,
+          onServerInfo: info => {
+            setAudioCppServerInfo(info);
+            updateCachedModels({ audiocpp: info.models });
+          },
+          alignText: audioCppAlignText,
+          timedLines: currentLyrics,
+          signal: ctrl.signal,
+          onStatus: msg => setStatusMsg({ msg, tone: 'idle' }),
+          onProgress: (pct, ind) => setProgress({ pct, indeterminate: ind, visible: true }),
+        });
       } else {
         normalized = await runWhisperXTranscription(selectedAudioFile, config.whisperx, {
           hfToken,
@@ -744,21 +866,43 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
       }
     } finally {
       stopTimer();
+      if (abortFallbackTimerRef.current) {
+        clearTimeout(abortFallbackTimerRef.current);
+        abortFallbackTimerRef.current = null;
+      }
       setProgress({ pct: 0, indeterminate: false, visible: false });
       abortCtrlRef.current = null;
       activeJobRef.current = null;
       abortRequestedRef.current = false;
+      setIsAborting(false);
       setIsRunning(false);
     }
-  }, [isRunning, selectedAudioFile, config, alignText, hfToken, speechCppServerInfo, updateCachedModels, toast]);
+  }, [
+    isRunning,
+    selectedAudioFile,
+    config,
+    alignText,
+    audioCppAlignText,
+    currentLyrics,
+    hfToken,
+    speechCppServerInfo,
+    audioCppServerInfo,
+    updateCachedModels,
+    toast,
+  ]);
 
   const handleAbort = async () => {
     if (!isRunning || abortRequestedRef.current) return;
     abortRequestedRef.current = true;
+    setIsAborting(true);
     setStatusMsg({ msg: 'Aborting active job...', tone: 'warn' });
 
     const job = activeJobRef.current;
+    const ctrl = abortCtrlRef.current;
     if (job && job.jobId && (job.provider === 'cohere' || (job.provider === 'whisperx' && config.whisperx.apiMode === 'v2'))) {
+      const timeoutMs = job.provider === 'whisperx' ? 6000 : 3500;
+      if (abortFallbackTimerRef.current) clearTimeout(abortFallbackTimerRef.current);
+      abortFallbackTimerRef.current = window.setTimeout(() => ctrl?.abort(), timeoutMs);
       const ok = await abortLocalJob(
         job.provider,
         job.provider === 'cohere' ? config.cohere.url : config.whisperx.url,
@@ -767,18 +911,17 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
         config.whisperx.apiMode
       );
       if (!ok) {
-        abortCtrlRef.current?.abort();
-      } else {
-        setTimeout(() => abortCtrlRef.current?.abort(), 3500);
+        ctrl?.abort();
       }
     } else {
-      abortCtrlRef.current?.abort();
+      ctrl?.abort();
     }
   };
 
   const keepProviderSegments =
     (config.provider === 'whisperx' && config.whisperx.keepSegments) ||
-    (config.provider === 'speechcpp' && config.speechcpp.keepSegments);
+    (config.provider === 'speechcpp' && config.speechcpp.keepSegments) ||
+    (config.provider === 'audiocpp' && config.audiocpp.keepSegments);
 
   // Preview lines computation
   const previewLines = useMemo(() => {
@@ -814,7 +957,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
   };
 
   const getFileProviderTag = (provider: TranscriptionProvider): string =>
-    provider === 'speechcpp' ? 'speech.cpp' : provider;
+    provider === 'speechcpp' ? 'speech.cpp' : provider === 'audiocpp' ? 'audio.cpp' : provider;
 
   const handleApplyLyrics = async () => {
     if (!activeResult) return;
@@ -893,11 +1036,14 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
         ? 'whisperx'
         : normalized.provider === 'speechcpp'
           ? 'speechcpp'
-          : 'cohere';
+          : normalized.provider === 'audiocpp'
+            ? 'audiocpp'
+            : 'cohere';
 
     const targetKeepSegments =
       (targetProvider === 'whisperx' && config.whisperx.keepSegments) ||
-      (targetProvider === 'speechcpp' && config.speechcpp.keepSegments);
+      (targetProvider === 'speechcpp' && config.speechcpp.keepSegments) ||
+      (targetProvider === 'audiocpp' && config.audiocpp.keepSegments);
 
     if (mode === 'direct') {
       const lyrics = isGeminiJson
@@ -955,8 +1101,16 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
       'Reset Settings'
     );
     if (!ok) return;
-    resetConfig();
+    const reset = resetConfig();
+    lastCheckedUrlsRef.current = {
+      cohere: reset.cohere.url,
+      speechcpp: reset.speechcpp.url,
+      audiocpp: reset.audiocpp.url,
+    };
     setSpeechCppServerInfo(null);
+    setAudioCppServerInfo(null);
+    setAlignText('');
+    setAudioCppAlignText('');
     setCustomGeminiModel('');
     setWordFilter('');
     toast.info('Transcription settings reset to defaults.');
@@ -1000,6 +1154,16 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
   const scRec = speechCppServerInfo?.recognition || null;
   const scHasTimestamps = Boolean(scRec?.options?.timestamps);
   const scHasSpeakers = Boolean(speechCppServerInfo?.hasDiarization || scRec?.options?.speakers);
+  const acIsAlign = config.audiocpp.mode === 'align';
+  const acSpecificModels = audioCppServerInfo?.checked
+    ? acIsAlign
+      ? audioCppServerInfo.alignModels
+      : audioCppServerInfo.asrModels
+    : [];
+  const acPickedModel =
+    acSpecificModels.find(m => m.id === config.audiocpp.model) || acSpecificModels[0] || null;
+  const acAlignLineCount = audioCppAlignText.split(/\r?\n/).filter(l => l.trim()).length;
+  const acAlignWordCount = audioCppAlignText.trim() ? audioCppAlignText.trim().split(/\s+/).length : 0;
 
   return (
     <div
@@ -1030,6 +1194,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                   { id: 'cohere', label: 'Cohere 2', icon: <Server size={12} /> },
                   { id: 'whisperx', label: 'WhisperX', icon: <Activity size={12} /> },
                   { id: 'speechcpp', label: 'speech.cpp', icon: <Cpu size={12} /> },
+                  { id: 'audiocpp', label: 'audio.cpp', icon: <Sliders size={12} /> },
                 ] as { id: TranscriptionProvider; label: string; icon: React.ReactNode }[]
               ).map(tab => {
                 const active = config.provider === tab.id;
@@ -1233,7 +1398,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                             tone: 'idle',
                           });
                         } else {
-                          void runHealthCheck('cohere', false);
+                          void runHealthCheck('cohere', false, config.cohere.url.trim() || undefined);
                         }
                       }}
                       placeholder="http://127.0.0.1:8000"
@@ -1756,7 +1921,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                             tone: 'idle',
                           });
                         } else {
-                          void runHealthCheck('speechcpp', false);
+                          void runHealthCheck('speechcpp', false, trimmed);
                         }
                       }}
                       placeholder="http://127.0.0.1:8080"
@@ -2191,6 +2356,375 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                   </p>
                 </div>
               )}
+
+              {/* AUDIO.CPP LOCAL */}
+              {config.provider === 'audiocpp' && (
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[11px] font-medium text-zinc-400">
+                      API Base URL <span className="text-zinc-600 font-normal">(audiocpp_server)</span>
+                    </label>
+                    <input
+                      type="text"
+                      disabled={isRunning}
+                      value={config.audiocpp.url}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setAudioCppServerInfo(null);
+                        updateConfig(prev => ({ ...prev, audiocpp: { ...prev.audiocpp, url: val } }));
+                      }}
+                      onBlur={() => {
+                        const trimmed = config.audiocpp.url.trim() || 'http://127.0.0.1:8080';
+                        if (trimmed !== config.audiocpp.url) {
+                          updateConfig(prev => ({ ...prev, audiocpp: { ...prev.audiocpp, url: trimmed } }));
+                        }
+                        const changed = trimmed !== lastCheckedUrlsRef.current.audiocpp.trim();
+                        if (changed && config.audiocpp.apiKey.trim()) {
+                          setStatusMsg({
+                            msg: 'URL changed — click the health pill to verify connection.',
+                            tone: 'idle',
+                          });
+                        } else {
+                          void runHealthCheck('audiocpp', false, trimmed);
+                        }
+                      }}
+                      placeholder="http://127.0.0.1:8080"
+                      spellCheck={false}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500 disabled:opacity-50"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[11px] font-medium text-zinc-400">
+                      API Key <span className="text-zinc-600 font-normal">(optional Bearer token)</span>
+                    </label>
+                    <div className="flex gap-1.5">
+                      <input
+                        type={showAudioCppKey ? 'text' : 'password'}
+                        value={config.audiocpp.apiKey}
+                        onChange={e => updateConfig(prev => ({ ...prev, audiocpp: { ...prev.audiocpp, apiKey: e.target.value } }))}
+                        onBlur={() => void runHealthCheck('audiocpp', false)}
+                        placeholder="Leave blank if auth is disabled"
+                        autoComplete="off"
+                        spellCheck={false}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 font-mono focus:outline-none focus:border-purple-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAudioCppKey(v => !v)}
+                        className="px-2 rounded-lg bg-zinc-900 border border-white/10 text-zinc-400 hover:text-white"
+                        title={showAudioCppKey ? 'Hide key' : 'Show key'}
+                      >
+                        {showAudioCppKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </div>
+                    <p className="text-[10px] text-zinc-500">Key is kept in memory only (not saved to localStorage).</p>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[11px] font-medium text-zinc-400">
+                      {acIsAlign ? 'Align Model' : 'ASR Model'}{' '}
+                      <span className="text-zinc-600 font-normal">(GET /v1/models)</span>
+                    </label>
+                    <div className="flex gap-1.5">
+                      <select
+                        disabled={isRunning}
+                        value={config.audiocpp.model}
+                        onChange={e => updateConfig(prev => ({ ...prev, audiocpp: { ...prev.audiocpp, model: e.target.value } }))}
+                        className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 focus:outline-none focus:border-purple-500 disabled:opacity-50"
+                      >
+                        {audioCppModels.map(m => (
+                          <option key={m.value || '__auto__'} value={m.value}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={isRunning || checkingHealth}
+                        onClick={() => void runHealthCheck('audiocpp', true)}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-300 hover:text-white disabled:opacity-50"
+                        title="Refresh configured models from /v1/models"
+                        aria-label="Refresh audio.cpp models"
+                      >
+                        <RefreshCw size={13} className={checkingHealth ? 'animate-spin' : ''} />
+                      </button>
+                    </div>
+
+                    {/* Server Model Summary */}
+                    {audioCppServerInfo?.checked && (
+                      <div className="rounded-lg border border-white/10 bg-zinc-900/80 px-2.5 py-1.5 text-[11px] flex flex-wrap items-center gap-1.5">
+                        {audioCppServerInfo.modelsError ? (
+                          <span className="text-amber-300">/v1/models error: {audioCppServerInfo.modelsError}</span>
+                        ) : acPickedModel ? (
+                          <>
+                            <span className="font-mono font-semibold text-zinc-100">{acPickedModel.id}</span>
+                            {(acPickedModel.family || acPickedModel.device) && (
+                              <span className="text-zinc-500">
+                                ({[acPickedModel.family, acPickedModel.device].filter(Boolean).join(' · ')})
+                              </span>
+                            )}
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
+                              {acSpecificModels.length} {acIsAlign ? 'Align' : 'ASR'}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                                acPickedModel.loaded
+                                  ? 'border-purple-500/30 bg-purple-500/10 text-purple-300'
+                                  : 'border-white/10 bg-zinc-800 text-zinc-400'
+                              }`}
+                            >
+                              {acPickedModel.loaded ? 'Loaded' : 'Lazy'}
+                            </span>
+                          </>
+                        ) : audioCppServerInfo.models.length > 0 ? (
+                          <span className="text-zinc-300">
+                            {audioCppServerInfo.models.length} model{audioCppServerInfo.models.length === 1 ? '' : 's'} configured (none tagged{' '}
+                            <code className="font-mono text-[10px]">task: &quot;{acIsAlign ? 'align' : 'asr'}&quot;</code>).
+                          </span>
+                        ) : (
+                          <span className="text-amber-300 leading-snug">
+                            No models listed by <code className="font-mono text-[10px]">{audioCppServerInfo.baseUrl}/v1/models</code>. Configure models in <code className="font-mono text-[10px]">server.json</code>.
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Start Server Command Helper */}
+                    <div className="rounded-lg border border-white/10 bg-zinc-900/60 p-2 flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-400">
+                        <span className="inline-flex items-center gap-1 font-medium">
+                          <Terminal size={11} className="text-orange-400" />
+                          Start server (set <code className="font-mono">&quot;cors_origins&quot;: &quot;*&quot;</code>):
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyAudioCppServeCommand()}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[10px] text-zinc-200"
+                          title="Copy audiocpp_server command"
+                        >
+                          {copiedAudioCppCmd ? <Check size={10} className="text-emerald-400" /> : <Copy size={10} />}
+                          {copiedAudioCppCmd ? 'Copied' : 'Copy'}
+                        </button>
+                      </div>
+                      <code className="block px-2 py-1 rounded bg-zinc-950 border border-white/5 text-[10.5px] font-mono text-orange-200 break-all select-all">
+                        {audioCppServeCmd}
+                      </code>
+                    </div>
+
+                    <p
+                      className={`text-[10px] leading-relaxed rounded-md px-2 py-1 ${
+                        audioCppHttpsMix
+                          ? 'border border-amber-500/30 bg-amber-500/10 text-amber-200'
+                          : 'text-zinc-500 px-0 py-0'
+                      }`}
+                    >
+                      <b className={audioCppHttpsMix ? 'text-amber-300' : 'text-zinc-400'}>HTTPS → local HTTP:</b> use{' '}
+                      <code className="font-mono">127.0.0.1</code>, allow browser <b>Local network</b> prompt
+                      (Chrome/Edge), disable <b>Brave Shields</b> (Safari blocks HTTP on HTTPS).
+                    </p>
+                  </div>
+
+                  {/* Mode Toggle */}
+                  <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-zinc-900 border border-white/10">
+                    {(['transcribe', 'align'] as const).map(mode => (
+                      <button
+                        key={mode}
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => updateConfig(prev => ({ ...prev, audiocpp: { ...prev.audiocpp, mode } }))}
+                        className={`py-1 rounded-md text-xs font-medium transition-colors disabled:opacity-50 ${
+                          config.audiocpp.mode === mode
+                            ? 'bg-orange-600 text-white'
+                            : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {mode === 'transcribe' ? 'Transcribe' : 'Forced Align'}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Language */}
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[11px] font-medium text-zinc-400">
+                      Language {acIsAlign && <span className="text-amber-400 font-normal">(required for align)</span>}
+                    </label>
+                    <select
+                      value={config.audiocpp.language}
+                      onChange={e =>
+                        updateConfig(prev => ({ ...prev, audiocpp: { ...prev.audiocpp, language: e.target.value } }))
+                      }
+                      className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 focus:outline-none focus:border-purple-500"
+                    >
+                      {AUDIOCPP_LANGUAGES.map(l => (
+                        <option key={l.value} value={l.value}>
+                          {l.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {!acIsAlign ? (
+                    <div className="flex flex-col gap-2">
+                      <div className="flex flex-col gap-1">
+                        <label
+                          className="text-[11px] font-medium text-zinc-400"
+                          title="Split long audio at quiet frames before uploading to avoid encoder limits like Qwen3 max_source_positions (~110s per pass)"
+                        >
+                          Chunk Length <span className="text-zinc-600 font-normal">(quiet-frame split)</span>
+                        </label>
+                        <select
+                          value={config.audiocpp.maxChunkSec}
+                          onChange={e =>
+                            updateConfig(prev => ({
+                              ...prev,
+                              audiocpp: { ...prev.audiocpp, maxChunkSec: Number(e.target.value) as AudioCppChunkSec },
+                            }))
+                          }
+                          className="px-2 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 focus:outline-none focus:border-purple-500"
+                        >
+                          {AUDIOCPP_CHUNK_OPTIONS.map(opt => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="flex flex-wrap gap-3 text-xs text-zinc-300">
+                        <label
+                          className="inline-flex items-center gap-1.5 cursor-pointer"
+                          title='Calls POST /v1/audio/transcriptions/details with options={"return_timestamps":true} to preserve words, segments, and speaker_turns (falls back to /v1/audio/transcriptions if unavailable)'
+                        >
+                          <input
+                            type="checkbox"
+                            checked={config.audiocpp.returnTimestamps}
+                            onChange={e =>
+                              updateConfig(prev => ({
+                                ...prev,
+                                audiocpp: { ...prev.audiocpp, returnTimestamps: e.target.checked },
+                              }))
+                            }
+                            className="accent-orange-500"
+                          />
+                          Word &amp; segment timestamps
+                        </label>
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[11px] font-medium text-zinc-400">
+                          Prompt <span className="text-zinc-600 font-normal">(optional context)</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={config.audiocpp.prompt}
+                          onChange={e =>
+                            updateConfig(prev => ({
+                              ...prev,
+                              audiocpp: { ...prev.audiocpp, prompt: e.target.value },
+                            }))
+                          }
+                          placeholder="Names, terms, or song context..."
+                          className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 focus:outline-none focus:border-purple-500"
+                        />
+                      </div>
+
+                      <p className="text-[10.5px] text-zinc-500 leading-relaxed flex gap-1.5 items-start">
+                        <Info size={12} className="shrink-0 mt-0.5 text-zinc-500" />
+                        <span className="min-w-0 break-words">
+                          Uses <code className="font-mono">/v1/audio/transcriptions/details</code> (falls back to <code className="font-mono">/v1/audio/transcriptions</code>). Non-WAV audio and files &gt;24 MB are converted to 16-bit mono WAV automatically.
+                        </span>
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      <label
+                        className="inline-flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer"
+                        title="Use timed player lines and automatically slice audio into ≤ 90s batches for POST /v1/audio/alignments (avoids Qwen3's ~110s max_source_positions limit)"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={config.audiocpp.alignBatched}
+                          onChange={e =>
+                            updateConfig(prev => ({
+                              ...prev,
+                              audiocpp: { ...prev.audiocpp, alignBatched: e.target.checked },
+                            }))
+                          }
+                          className="accent-orange-500"
+                        />
+                        Align timed player lines in ≤ 90s batches
+                      </label>
+
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                          <span>Reference Lyrics (line breaks kept)</span>
+                          <span className="font-mono text-[10px] text-zinc-500">
+                            {acAlignLineCount}L · {acAlignWordCount}W
+                          </span>
+                        </div>
+                        <textarea
+                          value={audioCppAlignText}
+                          disabled={config.audiocpp.alignBatched}
+                          onChange={e => setAudioCppAlignText(e.target.value)}
+                          rows={4}
+                          placeholder="Paste exact lyrics or transcript text here..."
+                          className="w-full px-2.5 py-2 rounded-lg bg-zinc-900 border border-white/10 text-xs text-zinc-100 focus:outline-none focus:border-orange-500 resize-y disabled:opacity-50"
+                        />
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            disabled={config.audiocpp.alignBatched}
+                            onClick={() => {
+                              if (!currentLyrics.length) {
+                                toast.info('No lyrics currently loaded in player.');
+                                return;
+                              }
+                              setAudioCppAlignText(currentLyrics.map(l => l.text.trim()).filter(Boolean).join('\n'));
+                              toast.success(`Copied ${currentLyrics.length} lines from player.`);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[11px] text-zinc-200 disabled:opacity-50"
+                          >
+                            <Copy size={11} /> Fill from Player
+                          </button>
+                        </div>
+                      </div>
+
+                      <p className="text-[10px] text-zinc-500 leading-relaxed">
+                        Calls <code className="font-mono">POST /v1/audio/alignments</code> (e.g. <code className="font-mono">qwen3_forced_aligner</code>). Select a specific <b>Language</b> (not Auto-detect). Enable batch mode above for songs longer than ~110s when timed lyrics are loaded.
+                      </p>
+                    </div>
+                  )}
+
+                  <details className="rounded-lg border border-white/10 bg-zinc-900/50 px-2.5 py-2">
+                    <summary className="text-[11px] font-semibold text-zinc-400 cursor-pointer select-none">
+                      Advanced Request Options (JSON)
+                    </summary>
+                    <div className="flex flex-col gap-1.5 mt-2">
+                      <label className="text-[10px] text-zinc-500">
+                        Extra <code className="font-mono">options</code> JSON{' '}
+                        <span className="text-zinc-600">(model-specific, optional)</span>
+                      </label>
+                      <textarea
+                        rows={2}
+                        spellCheck={false}
+                        value={config.audiocpp.optionsJson}
+                        onChange={e =>
+                          updateConfig(prev => ({
+                            ...prev,
+                            audiocpp: { ...prev.audiocpp, optionsJson: e.target.value },
+                          }))
+                        }
+                        placeholder='{"beam_size": 4, "temperature": 0}'
+                        className="px-2 py-1 rounded bg-zinc-950 border border-white/10 text-[11px] font-mono text-zinc-200 focus:outline-none focus:border-purple-500 resize-y"
+                      />
+                      <p className="text-[10px] text-zinc-500">
+                        Merged into the multipart <code className="font-mono">options</code> field for <code className="font-mono">/v1/audio/transcriptions/details</code> and <code className="font-mono">/v1/audio/alignments</code>.
+                      </p>
+                    </div>
+                  </details>
+                </div>
+              )}
             </section>
 
             {/* Audio Input Card */}
@@ -2353,7 +2887,8 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                   className="flex-1 h-9 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   {isRunning ? <Loader2 size={14} className="animate-spin" /> : <Play size={13} fill="currentColor" />}
-                  {config.provider === 'cohere' && config.cohere.mode === 'align'
+                  {(config.provider === 'cohere' && config.cohere.mode === 'align') ||
+                  (config.provider === 'audiocpp' && config.audiocpp.mode === 'align')
                     ? 'Run Forced Alignment'
                     : config.provider === 'whisperx' && config.whisperx.task === 'translate'
                       ? 'Run Translation'
@@ -2361,12 +2896,12 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                 </button>
                 <button
                   type="button"
-                  disabled={!isRunning}
+                  disabled={!isRunning || isAborting}
                   onClick={() => void handleAbort()}
                   className="h-9 px-3 rounded-lg border border-red-500/40 bg-red-500/10 text-red-300 hover:bg-red-500/20 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-35 disabled:cursor-not-allowed"
                 >
                   <Square size={12} fill="currentColor" />
-                  Abort
+                  {isAborting ? 'Aborting...' : 'Abort'}
                 </button>
               </div>
 
@@ -2469,6 +3004,19 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                           className="accent-orange-500"
                         />
                         Keep speech.cpp segments
+                      </label>
+                    )}
+                    {config.provider === 'audiocpp' && (
+                      <label className="inline-flex items-center gap-1.5 normal-case font-medium text-zinc-300 cursor-pointer text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={config.audiocpp.keepSegments}
+                          onChange={e =>
+                            updateConfig(prev => ({ ...prev, audiocpp: { ...prev.audiocpp, keepSegments: e.target.checked } }))
+                          }
+                          className="accent-orange-500"
+                        />
+                        Keep audio.cpp segments
                       </label>
                     )}
                   </div>
@@ -2653,7 +3201,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                         No <b className="text-zinc-300">{getProviderLabel(config.provider)}</b> result yet.
                       </p>
                       <p className="text-[11px] text-zinc-600 max-w-sm">
-                        Configure your provider, select or record audio, and click <b className="text-zinc-400">Run Transcription</b> (or import Raw JSON from Cohere / WhisperX / speech.cpp).
+                        Configure your provider, select or record audio, and click <b className="text-zinc-400">Run Transcription</b> (or import Raw JSON from Cohere / WhisperX / speech.cpp / audio.cpp).
                       </p>
                     </div>
                   ) : (
@@ -2802,7 +3350,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
             <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <FileCode size={16} className="text-orange-400" />
-                Import Raw JSON (Cohere / WhisperX / speech.cpp)
+                Import Raw JSON (Cohere / WhisperX / speech.cpp / audio.cpp)
               </h3>
               <button onClick={() => setShowImportJson(false)} className="p-1 text-zinc-400 hover:text-white rounded">
                 <X size={16} />
@@ -2811,7 +3359,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
             <div className="p-4 flex flex-col gap-3 overflow-y-auto">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] text-zinc-400">
-                  Supports Cohere Transcribe 2, WhisperX v1/v2, and speech.cpp (<code>verbose_json</code>, <code>diarized_json</code>, <code>speech asr --format json</code>) outputs.
+                  Supports Cohere Transcribe 2, WhisperX v1/v2, speech.cpp (<code>verbose_json</code>, <code>diarized_json</code>, <code>speech asr --format json</code>), and audio.cpp (<code>start_sample</code>/<code>end_sample</code>, <code>speaker_turns</code>) outputs.
                 </span>
                 <div>
                   <input
@@ -2824,7 +3372,11 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                       if (!f) return;
                       setImportJsonFileName(f.name);
                       const reader = new FileReader();
-                      reader.onload = () => setImportJsonText(String(reader.result || ''));
+                      reader.onload = () => {
+                        const txt = String(reader.result || '');
+                        setImportJsonSnapshot(txt);
+                        setImportJsonText(txt);
+                      };
                       reader.readAsText(f);
                       e.target.value = '';
                     }}
@@ -2840,7 +3392,11 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
               </div>
               <textarea
                 value={importJsonText}
-                onChange={e => setImportJsonText(e.target.value)}
+                onChange={e => {
+                  const val = e.target.value;
+                  setImportJsonText(val);
+                  if (val !== importJsonSnapshot) setImportJsonFileName('');
+                }}
                 onDragOver={e => e.preventDefault()}
                 onDrop={e => {
                   const f = e.dataTransfer.files?.[0];
@@ -2848,7 +3404,11 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                   e.preventDefault();
                   setImportJsonFileName(f.name);
                   const reader = new FileReader();
-                  reader.onload = () => setImportJsonText(String(reader.result || ''));
+                  reader.onload = () => {
+                    const txt = String(reader.result || '');
+                    setImportJsonSnapshot(txt);
+                    setImportJsonText(txt);
+                  };
                   reader.readAsText(f);
                 }}
                 rows={10}

@@ -1299,7 +1299,7 @@ export const parseJSON = (jsonContent: string): LyricLine[] => {
       return normalizeLyricWordEndTimes(deduplicateConsecutiveSongParts(attached));
     }
 
-    // 4. Raw transcription JSON (Cohere Transcribe 2, WhisperX v1/v2, speech.cpp, or Gemini)
+    // 4. Raw transcription JSON (Cohere Transcribe 2, WhisperX v1/v2, speech.cpp, audio.cpp, or Gemini)
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const target = parsed.result && typeof parsed.result === 'object' && !Array.isArray(parsed.result)
         ? parsed.result
@@ -1327,7 +1327,8 @@ export const parseJSON = (jsonContent: string): LyricLine[] => {
               normalized,
               cfg.lineBreak,
               (normalized.provider === 'whisperx' && cfg.whisperx.keepSegments) ||
-                (normalized.provider === 'speechcpp' && cfg.speechcpp.keepSegments)
+                (normalized.provider === 'speechcpp' && cfg.speechcpp.keepSegments) ||
+                (normalized.provider === 'audiocpp' && cfg.audiocpp.keepSegments)
             );
         if (converted.length > 0) {
           return normalizeLyricWordEndTimes(converted);
