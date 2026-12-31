@@ -522,11 +522,21 @@ const STRONG_BREAK_RE = /[.!?…;]+["'”’)\]]*$/;
 const SENTENCE_END_RE = /[.!?…]["'”’)\]]*$/;
 const SOFT_BREAK_RE = /[,:—–]+["'”’)\]]*$/;
 
+function firstWordLower(text: string): string {
+  const m = text.match(/[A-Za-z0-9'’]+/);
+  return m ? m[0].toLowerCase() : '';
+}
+
+function startsWithUppercaseWord(text: string): boolean {
+  const m = text.match(/[A-Za-z]/);
+  return Boolean(m && m[0] === m[0].toUpperCase() && m[0] !== m[0].toLowerCase());
+}
+
 /**
  * Collects adjacent `<p>` / LRC lines that belong to the same broken sentence
- * (previous line does not end with `.`/`!`/`?`, gap <= 1.2s) so phrases split
- * across subtitle lines (e.g. `"unlocking your full"` + `"potential"`) still
- * trigger contextual OpenType alternates & rewrites without changing which line displays.
+ * (previous line does not end with `.`/`!`/`?`, next line continues in lowercase
+ * without repeating the opener, gap <= 1.2s) so phrases split across subtitle lines
+ * (e.g. `"unlocking your full"` + `"potential"`) still trigger contextual alternates.
  */
 function buildAdjacentSentenceContext(
   lines: AdaptedSpecialLine[],
@@ -540,6 +550,17 @@ function buildAdjacentSentenceContext(
   const MAX_GAP_SEC = 1.2;
   const MAX_TOTAL_CHARS = 280;
 
+  const isLikelyContinuation = (prevTxt: string, nextTxt: string): boolean => {
+    if (!prevTxt || !nextTxt) return false;
+    if (SENTENCE_END_RE.test(prevTxt)) return false;
+    // New capitalized sentence or repeated opening word (e.g. "let that sink in" / "let that sink into...")
+    if (startsWithUppercaseWord(nextTxt)) return false;
+    const w1 = firstWordLower(prevTxt);
+    const w2 = firstWordLower(nextTxt);
+    if (w1 && w2 && w1 === w2) return false;
+    return true;
+  };
+
   let totalLen = cur.text.trim().length;
   const prevParts: string[] = [];
   let cursor = idx;
@@ -548,7 +569,8 @@ function buildAdjacentSentenceContext(
     const curr = lines[cursor];
     if (!prev || prev.isBg) break;
     const prevTxt = prev.text.trim();
-    if (!prevTxt || SENTENCE_END_RE.test(prevTxt)) break;
+    const currTxt = curr.text.trim();
+    if (!isLikelyContinuation(prevTxt, currTxt)) break;
     if (curr.start - prev.end > MAX_GAP_SEC) break;
     if (totalLen + prevTxt.length + 1 > MAX_TOTAL_CHARS) break;
     prevParts.unshift(prevTxt);
@@ -564,7 +586,7 @@ function buildAdjacentSentenceContext(
     if (!next || next.isBg) break;
     const currTxt = curr.text.trim();
     const nextTxt = next.text.trim();
-    if (!currTxt || !nextTxt || SENTENCE_END_RE.test(currTxt)) break;
+    if (!isLikelyContinuation(currTxt, nextTxt)) break;
     if (next.start - curr.end > MAX_GAP_SEC) break;
     if (totalLen + nextTxt.length + 1 > MAX_TOTAL_CHARS) break;
     nextParts.push(nextTxt);
@@ -962,12 +984,17 @@ function drawOriginalSubline(
   const isChanged = built.hasMatches || heroHasSquiggle || slopSpans.length > 0;
   if (cfg.onlyWhenChanged && !isChanged) return;
 
+  const customPrefix = cfg.customOriginalLabel?.trim() || '';
   const prefix =
     cfg.originalLabel === 'typed'
       ? 'You typed: '
       : cfg.originalLabel === 'original'
         ? 'Original: '
-        : '';
+        : cfg.originalLabel === 'custom'
+          ? customPrefix
+            ? `${customPrefix} `
+            : ''
+          : '';
 
   ctx.save();
   ctx.globalAlpha *= alpha;
@@ -1168,10 +1195,12 @@ export function renderContextualFontFrame(
     ctx.restore();
   } else {
   const { activeIdx, lastLineIdx, bounds, effectiveEnd } = resolveActiveSpecialLineIndex(adapted, time);
+  // For fade/slide, keep only a short graceful exit tail (0.28s) so lines don't pop back after fading out.
+  const maxTailSec = cfg.animationMode === 'fade' || cfg.animationMode === 'slide' ? 0.28 : 1.2;
   const activeLine: AdaptedSpecialLine | null =
     activeIdx >= 0
       ? adapted[activeIdx]
-      : lastLineIdx >= 0 && time < (adapted[lastLineIdx]?.end ?? 0) + 1.2
+      : lastLineIdx >= 0 && time < (adapted[lastLineIdx]?.end ?? 0) + maxTailSec
         ? adapted[lastLineIdx]
         : null;
 
@@ -1194,10 +1223,15 @@ export function renderContextualFontFrame(
         ? adapted[1]
         : null;
 
-  const lineStart = bounds?.start ?? 0;
-  const lineEnd = activeIdx >= 0 ? Math.max(lineStart + 0.5, effectiveEnd) : lineStart + 3.5;
+  const lineStart = activeIdx >= 0 ? (bounds?.start ?? activeLine?.start ?? 0) : (activeLine?.start ?? 0);
+  const lineEnd =
+    activeIdx >= 0
+      ? Math.max(lineStart + 0.35, effectiveEnd)
+      : Math.max(lineStart + 0.35, activeLine?.end ?? lineStart + 3.5);
+  const lineDur = Math.max(0.35, lineEnd - lineStart);
   const elapsed = Math.max(0, time - lineStart);
   const remain = Math.max(0, lineEnd - time);
+  const tailElapsed = activeIdx < 0 && activeLine ? Math.max(0, time - activeLine.end) : -1;
 
   let enterAlpha = 1;
   let offsetY = 0;
@@ -1208,11 +1242,37 @@ export function renderContextualFontFrame(
 
   if (activeLine && fullText) {
     if (cfg.animationMode === 'fade') {
-      enterAlpha = easeOutCubic(clamp(elapsed / 0.28, 0, 1)) * (activeIdx >= 0 ? clamp(remain / 0.2, 0, 1) : 1);
+      const inDur = Math.min(0.26, lineDur * 0.28);
+      const outDur = Math.min(0.2, lineDur * 0.22);
+      if (tailElapsed >= 0) {
+        enterAlpha = easeOutCubic(clamp(1 - tailElapsed / 0.24, 0, 1));
+      } else {
+        const inP = elapsed <= 0.001 ? 1 : easeOutCubic(clamp(elapsed / inDur, 0, 1));
+        const hasImmediateNext =
+          activeIdx >= 0 &&
+          activeIdx + 1 < adapted.length &&
+          adapted[activeIdx + 1].start - lineEnd < 0.06;
+        const outP = hasImmediateNext ? easeOutCubic(clamp(remain / outDur, 0, 1)) : 1;
+        enterAlpha = inP * outP;
+      }
     } else if (cfg.animationMode === 'slide') {
-      const inP = easeOutCubic(clamp(elapsed / 0.36, 0, 1));
-      enterAlpha = inP * (activeIdx >= 0 ? clamp(remain / 0.22, 0, 1) : 1);
-      offsetY = (1 - inP) * clamp(H * 0.022, 10, 26);
+      const inDur = Math.min(0.32, lineDur * 0.3);
+      const outDur = Math.min(0.22, lineDur * 0.24);
+      const slideDist = refSize * 0.028;
+      if (tailElapsed >= 0) {
+        const tP = easeOutCubic(clamp(tailElapsed / 0.24, 0, 1));
+        enterAlpha = 1 - tP;
+        offsetY = -tP * slideDist * 0.65;
+      } else {
+        const inP = elapsed <= 0.001 ? 1 : easeOutCubic(clamp(elapsed / inDur, 0, 1));
+        const hasImmediateNext =
+          activeIdx >= 0 &&
+          activeIdx + 1 < adapted.length &&
+          adapted[activeIdx + 1].start - lineEnd < 0.06;
+        const outP = hasImmediateNext ? easeOutCubic(clamp(remain / outDur, 0, 1)) : 1;
+        enterAlpha = inP * outP;
+        offsetY = (1 - inP) * slideDist - (1 - outP) * slideDist * 0.65;
+      }
     } else if (cfg.animationMode === 'typewriter') {
       const tw = computeTypewriterVisibleCount(activeLine, fullText, time, lineStart, lineEnd, cfg.typewriterSpeed);
       const gs = splitGraphemesSafe(fullText);
@@ -1417,14 +1477,16 @@ export function renderContextualFontFrame(
       const canSliceSingleLine = !isRtlText(sourceText) && sourceText.trim().length > 0;
 
       // Bridge adjacent `<p>` lines belonging to the same sentence (e.g. `"unlocking your full"` + `"potential"`)
-      // while shaping on 1 unwrapped line, then slice strictly `[targetStart .. targetEnd]` for display!
-      const ctxPrefix = canSliceSingleLine ? sentenceCtx.prefix : '';
-      const ctxSuffix = canSliceSingleLine && sourceText.length >= fullText.length ? sentenceCtx.suffix : '';
-      const evalText = (ctxPrefix ? `${ctxPrefix} ` : '') + sourceText + (ctxSuffix ? ` ${ctxSuffix}` : '');
-      const targetOffset = ctxPrefix ? ctxPrefix.length + 1 : 0;
+      // while shaping on 1 unwrapped line, then slice strictly `[targetStart .. targetEnd]` for display.
+      // Monotonicity guard: if bridging would cancel a highlight that `sourceText` already had on its own
+      // (e.g. SlopSans CUES guard when followed by another word), fall back to `sourceText` alone!
+      let ctxPrefix = canSliceSingleLine ? sentenceCtx.prefix : '';
+      let ctxSuffix = canSliceSingleLine && sourceText.length >= fullText.length ? sentenceCtx.suffix : '';
+      let evalText = (ctxPrefix ? `${ctxPrefix} ` : '') + sourceText + (ctxSuffix ? ` ${ctxSuffix}` : '');
+      let targetOffset = ctxPrefix ? ctxPrefix.length + 1 : 0;
 
       const layerLines = canSliceSingleLine ? [evalText] : displayLines;
-      const layers = extractLineLayers(
+      let layers = extractLineLayers(
         layerLines,
         activeHeroFamily,
         alignedFs,
@@ -1432,6 +1494,39 @@ export function renderContextualFontFrame(
         contentW,
         hooks.cacheKey
       );
+
+      if (canSliceSingleLine && (ctxPrefix || ctxSuffix) && layers) {
+        const soloLayers = extractLineLayers(
+          [sourceText],
+          activeHeroFamily,
+          alignedFs,
+          alignedLh,
+          contentW,
+          hooks.cacheKey
+        );
+        if (soloLayers && soloLayers.hasSquiggle) {
+          const soloCov = soloLayers.squiggleSpans.reduce((s, [a, b]) => s + (b - a), 0);
+          const probeC = getScratchCanvas('a', 16, 16);
+          const probeX = probeC?.getContext('2d', { willReadFrequently: true });
+          if (probeX) probeX.font = `400 ${alignedFs}px ${activeHeroFamily}`;
+          const tS = probeX ? probeX.measureText(evalText.slice(0, targetOffset)).width : 0;
+          const tE = probeX ? probeX.measureText(evalText.slice(0, targetOffset + sourceText.length)).width : layers.textWidth;
+          const tW = Math.max(1, tE - tS);
+          const evalW = Math.max(1, layers.textWidth);
+          const bridgedCov = layers.squiggleSpans.reduce((s, [a, b]) => {
+            const c0 = clamp((a * evalW - tS) / tW, 0, 1);
+            const c1 = clamp((b * evalW - tS) / tW, 0, 1);
+            return s + Math.max(0, c1 - c0);
+          }, 0);
+          if (bridgedCov < soloCov - 0.02) {
+            layers = soloLayers;
+            ctxPrefix = '';
+            ctxSuffix = '';
+            evalText = sourceText;
+            targetOffset = 0;
+          }
+        }
+      }
 
       if (layers && layers.textMask) {
         if (layers.tintedTextColor !== palette.ink || !layers.tintedTextCanvas) {
@@ -1709,7 +1804,7 @@ export function sanitizeContextSansBaseConfig(
   const validThemes: readonly ContextSansStageTheme[] = ['light', 'dark', 'shared'];
   const validAnims: readonly ContextSansAnimation[] = ['none', 'fade', 'slide', 'typewriter'];
   const validEffects: readonly ContextSansUnderlineEffect[] = ['instant', 'draw', 'pulse'];
-  const validLabels: readonly ContextSansOriginalLabel[] = ['typed', 'original', 'none'];
+  const validLabels: readonly ContextSansOriginalLabel[] = ['typed', 'original', 'custom', 'none'];
   const twSpeed = Number(src.typewriterSpeed);
   const heroScale = Number(src.heroScale);
   const origScale = Number(src.originalScale);
@@ -1737,6 +1832,10 @@ export function sanitizeContextSansBaseConfig(
     showRawInHero:
       src.showRawInHero !== undefined ? Boolean(src.showRawInHero) : defaults.showRawInHero,
     originalLabel: validLabels.includes(src.originalLabel) ? src.originalLabel : defaults.originalLabel,
+    customOriginalLabel:
+      typeof src.customOriginalLabel === 'string'
+        ? src.customOriginalLabel.slice(0, 48)
+        : defaults.customOriginalLabel,
     highlightOriginalWords:
       src.highlightOriginalWords !== undefined
         ? Boolean(src.highlightOriginalWords)
@@ -2049,13 +2148,14 @@ export const ContextSansCommonControls: React.FC<ContextSansCommonControlsProps>
         />
         {cfg.showOriginalText && (
           <>
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Original Label</span>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-4 gap-1.5">
                 {(
                   [
                     { id: 'typed', label: 'You typed:' },
                     { id: 'original', label: 'Original:' },
+                    { id: 'custom', label: 'Custom' },
                     { id: 'none', label: 'No label' },
                   ] as ReadonlyArray<{ id: ContextSansOriginalLabel; label: string }>
                 ).map(lbl => (
@@ -2063,7 +2163,7 @@ export const ContextSansCommonControls: React.FC<ContextSansCommonControlsProps>
                     key={lbl.id}
                     type="button"
                     onClick={() => update({ originalLabel: lbl.id })}
-                    className={`px-2 py-1.5 rounded-lg text-[10px] font-medium border transition-all ${
+                    className={`px-1.5 py-1.5 rounded-lg text-[10px] font-medium border transition-all truncate ${
                       cfg.originalLabel === lbl.id
                         ? 'bg-purple-600 border-purple-500 text-white'
                         : 'bg-zinc-800/40 border-white/10 text-zinc-300 hover:border-white/25'
@@ -2073,6 +2173,17 @@ export const ContextSansCommonControls: React.FC<ContextSansCommonControlsProps>
                   </button>
                 ))}
               </div>
+              {cfg.originalLabel === 'custom' && (
+                <input
+                  type="text"
+                  aria-label="Custom Original Label"
+                  maxLength={48}
+                  value={cfg.customOriginalLabel}
+                  onChange={e => update({ customOriginalLabel: e.target.value })}
+                  placeholder="e.g. Teks asli:"
+                  className="w-full bg-zinc-900 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:ring-1 focus:ring-purple-500"
+                />
+              )}
             </div>
             <SpecialToggleRow
               label="Highlight Changed Words"
