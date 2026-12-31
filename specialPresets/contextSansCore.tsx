@@ -691,11 +691,39 @@ function fitHeroLayout(
   refSize: number,
   isPortrait: boolean,
   heroScale: number,
-  keepCommaTogether = false
+  keepCommaTogether = false,
+  fixedFontSize = false
 ): { fontSize: number; lineHeight: number; lines: string[] } {
   // All font-size and wrap thresholds MUST scale proportionally with `refSize = Math.min(W, H)`
   // so Normal Web Preview, Fullscreen Preview, 720p, and 1080p Image Capture/Export produce
   // identical line counts, identical word-wrap break points, and identical proportions!
+  const minWrapFs = Math.max(10, refSize * 0.024);
+
+  if (fixedFontSize) {
+    // Fixed font size mode: keep the exact same font size across every lyric line,
+    // controlled by `heroScale`, wrapping cleanly at punctuation / word boundaries.
+    const fixedFs = clamp(
+      (isPortrait ? 0.07 : 0.066) * refSize * heroScale,
+      minWrapFs,
+      refSize * 0.25
+    );
+    ctx.font = `400 ${fixedFs}px ${fontFamily}`;
+    const wrapped = wrapPlainLines(ctx, text, maxWidth, keepCommaTogether);
+    const lh = fixedFs * 1.38;
+    if (wrapped.length * lh <= maxHeight) {
+      return { fontSize: fixedFs, lineHeight: lh, lines: wrapped };
+    }
+    // Safety floor only if a huge paragraph overflows vertical stage height
+    const fitRatio = clamp(maxHeight / Math.max(1, wrapped.length * lh), 0.45, 1);
+    const safeFs = Math.max(minWrapFs, fixedFs * fitRatio);
+    ctx.font = `400 ${safeFs}px ${fontFamily}`;
+    return {
+      fontSize: safeFs,
+      lineHeight: safeFs * 1.36,
+      lines: wrapPlainLines(ctx, text, maxWidth, keepCommaTogether),
+    };
+  }
+
   const baseMax = isPortrait
     ? clamp(maxWidth * 0.14, refSize * 0.055, refSize * 0.16)
     : clamp(maxWidth * 0.115, refSize * 0.06, refSize * 0.18);
@@ -705,7 +733,6 @@ function fitHeroLayout(
     refSize * 0.028,
     maxFs
   );
-  const minWrapFs = Math.max(10, refSize * 0.024);
   const fsStep = Math.max(0.75, refSize * 0.004);
 
   ctx.font = `400 100px ${fontFamily}`;
@@ -1230,7 +1257,8 @@ export function renderContextualFontFrame(
       refSize,
       isPortrait,
       cfg.heroScale,
-      Boolean(hooks.keepCommaTogether)
+      Boolean(hooks.keepCommaTogether),
+      Boolean(cfg.fixedFontSize)
     );
 
     const origFs = Math.max(10, refSize * (isPortrait ? 0.033 : 0.028) * cfg.originalScale);
@@ -1308,7 +1336,8 @@ export function renderContextualFontFrame(
         refSize,
         isPortrait,
         cfg.heroScale,
-        Boolean(hooks.keepCommaTogether)
+        Boolean(hooks.keepCommaTogether),
+        Boolean(cfg.fixedFontSize)
       );
 
       ctx.font = `400 ${stableLayout.fontSize}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
@@ -1316,7 +1345,7 @@ export function renderContextualFontFrame(
       const wrappedRows =
         stableLayout.lines.length <= 1
           ? [{ text: drawText, start: 0, end: drawText.length }]
-          : fullSentCount >= 2 && stableLayout.lines.length === fullSentCount
+          : !cfg.fixedFontSize && fullSentCount >= 2 && stableLayout.lines.length === fullSentCount
             ? splitBySentenceWithRanges(drawText)
             : wrapLinesWithRanges(ctx, drawText, contentW * 0.96, Boolean(hooks.keepCommaTogether));
 
@@ -1426,7 +1455,7 @@ export function renderContextualFontFrame(
           wrappedRows =
             heroLayout.lines.length <= 1
               ? [{ text: sourceText, start: 0, end: sourceText.length }]
-              : fullSentCount >= 2 && heroLayout.lines.length === fullSentCount
+              : !cfg.fixedFontSize && fullSentCount >= 2 && heroLayout.lines.length === fullSentCount
                 ? splitBySentenceWithRanges(sourceText)
                 : wrapLinesWithRanges(ctx, sourceText, contentW * 0.96, Boolean(hooks.keepCommaTogether));
         }
@@ -1714,6 +1743,8 @@ export function sanitizeContextSansBaseConfig(
         : defaults.highlightOriginalWords,
     onlyWhenChanged:
       src.onlyWhenChanged !== undefined ? Boolean(src.onlyWhenChanged) : defaults.onlyWhenChanged,
+    fixedFontSize:
+      src.fixedFontSize !== undefined ? Boolean(src.fixedFontSize) : defaults.fixedFontSize,
     heroScale: clamp(
       Number.isFinite(heroScale) ? Math.round(heroScale * 20) / 20 : defaults.heroScale,
       0.6,
@@ -1938,7 +1969,35 @@ export const ContextSansCommonControls: React.FC<ContextSansCommonControlsProps>
 
       {/* Typography Size */}
       <div className="space-y-2 bg-zinc-800/30 border border-white/5 rounded-lg p-2.5">
-        <div className="text-[10px] text-zinc-500 font-bold uppercase">Typography Size</div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-[10px] text-zinc-500 font-bold uppercase">Typography Size</div>
+          <div className="inline-flex rounded-md border border-white/10 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => update({ fixedFontSize: false })}
+              className={`px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                !cfg.fixedFontSize
+                  ? 'bg-purple-600 text-white'
+                  : 'bg-zinc-800/60 text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="Scale each line dynamically to fit stage width"
+            >
+              Auto-Fit
+            </button>
+            <button
+              type="button"
+              onClick={() => update({ fixedFontSize: true })}
+              className={`px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                cfg.fixedFontSize
+                  ? 'bg-purple-600 text-white'
+                  : 'bg-zinc-800/60 text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="Keep a constant font size across all lines"
+            >
+              Fixed Size
+            </button>
+          </div>
+        </div>
         <div className="space-y-1">
           <div className="flex justify-between text-[10px]">
             <span className="text-zinc-300">Main Line Size</span>

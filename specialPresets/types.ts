@@ -261,6 +261,7 @@ export interface ContextSansBaseConfig {
   originalLabel: ContextSansOriginalLabel;
   highlightOriginalWords: boolean;
   onlyWhenChanged: boolean;
+  fixedFontSize: boolean;
   heroScale: number; // 0.6..1.6
   originalScale: number; // 0.6..1.6
   showHeader: boolean;
@@ -483,6 +484,7 @@ export const DEFAULT_SLOP_SANS_CONFIG: SlopSansSpecialConfig = {
   originalLabel: 'original',
   highlightOriginalWords: true,
   onlyWhenChanged: false,
+  fixedFontSize: false,
   heroScale: 1.0,
   originalScale: 1.0,
   showHeader: true,
@@ -505,6 +507,7 @@ export const DEFAULT_SOPAN_SANS_CONFIG: SopanSansSpecialConfig = {
   highlightOriginalWords: true,
   strikethroughOriginal: false,
   onlyWhenChanged: false,
+  fixedFontSize: false,
   heroScale: 1.0,
   originalScale: 1.0,
   showHeader: true,
@@ -526,6 +529,7 @@ export const DEFAULT_SAWIT_SANS_CONFIG: SawitSansSpecialConfig = {
   originalLabel: 'original',
   highlightOriginalWords: true,
   onlyWhenChanged: false,
+  fixedFontSize: false,
   heroScale: 1.0,
   originalScale: 1.0,
   showHeader: true,
@@ -549,6 +553,7 @@ export const DEFAULT_KASAR_SANS_CONFIG: KasarSansSpecialConfig = {
   strikethroughOriginal: false,
   kasarMode: 'default',
   onlyWhenChanged: false,
+  fixedFontSize: false,
   heroScale: 1.0,
   originalScale: 1.0,
   showHeader: true,
