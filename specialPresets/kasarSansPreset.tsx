@@ -4,6 +4,7 @@ import {
   ensureContextFontRegistered,
   renderContextualFontFrame,
   sanitizeContextSansBaseConfig,
+  type ContextSentenceSlice,
   type OriginalHighlightSegment,
 } from './contextSansCore';
 import { SpecialToggleRow } from './SpecialSharedSettings';
@@ -90,15 +91,32 @@ function ensureKasarScript(): Promise<void> {
   return kasarLoadPromise;
 }
 
+function findKasarHitsInSlice(
+  text: string,
+  mode: KasarSansMode,
+  sentenceCtx?: ContextSentenceSlice
+): KasarHit[] {
+  const api = getKasarApi();
+  if (!api || !text) return [];
+  const prefix = sentenceCtx?.prefix || '';
+  const suffix = sentenceCtx?.suffix || '';
+  if (!prefix && !suffix) return api.find(text, mode).filter(h => h.changed);
+
+  const evalText = (prefix ? `${prefix} ` : '') + text + (suffix ? ` ${suffix}` : '');
+  const offset = prefix ? prefix.length + 1 : 0;
+  const endLimit = offset + text.length;
+  return api
+    .find(evalText, mode)
+    .filter(h => h.changed && h.start >= offset && h.end <= endLimit)
+    .map(h => ({ ...h, start: h.start - offset, end: h.end - offset }));
+}
+
 function resolveKasarDisplayLine(
   text: string,
-  mode: KasarSansMode
+  mode: KasarSansMode,
+  sentenceCtx?: ContextSentenceSlice
 ): { displayText: string; spans: Array<{ start: number; end: number }>; hasMatches: boolean } {
-  const api = getKasarApi();
-  if (!api || !text) {
-    return { displayText: text, spans: [], hasMatches: false };
-  }
-  const hits = api.find(text, mode).filter(h => h.changed);
+  const hits = findKasarHitsInSlice(text, mode, sentenceCtx);
   if (hits.length === 0) {
     return { displayText: text, spans: [], hasMatches: false };
   }
@@ -123,10 +141,10 @@ function resolveKasarDisplayLine(
 function buildKasarOriginalSegments(
   fullText: string,
   visibleLen: number,
-  mode: KasarSansMode
+  mode: KasarSansMode,
+  sentenceCtx?: ContextSentenceSlice
 ): { segments: OriginalHighlightSegment[]; hasMatches: boolean } {
-  const api = getKasarApi();
-  const hits = api ? api.find(fullText, mode).filter(h => h.changed) : [];
+  const hits = findKasarHitsInSlice(fullText, mode, sentenceCtx);
   const shown = fullText.slice(0, visibleLen);
   if (hits.length === 0) {
     return { segments: [{ text: shown, highlighted: false }], hasMatches: false };
@@ -175,9 +193,10 @@ function renderKasarSansFrame(rc: SpecialPresetRenderContext): void {
     defaultUnderlineDark: '#ff4d6d',
     underlineGradient: cfg.kasarMode === 'flame' ? ['#f97316', '#d11a42'] : undefined,
     strikethroughOriginal: cfg.strikethroughOriginal,
-    buildOriginalSegments: (fullText, visibleLen) =>
-      buildKasarOriginalSegments(fullText, visibleLen, cfg.kasarMode),
-    resolveDisplayLine: text => resolveKasarDisplayLine(text, cfg.kasarMode),
+    buildOriginalSegments: (fullText, visibleLen, sentenceCtx) =>
+      buildKasarOriginalSegments(fullText, visibleLen, cfg.kasarMode, sentenceCtx),
+    resolveDisplayLine: (text, sentenceCtx) =>
+      resolveKasarDisplayLine(text, cfg.kasarMode, sentenceCtx),
   });
 }
 

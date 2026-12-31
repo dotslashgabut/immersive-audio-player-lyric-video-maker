@@ -4,6 +4,7 @@ import {
   ensureContextFontRegistered,
   renderContextualFontFrame,
   sanitizeContextSansBaseConfig,
+  type ContextSentenceSlice,
   type OriginalHighlightSegment,
 } from './contextSansCore';
 import { SpecialToggleRow } from './SpecialSharedSettings';
@@ -87,12 +88,28 @@ function ensureSopanSoftenScript(): Promise<void> {
   return softenLoadPromise;
 }
 
+function findSopanHitsInSlice(text: string, sentenceCtx?: ContextSentenceSlice): SopanHit[] {
+  const api = getSopanApi();
+  if (!api || !text) return [];
+  const prefix = sentenceCtx?.prefix || '';
+  const suffix = sentenceCtx?.suffix || '';
+  if (!prefix && !suffix) return api.find(text);
+
+  const evalText = (prefix ? `${prefix} ` : '') + text + (suffix ? ` ${suffix}` : '');
+  const offset = prefix ? prefix.length + 1 : 0;
+  const endLimit = offset + text.length;
+  return api
+    .find(evalText)
+    .filter(h => h.start >= offset && h.end <= endLimit)
+    .map(h => ({ ...h, start: h.start - offset, end: h.end - offset }));
+}
+
 function buildSopanOriginalSegments(
   fullText: string,
-  visibleLen: number
+  visibleLen: number,
+  sentenceCtx?: ContextSentenceSlice
 ): { segments: OriginalHighlightSegment[]; hasMatches: boolean } {
-  const api = getSopanApi();
-  const hits = api ? api.find(fullText) : [];
+  const hits = findSopanHitsInSlice(fullText, sentenceCtx);
   const shown = fullText.slice(0, visibleLen);
   if (hits.length === 0) {
     return { segments: [{ text: shown, highlighted: false }], hasMatches: false };
@@ -117,16 +134,15 @@ function buildSopanOriginalSegments(
   return { segments, hasMatches: true };
 }
 
-function resolveSopanDisplayLine(text: string): {
+function resolveSopanDisplayLine(
+  text: string,
+  sentenceCtx?: ContextSentenceSlice
+): {
   displayText: string;
   spans: Array<{ start: number; end: number }>;
   hasMatches: boolean;
 } {
-  const api = getSopanApi();
-  if (!api || !text) {
-    return { displayText: text, spans: [], hasMatches: false };
-  }
-  const hits = api.find(text);
+  const hits = findSopanHitsInSlice(text, sentenceCtx);
   if (hits.length === 0) {
     return { displayText: text, spans: [], hasMatches: false };
   }
