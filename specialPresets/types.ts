@@ -246,7 +246,7 @@ export interface VectorStageSpecialConfig {
 export type ContextSansStageTheme = 'light' | 'dark' | 'shared';
 export type ContextSansAnimation = 'none' | 'fade' | 'slide' | 'typewriter';
 export type ContextSansUnderlineEffect = 'instant' | 'draw' | 'pulse';
-export type ContextSansOriginalLabel = 'typed' | 'original' | 'none';
+export type ContextSansOriginalLabel = 'typed' | 'original' | 'custom' | 'none';
 
 export interface ContextSansBaseConfig {
   stageTheme: ContextSansStageTheme;
@@ -259,6 +259,7 @@ export interface ContextSansBaseConfig {
   showOriginalText: boolean;
   showRawInHero: boolean;
   originalLabel: ContextSansOriginalLabel;
+  customOriginalLabel: string;
   highlightOriginalWords: boolean;
   onlyWhenChanged: boolean;
   fixedFontSize: boolean;
@@ -482,6 +483,7 @@ export const DEFAULT_SLOP_SANS_CONFIG: SlopSansSpecialConfig = {
   showOriginalText: true,
   showRawInHero: false,
   originalLabel: 'original',
+  customOriginalLabel: '',
   highlightOriginalWords: true,
   onlyWhenChanged: false,
   fixedFontSize: false,
@@ -504,6 +506,7 @@ export const DEFAULT_SOPAN_SANS_CONFIG: SopanSansSpecialConfig = {
   showOriginalText: true,
   showRawInHero: false,
   originalLabel: 'typed',
+  customOriginalLabel: '',
   highlightOriginalWords: true,
   strikethroughOriginal: false,
   onlyWhenChanged: false,
@@ -527,6 +530,7 @@ export const DEFAULT_SAWIT_SANS_CONFIG: SawitSansSpecialConfig = {
   showOriginalText: true,
   showRawInHero: false,
   originalLabel: 'original',
+  customOriginalLabel: '',
   highlightOriginalWords: true,
   onlyWhenChanged: false,
   fixedFontSize: false,
@@ -549,6 +553,7 @@ export const DEFAULT_KASAR_SANS_CONFIG: KasarSansSpecialConfig = {
   showOriginalText: true,
   showRawInHero: false,
   originalLabel: 'typed',
+  customOriginalLabel: '',
   highlightOriginalWords: true,
   strikethroughOriginal: false,
   kasarMode: 'default',
