@@ -61,6 +61,13 @@ export interface OriginalHighlightSegment {
   highlighted: boolean;
 }
 
+export interface ContextSentenceSlice {
+  /** Text from preceding `<p>` line(s) in the same sentence (empty if line starts a sentence). */
+  prefix: string;
+  /** Text from following `<p>` line(s) in the same sentence (empty if line ends a sentence). */
+  suffix: string;
+}
+
 export interface ContextVariantHooks {
   /** Unique cache key namespace for this font/variant (e.g., `'sopan'`, `'slop'`, `'slop-id'`). */
   cacheKey: string;
@@ -83,7 +90,8 @@ export interface ContextVariantHooks {
   /** Optional word-level segment builder for the original sub-line (e.g., `Sopan.find()`). */
   buildOriginalSegments?: (
     fullText: string,
-    visibleLen: number
+    visibleLen: number,
+    sentenceCtx?: ContextSentenceSlice
   ) => { segments: OriginalHighlightSegment[]; hasMatches: boolean };
   /** Whether to highlight `squiggleSpans` extracted from the font's COLR layer on the original sub-line. */
   useSquiggleSpanHighlight?: boolean;
@@ -106,7 +114,10 @@ export interface ContextVariantHooks {
    * Avoids Chromium Canvas 2D's `ccmp` word-by-word shaping cache dropping
    * multi-word sentence context, while keeping pixel-crisp vector squiggles.
    */
-  resolveDisplayLine?: (text: string) => {
+  resolveDisplayLine?: (
+    text: string,
+    sentenceCtx?: ContextSentenceSlice
+  ) => {
     displayText: string;
     spans: Array<{ start: number; end: number }>;
     hasMatches: boolean;
@@ -508,7 +519,64 @@ function extractLineLayers(
 // ── Layout, Punctuation-Aware Wrapping & Typewriter Timing ───────────────────
 
 const STRONG_BREAK_RE = /[.!?…;]+["'”’)\]]*$/;
+const SENTENCE_END_RE = /[.!?…]["'”’)\]]*$/;
 const SOFT_BREAK_RE = /[,:—–]+["'”’)\]]*$/;
+
+/**
+ * Collects adjacent `<p>` / LRC lines that belong to the same broken sentence
+ * (previous line does not end with `.`/`!`/`?`, gap <= 1.2s) so phrases split
+ * across subtitle lines (e.g. `"unlocking your full"` + `"potential"`) still
+ * trigger contextual OpenType alternates & rewrites without changing which line displays.
+ */
+function buildAdjacentSentenceContext(
+  lines: AdaptedSpecialLine[],
+  idx: number
+): ContextSentenceSlice {
+  if (idx < 0 || idx >= lines.length) return { prefix: '', suffix: '' };
+  const cur = lines[idx];
+  if (!cur || cur.isBg) return { prefix: '', suffix: '' };
+
+  const MAX_NEIGHBORS = 2;
+  const MAX_GAP_SEC = 1.2;
+  const MAX_TOTAL_CHARS = 280;
+
+  let totalLen = cur.text.trim().length;
+  const prevParts: string[] = [];
+  let cursor = idx;
+  while (prevParts.length < MAX_NEIGHBORS && cursor > 0) {
+    const prev = lines[cursor - 1];
+    const curr = lines[cursor];
+    if (!prev || prev.isBg) break;
+    const prevTxt = prev.text.trim();
+    if (!prevTxt || SENTENCE_END_RE.test(prevTxt)) break;
+    if (curr.start - prev.end > MAX_GAP_SEC) break;
+    if (totalLen + prevTxt.length + 1 > MAX_TOTAL_CHARS) break;
+    prevParts.unshift(prevTxt);
+    totalLen += prevTxt.length + 1;
+    cursor--;
+  }
+
+  const nextParts: string[] = [];
+  cursor = idx;
+  while (nextParts.length < MAX_NEIGHBORS && cursor + 1 < lines.length) {
+    const curr = lines[cursor];
+    const next = lines[cursor + 1];
+    if (!next || next.isBg) break;
+    const currTxt = curr.text.trim();
+    const nextTxt = next.text.trim();
+    if (!currTxt || !nextTxt || SENTENCE_END_RE.test(currTxt)) break;
+    if (next.start - curr.end > MAX_GAP_SEC) break;
+    if (totalLen + nextTxt.length + 1 > MAX_TOTAL_CHARS) break;
+    nextParts.push(nextTxt);
+    totalLen += nextTxt.length + 1;
+    cursor++;
+  }
+
+  return {
+    prefix: prevParts.join(' '),
+    suffix: nextParts.join(' '),
+  };
+}
 
 function hasSentenceBreakInLine(text: string): boolean {
   return /[.!?…;]["'”’)\]]*\s+\S/.test(text);
@@ -836,6 +904,7 @@ function drawOriginalSubline(
     palette: ContextResolvedPalette;
     cfg: ContextSansBaseConfig;
     hooks: ContextVariantHooks;
+    sentenceCtx?: ContextSentenceSlice;
     slopSpans: Array<[number, number]>;
     heroHasSquiggle: boolean;
     alpha: number;
@@ -851,6 +920,7 @@ function drawOriginalSubline(
     palette,
     cfg,
     hooks,
+    sentenceCtx,
     slopSpans,
     heroHasSquiggle,
     alpha,
@@ -859,7 +929,7 @@ function drawOriginalSubline(
   if (!cfg.showOriginalText || alpha <= 0.01 || !text) return;
 
   const built = hooks.buildOriginalSegments
-    ? hooks.buildOriginalSegments(text, visibleLen)
+    ? hooks.buildOriginalSegments(text, visibleLen, sentenceCtx)
     : { segments: [{ text: text.slice(0, visibleLen), highlighted: false }], hasMatches: false };
 
   const isChanged = built.hasMatches || heroHasSquiggle || slopSpans.length > 0;
@@ -1079,6 +1149,15 @@ export function renderContextualFontFrame(
         : null;
 
   const isIntroPreview = !activeLine && time < adapted[0].start;
+  const resolvedLineIdx =
+    activeIdx >= 0
+      ? activeIdx
+      : lastLineIdx >= 0 && activeLine
+        ? lastLineIdx
+        : isIntroPreview
+          ? 0
+          : -1;
+  const sentenceCtx = buildAdjacentSentenceContext(adapted, resolvedLineIdx);
   const fullText = (activeLine?.text || (isIntroPreview ? adapted[0].text : '')).trim();
   const prevLine = activeIdx > 0 ? adapted[activeIdx - 1] : null;
   const nextLine =
@@ -1207,15 +1286,19 @@ export function renderContextualFontFrame(
       displayLines.some(ln => ln.trim().length > 0);
 
     if (useResolvedRewrite && hooks.resolveDisplayLine) {
-      // Exact full-line JS rewrite (e.g. Sopan Sans soften.js):
-      // preserves 100% of multi-word sentence context across Chromium Canvas 2D & wrapped lines.
+      // Exact full-line JS rewrite (e.g. Sopan Sans soften.js / Kasar Sans kasar.js):
+      // preserves 100% of multi-word & cross-<p> sentence context across Chromium Canvas 2D & wrapped lines.
       const sourceText = activeLine && cfg.animationMode === 'typewriter' ? visibleText : fullText;
-      const resolved = hooks.resolveDisplayLine(sourceText);
+      const activeSentenceCtx: ContextSentenceSlice = {
+        prefix: sentenceCtx.prefix,
+        suffix: sourceText.length >= fullText.length ? sentenceCtx.suffix : '',
+      };
+      const resolved = hooks.resolveDisplayLine(sourceText, activeSentenceCtx);
       const drawText = resolved.displayText;
       caretFontFamily = PLAIN_CONTEXT_FONT_FAMILY;
 
       // Measure layout using FULL rewritten sentence so font size stays stable while typing
-      const fullResolved = hooks.resolveDisplayLine(fullText);
+      const fullResolved = hooks.resolveDisplayLine(fullText, sentenceCtx);
       const stableLayout = fitHeroLayout(
         ctx,
         fullResolved.displayText || fullText,
@@ -1304,10 +1387,14 @@ export function renderContextualFontFrame(
       const alignedLh = Math.round(heroLayout.lineHeight);
       const canSliceSingleLine = !isRtlText(sourceText) && sourceText.trim().length > 0;
 
-      // Shape the ENTIRE lyric line unwrapped on 1 horizontal line so OpenType `calt`
-      // never loses context (e.g. Sawit Sans `.gov` trigger or Slop Sans multi-word phrases)
-      // when aspect ratio / resolution wraps the text onto 2+ visual rows!
-      const layerLines = canSliceSingleLine ? [sourceText] : displayLines;
+      // Bridge adjacent `<p>` lines belonging to the same sentence (e.g. `"unlocking your full"` + `"potential"`)
+      // while shaping on 1 unwrapped line, then slice strictly `[targetStart .. targetEnd]` for display!
+      const ctxPrefix = canSliceSingleLine ? sentenceCtx.prefix : '';
+      const ctxSuffix = canSliceSingleLine && sourceText.length >= fullText.length ? sentenceCtx.suffix : '';
+      const evalText = (ctxPrefix ? `${ctxPrefix} ` : '') + sourceText + (ctxSuffix ? ` ${ctxSuffix}` : '');
+      const targetOffset = ctxPrefix ? ctxPrefix.length + 1 : 0;
+
+      const layerLines = canSliceSingleLine ? [evalText] : displayLines;
       const layers = extractLineLayers(
         layerLines,
         activeHeroFamily,
@@ -1369,7 +1456,26 @@ export function renderContextualFontFrame(
 
           if (layers.hasSquiggle && layers.tintedSquiggleCanvas) {
             heroHasSquiggle = true;
-            slopSpans = layers.squiggleSpans;
+            if (ctxPrefix || ctxSuffix) {
+              // Project `layers.squiggleSpans` (normalized to `evalText`) strictly onto `[targetStart..targetEnd]`
+              const tStartPx = mCtx ? mCtx.measureText(evalText.slice(0, targetOffset)).width : 0;
+              const tEndPx = mCtx
+                ? mCtx.measureText(evalText.slice(0, targetOffset + sourceText.length)).width
+                : layers.textWidth;
+              const tW = Math.max(1, tEndPx - tStartPx);
+              const evalW = Math.max(1, layers.textWidth);
+              const mapped: Array<[number, number]> = [];
+              for (const [n0, n1] of layers.squiggleSpans) {
+                const p0 = n0 * evalW;
+                const p1 = n1 * evalW;
+                const c0 = clamp((p0 - tStartPx) / tW, 0, 1);
+                const c1 = clamp((p1 - tStartPx) / tW, 0, 1);
+                if (c1 - c0 > 0.015) mapped.push([c0, c1]);
+              }
+              slopSpans = mapped;
+            } else {
+              slopSpans = layers.squiggleSpans;
+            }
           }
 
           for (let i = 0; i < wrappedRows.length; i++) {
@@ -1378,8 +1484,12 @@ export function renderContextualFontFrame(
             const rowBaseline = firstLineBaseline + i * alignedLh;
             const drawY = Math.round(rowBaseline - layers.baselineY);
 
-            const srcStartX = layers.padX + (mCtx ? mCtx.measureText(sourceText.slice(0, row.start)).width : 0);
-            const srcEndX = layers.padX + (mCtx ? mCtx.measureText(sourceText.slice(0, row.end)).width : layers.textWidth);
+            const srcStartX =
+              layers.padX +
+              (mCtx ? mCtx.measureText(evalText.slice(0, targetOffset + row.start)).width : 0);
+            const srcEndX =
+              layers.padX +
+              (mCtx ? mCtx.measureText(evalText.slice(0, targetOffset + row.end)).width : layers.textWidth);
             const sx = Math.max(0, Math.floor(srcStartX) - 1);
             const sxEnd = Math.min(layers.width, Math.ceil(srcEndX) + 1);
             const sw = Math.max(1, sxEnd - sx);
@@ -1518,6 +1628,7 @@ export function renderContextualFontFrame(
         palette,
         cfg,
         hooks,
+        sentenceCtx,
         slopSpans,
         heroHasSquiggle,
         alpha: enterAlpha,
