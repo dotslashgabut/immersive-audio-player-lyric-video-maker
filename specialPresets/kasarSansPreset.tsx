@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ContextSansCommonControls,
   ensureContextFontRegistered,
+  preloadContextMarkImage,
   renderContextualFontFrame,
   sanitizeContextSansBaseConfig,
   type ContextSentenceSlice,
@@ -276,7 +277,7 @@ export const kasarSansPreset: SpecialPresetDefinition = {
   bitrateMultiplier: 1.0,
   renderFrame: renderKasarSansFrame,
   SettingsPanel: KasarSansSettingsPanel,
-  preloadAssets: async () => {
+  preloadAssets: async config => {
     await Promise.allSettled([
       ensureContextFontRegistered(
         KASAR_FONT_FACE,
@@ -284,6 +285,7 @@ export const kasarSansPreset: SpecialPresetDefinition = {
         'ini bagus banget what the heck'
       ),
       ensureKasarScript(),
+      preloadContextMarkImage(config.specialPresets?.kasarSans?.markImage),
     ]);
   },
   sanitizeConfig: (rawSpecialPresets: Record<string, any>) => {

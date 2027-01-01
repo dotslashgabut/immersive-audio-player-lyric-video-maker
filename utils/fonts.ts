@@ -1011,9 +1011,15 @@ function collectCandidateFontFamilies(input: PreloadRenderFontsInput): string[] 
         preset === 'special_slop_sans' ||
         preset === 'special_sopan_sans' ||
         preset === 'special_sawit_sans' ||
-        preset === 'special_kasar_sans'
+        preset === 'special_kasar_sans' ||
+        preset === 'special_custom_context'
     ) {
         families.add('Inter');
+        if (preset === 'special_custom_context') {
+            families.add('Space Grotesk');
+            families.add('Playfair Display');
+            families.add('JetBrains Mono');
+        }
     }
 
     if (preset === 'special_verse_motion') {
