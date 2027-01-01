@@ -21,7 +21,8 @@ export type SpecialPresetId =
   | 'special_slop_sans'
   | 'special_sopan_sans'
   | 'special_sawit_sans'
-  | 'special_kasar_sans';
+  | 'special_kasar_sans'
+  | 'special_custom_context';
 
 export type SpecialThemeId = 'amber' | 'midnight' | 'mono' | 'sunset' | 'neon' | 'custom';
 
@@ -245,6 +246,15 @@ export interface VectorStageSpecialConfig {
 
 export type ContextSansStageTheme = 'light' | 'dark' | 'shared';
 export type ContextSansAnimation = 'none' | 'fade' | 'slide' | 'typewriter';
+export type ContextSansMarkStyle =
+  | 'none'
+  | 'underline'
+  | 'highlight'
+  | 'censor'
+  | 'strikethrough'
+  | 'cross'
+  | 'emoji'
+  | 'image';
 export type ContextSansUnderlineEffect = 'instant' | 'draw' | 'pulse';
 export type ContextSansOriginalLabel = 'typed' | 'original' | 'custom' | 'none';
 
@@ -252,6 +262,9 @@ export interface ContextSansBaseConfig {
   stageTheme: ContextSansStageTheme;
   underlineColor: string;
   useCustomUnderlineColor: boolean;
+  markStyle: ContextSansMarkStyle;
+  markEmojis: string;
+  markImage?: string;
   animationMode: ContextSansAnimation;
   underlineEffect: ContextSansUnderlineEffect;
   typewriterSpeed: number; // 0.5..2.0
@@ -286,6 +299,24 @@ export interface SopanSansSpecialConfig extends ContextSansBaseConfig {
   strikethroughOriginal: boolean;
 }
 
+export type CustomContextFontChoice = 'inter' | 'space' | 'serif' | 'mono' | 'custom';
+export type CustomContextMatchMode = 'word' | 'character';
+
+export interface CustomContextSpecialConfig extends ContextSansBaseConfig {
+  matchMode: CustomContextMatchMode;
+  wordlist: string;
+  wordPairs: string;
+  charList: string;
+  charPairs: string;
+  whitelist: string;
+  contextTriggers: string;
+  caseSensitive: boolean;
+  wholeWordOnly: boolean;
+  strikethroughOriginal: boolean;
+  customTitle: string;
+  fontChoice: CustomContextFontChoice;
+}
+
 export interface SpecialPresetsConfig {
   common: SpecialCommonConfig;
   classicCard: ClassicCardSpecialConfig;
@@ -303,6 +334,7 @@ export interface SpecialPresetsConfig {
   sopanSans: SopanSansSpecialConfig;
   sawitSans: SawitSansSpecialConfig;
   kasarSans: KasarSansSpecialConfig;
+  customContext: CustomContextSpecialConfig;
   [customPresetKey: string]: unknown;
 }
 
@@ -472,10 +504,15 @@ export const DEFAULT_VECTOR_STAGE_CONFIG: VectorStageSpecialConfig = {
   seed: 1,
 };
 
+export const DEFAULT_CONTEXT_MARK_EMOJIS = '🤬 🔥 💀 🚫';
+
 export const DEFAULT_SLOP_SANS_CONFIG: SlopSansSpecialConfig = {
   stageTheme: 'light',
   underlineColor: '#fa2b40',
   useCustomUnderlineColor: false,
+  markStyle: 'underline',
+  markEmojis: DEFAULT_CONTEXT_MARK_EMOJIS,
+  markImage: undefined,
   animationMode: 'typewriter',
   underlineEffect: 'draw',
   typewriterSpeed: 1.0,
@@ -499,6 +536,9 @@ export const DEFAULT_SOPAN_SANS_CONFIG: SopanSansSpecialConfig = {
   stageTheme: 'light',
   underlineColor: '#c9323a',
   useCustomUnderlineColor: false,
+  markStyle: 'underline',
+  markEmojis: DEFAULT_CONTEXT_MARK_EMOJIS,
+  markImage: undefined,
   animationMode: 'typewriter',
   underlineEffect: 'draw',
   typewriterSpeed: 1.0,
@@ -523,6 +563,9 @@ export const DEFAULT_SAWIT_SANS_CONFIG: SawitSansSpecialConfig = {
   stageTheme: 'light',
   underlineColor: '#e61a1a',
   useCustomUnderlineColor: false,
+  markStyle: 'underline',
+  markEmojis: DEFAULT_CONTEXT_MARK_EMOJIS,
+  markImage: undefined,
   animationMode: 'typewriter',
   underlineEffect: 'draw',
   typewriterSpeed: 1.0,
@@ -546,6 +589,9 @@ export const DEFAULT_KASAR_SANS_CONFIG: KasarSansSpecialConfig = {
   stageTheme: 'light',
   underlineColor: '#d11a42',
   useCustomUnderlineColor: false,
+  markStyle: 'underline',
+  markEmojis: DEFAULT_CONTEXT_MARK_EMOJIS,
+  markImage: undefined,
   animationMode: 'typewriter',
   underlineEffect: 'draw',
   typewriterSpeed: 1.0,
@@ -567,6 +613,44 @@ export const DEFAULT_KASAR_SANS_CONFIG: KasarSansSpecialConfig = {
   showNeighborLines: false,
 };
 
+export const DEFAULT_CUSTOM_CONTEXT_CONFIG: CustomContextSpecialConfig = {
+  stageTheme: 'light',
+  underlineColor: '#8b5cf6',
+  useCustomUnderlineColor: false,
+  markStyle: 'underline',
+  markEmojis: DEFAULT_CONTEXT_MARK_EMOJIS,
+  markImage: undefined,
+  animationMode: 'typewriter',
+  underlineEffect: 'draw',
+  typewriterSpeed: 1.0,
+  typewriterCursor: true,
+  showOriginalText: true,
+  showRawInHero: false,
+  originalLabel: 'original',
+  customOriginalLabel: '',
+  highlightOriginalWords: true,
+  strikethroughOriginal: false,
+  onlyWhenChanged: false,
+  fixedFontSize: false,
+  heroScale: 1.0,
+  originalScale: 1.0,
+  showHeader: true,
+  showStatusBar: true,
+  showProgressLine: true,
+  showNeighborLines: false,
+  matchMode: 'word',
+  wordlist: 'love, dream, night, heart',
+  wordPairs: 'bad => good\nsad => happy',
+  charList: 'a, e, i, o, u',
+  charPairs: 'a => 4\ne => 3\ni => 1\no => 0',
+  whitelist: '',
+  contextTriggers: '',
+  caseSensitive: false,
+  wholeWordOnly: true,
+  customTitle: 'Custom Context',
+  fontChoice: 'inter',
+};
+
 export function createDefaultSpecialPresetsConfig(): SpecialPresetsConfig {
   return {
     common: { ...DEFAULT_SPECIAL_COMMON_CONFIG },
@@ -585,6 +669,7 @@ export function createDefaultSpecialPresetsConfig(): SpecialPresetsConfig {
     sopanSans: { ...DEFAULT_SOPAN_SANS_CONFIG },
     sawitSans: { ...DEFAULT_SAWIT_SANS_CONFIG },
     kasarSans: { ...DEFAULT_KASAR_SANS_CONFIG },
+    customContext: { ...DEFAULT_CUSTOM_CONTEXT_CONFIG },
   };
 }
 

@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ContextSansCommonControls,
   ensureContextFontRegistered,
+  preloadContextMarkImage,
   renderContextualFontFrame,
   sanitizeContextSansBaseConfig,
 } from './contextSansCore';
@@ -75,12 +76,15 @@ export const slopSansPreset: SpecialPresetDefinition = {
   bitrateMultiplier: 1.0,
   renderFrame: renderSlopSansFrame,
   SettingsPanel: SlopSansSettingsPanel,
-  preloadAssets: async () => {
-    await ensureContextFontRegistered(
-      SLOP_FONT_FACE,
-      SLOP_FONT_URL,
-      'Let that sink in. A rich tapestry of innovation. delve into'
-    );
+  preloadAssets: async config => {
+    await Promise.allSettled([
+      ensureContextFontRegistered(
+        SLOP_FONT_FACE,
+        SLOP_FONT_URL,
+        'Let that sink in. A rich tapestry of innovation. delve into'
+      ),
+      preloadContextMarkImage(config.specialPresets?.slopSans?.markImage),
+    ]);
   },
   sanitizeConfig: (rawSpecialPresets: Record<string, any>) => {
     const src =

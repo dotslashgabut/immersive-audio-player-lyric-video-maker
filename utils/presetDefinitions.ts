@@ -30,6 +30,7 @@ export const SPECIAL_PRESET_CATALOG: readonly SpecialPresetCatalogItem[] = [
     { id: 'special_sopan_sans', label: 'Sopan Sans ✨', shortLabel: 'Sopan Sans' },
     { id: 'special_sawit_sans', label: 'Sawit Sans ✨', shortLabel: 'Sawit Sans' },
     { id: 'special_kasar_sans', label: 'Kasar Sans ✨', shortLabel: 'Kasar Sans' },
+    { id: 'special_custom_context', label: 'Custom Context ✨', shortLabel: 'Custom Context' },
 ];
 
 export const SPECIAL_PRESET_OPTIONS: Array<{ label: string; value: VideoPreset }> =

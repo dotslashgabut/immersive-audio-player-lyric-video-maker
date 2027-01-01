@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ContextSansCommonControls,
   ensureContextFontRegistered,
+  preloadContextMarkImage,
   renderContextualFontFrame,
   sanitizeContextSansBaseConfig,
   type ContextSentenceSlice,
@@ -228,7 +229,7 @@ export const sopanSansPreset: SpecialPresetDefinition = {
   bitrateMultiplier: 1.0,
   renderFrame: renderSopanSansFrame,
   SettingsPanel: SopanSansSettingsPanel,
-  preloadAssets: async () => {
+  preloadAssets: async config => {
     await Promise.allSettled([
       ensureContextFontRegistered(
         SOPAN_FONT_FACE,
@@ -236,6 +237,7 @@ export const sopanSansPreset: SpecialPresetDefinition = {
         'AaBbZz what the fuck ah anjing lu this shit is annoying'
       ),
       ensureSopanSoftenScript(),
+      preloadContextMarkImage(config.specialPresets?.sopanSans?.markImage),
     ]);
   },
   sanitizeConfig: (rawSpecialPresets: Record<string, any>) => {

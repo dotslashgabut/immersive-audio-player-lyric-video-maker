@@ -1356,7 +1356,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
             // ── Meta block ────────────────────────────────────────────────────
             _meta: {
                 exportedAt: now.toISOString(),
-                appVersion: '2.4.2',
+                appVersion: '2.4.6',
                 schema: 'render-settings-v1',
                 // _fontNotes documents every non-built-in font in this config.
                 // It tells you the real font name and what to do after importing.
@@ -2483,8 +2483,10 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                                         <button
                                             onClick={() => backgroundImageInputRef.current?.click()}
                                             className="p-1.5 hover:bg-white/10 rounded-md text-zinc-400 hover:text-white"
+                                            title="Change Image"
+                                            aria-label="Change Background Image"
                                         >
-                                            <Settings size={14} />
+                                            <RefreshCw size={14} />
                                         </button>
                                     </div>
                                 ) : (
@@ -2530,8 +2532,10 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                                         <button
                                             onClick={() => backgroundVideoInputRef.current?.click()}
                                             className="p-1.5 hover:bg-white/10 rounded-md text-zinc-400 hover:text-white"
+                                            title="Change Video"
+                                            aria-label="Change Background Video"
                                         >
-                                            <Settings size={14} />
+                                            <RefreshCw size={14} />
                                         </button>
                                     </div>
                                 ) : (
@@ -4480,8 +4484,10 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                                             <button
                                                 onClick={() => channelImageInputRef.current?.click()}
                                                 className="p-1.5 hover:bg-white/10 rounded-md text-zinc-400 hover:text-white"
+                                                title="Change Image"
+                                                aria-label="Change Channel Image"
                                             >
-                                                <Settings size={14} />
+                                                <RefreshCw size={14} />
                                             </button>
                                         </div>
                                     ) : (
@@ -4852,8 +4858,10 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                                                 <button
                                                     onClick={() => floatingNotesMediaInputRef.current?.click()}
                                                     className="p-1.5 hover:bg-white/10 rounded-md text-zinc-400 hover:text-white"
+                                                    title="Change Media"
+                                                    aria-label="Change Floating Notes Media"
                                                 >
-                                                    <Settings size={14} />
+                                                    <RefreshCw size={14} />
                                                 </button>
                                             </div>
                                         ) : (

@@ -1,5 +1,5 @@
-import React from 'react';
-import { Palette, RotateCcw, Sliders } from '../components/Icons';
+import React, { useRef } from 'react';
+import { Palette, RefreshCw, RotateCcw, Sliders, Trash2, Upload } from '../components/Icons';
 import {
   adaptLyricsForSpecialPreset,
   clamp,
@@ -22,14 +22,16 @@ import {
   SpecialSharedSettings,
   SpecialToggleRow,
 } from './SpecialSharedSettings';
-import type {
-  ContextSansAnimation,
-  ContextSansBaseConfig,
-  ContextSansOriginalLabel,
-  ContextSansStageTheme,
-  ContextSansUnderlineEffect,
-  SpecialPresetRenderContext,
-  SpecialPresetSettingsProps,
+import {
+  DEFAULT_CONTEXT_MARK_EMOJIS,
+  type ContextSansAnimation,
+  type ContextSansBaseConfig,
+  type ContextSansMarkStyle,
+  type ContextSansOriginalLabel,
+  type ContextSansStageTheme,
+  type ContextSansUnderlineEffect,
+  type SpecialPresetRenderContext,
+  type SpecialPresetSettingsProps,
 } from './types';
 
 // ── Shared Tokens & Helpers for OpenType calt/COLR Font Presets ──────────────
@@ -39,12 +41,26 @@ export const PLAIN_CONTEXT_FONT_FAMILY = '"Inter", ui-sans-serif, system-ui, san
 export const CONTEXT_UNDERLINE_SWATCHES: ReadonlyArray<{ label: string; color: string }> = [
   { label: 'Editorial Red', color: '#c9323a' },
   { label: 'Slop Red', color: '#fa2b40' },
+  { label: 'Highlight Yellow', color: '#facc15' },
   { label: 'Amber', color: '#e8a33d' },
   { label: 'Cobalt', color: '#2f55ff' },
   { label: 'Emerald', color: '#10b981' },
   { label: 'Violet', color: '#8b5cf6' },
   { label: 'Rose', color: '#ec4899' },
+  { label: 'White', color: '#ffffff' },
+  { label: 'Ink Black', color: '#12101a' },
 ];
+
+function resolveReadableHighlight(color: string, isLightBg: boolean, fallbackInk: string): string {
+  const clean = normalizeHex6(color, fallbackInk).slice(1);
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+  if (!isLightBg && lum < 0.18) return fallbackInk;
+  if (isLightBg && lum > 0.88) return fallbackInk;
+  return `#${clean}`;
+}
 
 export interface ContextResolvedPalette {
   paper: string;
@@ -77,6 +93,8 @@ export interface ContextVariantHooks {
   fontFaceFamily: string;
   /** CSS font stack for rendering the hero line. */
   heroFontStack: string;
+  /** Optional override font family for JS-rewritten hero & original text (e.g. Custom Sans). */
+  heroDisplayFont?: string;
   /** Default subtitle on right side of header when track metadata is empty. */
   defaultHeaderRight: string;
   /** Default underline hex color for light mode. */
@@ -133,13 +151,14 @@ export function getContextPalette(
   sharedSoft: string
 ): ContextResolvedPalette {
   if (stageTheme === 'dark') {
+    const ink = '#f5f0e6';
     return {
       paper: '#111014',
-      ink: '#f5f0e6',
+      ink,
       soft: '#9e978b',
       line: '#2a2732',
       pillBg: 'rgba(255, 255, 255, 0.04)',
-      highlight: underlineColor,
+      highlight: resolveReadableHighlight(underlineColor, false, ink),
       isLight: false,
     };
   }
@@ -150,18 +169,19 @@ export function getContextPalette(
       soft: sharedSoft,
       line: sharedIsLight ? 'rgba(18, 16, 26, 0.16)' : 'rgba(255, 255, 255, 0.16)',
       pillBg: sharedIsLight ? 'rgba(18, 16, 26, 0.04)' : 'rgba(255, 255, 255, 0.06)',
-      highlight: underlineColor,
+      highlight: resolveReadableHighlight(underlineColor, sharedIsLight, sharedTitle),
       isLight: sharedIsLight,
     };
   }
   // Exact warm editorial paper palette from sopansans.clarissabuilds.com
+  const ink = '#12101a';
   return {
     paper: '#fcf5e6',
-    ink: '#12101a',
+    ink,
     soft: '#6d685c',
     line: '#e4d9c0',
     pillBg: 'rgba(18, 16, 26, 0.025)',
-    highlight: underlineColor,
+    highlight: resolveReadableHighlight(underlineColor, true, ink),
     isLight: true,
   };
 }
@@ -217,12 +237,19 @@ export function ensureContextFontRegistered(
   return task;
 }
 
+const readyFontCache = new Set<string>();
+
 export function isContextFontReady(family: string): boolean {
-  if (typeof document === 'undefined' || !document.fonts) return false;
   const key = family.toLowerCase();
+  if (readyFontCache.has(key)) return true;
+  if (typeof document === 'undefined' || !document.fonts) return false;
   for (const face of document.fonts) {
     if (face.family.replace(/['"]/g, '').toLowerCase() === key) {
-      return face.status === 'loaded';
+      if (face.status === 'loaded') {
+        readyFontCache.add(key);
+        return true;
+      }
+      return false;
     }
   }
   return false;
@@ -254,6 +281,8 @@ const lineLayerCache = new Map<string, LineLayerEntry>();
 let scratchHost: HTMLDivElement | null = null;
 let scratchA: HTMLCanvasElement | null = null;
 let scratchB: HTMLCanvasElement | null = null;
+let measureScratch: HTMLCanvasElement | null = null;
+let measureScratchCtx: CanvasRenderingContext2D | null = null;
 let cacheTick = 0;
 
 function ensureScratchHost(): HTMLDivElement | null {
@@ -268,20 +297,44 @@ function ensureScratchHost(): HTMLDivElement | null {
   return host;
 }
 
-function getScratchCanvas(slot: 'a' | 'b', w: number, h: number): HTMLCanvasElement | null {
+/** Dedicated 16x16 never-resized DOM-attached canvas context for `measureText` with `calt` enabled. */
+function getMeasureContext(): CanvasRenderingContext2D | null {
   if (typeof document === 'undefined') return null;
-  const existing = slot === 'a' ? scratchA : scratchB;
-  const canvas = existing || document.createElement('canvas');
-  // Chromium Canvas 2D only enables OpenType `calt` (required by SlopSans.woff2 and variants)
-  // when the canvas is attached to the DOM with `font-variant-ligatures: contextual`.
-  canvas.style.fontFeatureSettings = '"calt" 1';
-  canvas.style.fontVariantLigatures = 'contextual';
+  if (measureScratch && measureScratch.isConnected && measureScratchCtx) {
+    return measureScratchCtx;
+  }
+  const canvas = measureScratch || document.createElement('canvas');
+  if (!measureScratch) {
+    canvas.width = 16;
+    canvas.height = 16;
+    canvas.style.fontFeatureSettings = '"calt" 1';
+    canvas.style.fontVariantLigatures = 'contextual';
+    measureScratch = canvas;
+  }
   const host = ensureScratchHost();
   if (host && !canvas.isConnected) {
     host.appendChild(canvas);
   }
-  if (slot === 'a') scratchA = canvas;
-  else scratchB = canvas;
+  measureScratchCtx = canvas.getContext('2d', { willReadFrequently: true });
+  return measureScratchCtx;
+}
+
+function getScratchCanvas(slot: 'a' | 'b', w: number, h: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const existing = slot === 'a' ? scratchA : scratchB;
+  const canvas = existing || document.createElement('canvas');
+  if (!existing) {
+    // Chromium Canvas 2D only enables OpenType `calt` (required by SlopSans.woff2 and variants)
+    // when the canvas is attached to the DOM with `font-variant-ligatures: contextual`.
+    canvas.style.fontFeatureSettings = '"calt" 1';
+    canvas.style.fontVariantLigatures = 'contextual';
+    if (slot === 'a') scratchA = canvas;
+    else scratchB = canvas;
+  }
+  const host = ensureScratchHost();
+  if (host && !canvas.isConnected) {
+    host.appendChild(canvas);
+  }
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== h) canvas.height = h;
   return canvas;
@@ -328,8 +381,7 @@ function extractLineLayers(
     return cached;
   }
 
-  const probe = getScratchCanvas('a', 16, 16);
-  const pCtx = probe?.getContext('2d', { willReadFrequently: true });
+  const pCtx = getMeasureContext();
   if (!pCtx) return null;
   pCtx.font = `400 ${roundedFs}px ${fontFamily}`;
 
@@ -412,7 +464,8 @@ function extractLineLayers(
       const pg2 = (dB[i + 1] * a2) / 255;
       const pb2 = (dB[i + 2] * a2) / 255;
 
-      const textVis = clamp(((pr2 - pr1) + (pg2 - pg1) + (pb2 - pb1)) / (3 * 255), 0, 1);
+      const rawVis = ((pr2 - pr1) + (pg2 - pg1) + (pb2 - pb1)) / 765;
+      const textVis = rawVis < 0 ? 0 : rawVis > 1 ? 1 : rawVis;
 
       let sA = 0;
       let tA = 0;
@@ -423,8 +476,12 @@ function extractLineLayers(
         tA = 0;
         sA = alpha;
       } else {
-        sA = clamp((alpha - textVis) / Math.max(0.06, 1 - textVis), 0, 1);
-        tA = clamp(textVis / Math.max(0.06, 1 - sA), 0, 1);
+        const d1 = 1 - textVis;
+        const rawS = (alpha - textVis) / (d1 > 0.06 ? d1 : 0.06);
+        sA = rawS < 0 ? 0 : rawS > 1 ? 1 : rawS;
+        const d2 = 1 - sA;
+        const rawT = textVis / (d2 > 0.06 ? d2 : 0.06);
+        tA = rawT < 0 ? 0 : rawT > 1 ? 1 : rawT;
       }
 
       if (tA > 0.01) {
@@ -704,6 +761,9 @@ function splitBySentencePunctuation(text: string): string[] {
   return splitBySentenceWithRanges(text).map(r => r.text);
 }
 
+const MAX_HERO_LAYOUT_CACHE = 64;
+const heroLayoutCache = new Map<string, { fontSize: number; lineHeight: number; lines: string[] }>();
+
 function fitHeroLayout(
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
   text: string,
@@ -716,6 +776,19 @@ function fitHeroLayout(
   keepCommaTogether = false,
   fixedFontSize = false
 ): { fontSize: number; lineHeight: number; lines: string[] } {
+  const cacheKey = `${fontFamily}|${Math.round(maxWidth)}|${Math.round(maxHeight)}|${Math.round(refSize)}|${isPortrait ? 1 : 0}|${heroScale}|${keepCommaTogether ? 1 : 0}|${fixedFontSize ? 1 : 0}|${text}`;
+  const cached = heroLayoutCache.get(cacheKey);
+  if (cached) return cached;
+
+  const store = (res: { fontSize: number; lineHeight: number; lines: string[] }) => {
+    if (heroLayoutCache.size >= MAX_HERO_LAYOUT_CACHE) {
+      const firstKey = heroLayoutCache.keys().next().value;
+      if (firstKey) heroLayoutCache.delete(firstKey);
+    }
+    heroLayoutCache.set(cacheKey, res);
+    return res;
+  };
+
   // All font-size and wrap thresholds MUST scale proportionally with `refSize = Math.min(W, H)`
   // so Normal Web Preview, Fullscreen Preview, 720p, and 1080p Image Capture/Export produce
   // identical line counts, identical word-wrap break points, and identical proportions!
@@ -733,17 +806,17 @@ function fitHeroLayout(
     const wrapped = wrapPlainLines(ctx, text, maxWidth, keepCommaTogether);
     const lh = fixedFs * 1.38;
     if (wrapped.length * lh <= maxHeight) {
-      return { fontSize: fixedFs, lineHeight: lh, lines: wrapped };
+      return store({ fontSize: fixedFs, lineHeight: lh, lines: wrapped });
     }
     // Safety floor only if a huge paragraph overflows vertical stage height
     const fitRatio = clamp(maxHeight / Math.max(1, wrapped.length * lh), 0.45, 1);
     const safeFs = Math.max(minWrapFs, fixedFs * fitRatio);
     ctx.font = `400 ${safeFs}px ${fontFamily}`;
-    return {
+    return store({
       fontSize: safeFs,
       lineHeight: safeFs * 1.36,
       lines: wrapPlainLines(ctx, text, maxWidth, keepCommaTogether),
-    };
+    });
   }
 
   const baseMax = isPortrait
@@ -771,14 +844,14 @@ function fitHeroLayout(
       const sentFs = clamp((maxWidth / widest) * 94, minWrapFs, maxFs * 0.9);
       const sentLh = sentFs * 1.38;
       if (sentFs > idealSingleFs * 1.08 && sentences.length * sentLh <= maxHeight) {
-        return { fontSize: sentFs, lineHeight: sentLh, lines: sentences };
+        return store({ fontSize: sentFs, lineHeight: sentLh, lines: sentences });
       }
     }
   }
 
   if (idealSingleFs >= minSingleFs) {
     const fontSize = clamp(idealSingleFs, minSingleFs, maxFs);
-    return { fontSize, lineHeight: fontSize * 1.42, lines: [text] };
+    return store({ fontSize, lineHeight: fontSize * 1.42, lines: [text] });
   }
 
   for (let targetLines = 2; targetLines <= 4; targetLines++) {
@@ -788,18 +861,18 @@ function fitHeroLayout(
       const wrapped = wrapPlainLines(ctx, text, maxWidth, keepCommaTogether);
       const lh = fs * 1.38;
       if (wrapped.length <= targetLines && wrapped.length * lh <= maxHeight) {
-        return { fontSize: fs, lineHeight: lh, lines: wrapped };
+        return store({ fontSize: fs, lineHeight: lh, lines: wrapped });
       }
     }
   }
 
   const fallbackFs = clamp(refSize * 0.032 * heroScale, minWrapFs, refSize * 0.06);
   ctx.font = `400 ${fallbackFs}px ${fontFamily}`;
-  return {
+  return store({
     fontSize: fallbackFs,
     lineHeight: fallbackFs * 1.36,
     lines: wrapPlainLines(ctx, text, maxWidth, keepCommaTogether),
-  };
+  });
 }
 
 /** Draws a crisp sine-wave squiggle matching SopanSans `build_font.py` geometry. */
@@ -845,24 +918,298 @@ function drawWaveSquiggle(
   ctx.restore();
 }
 
-function computeTypewriterVisibleCount(
-  line: AdaptedSpecialLine,
-  fullText: string,
-  time: number,
-  boundsStart: number,
-  boundsEnd: number,
-  speed: number
-): { count: number; doneAtSec: number } {
+function traceRoundedRect(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number
+): void {
+  const r = Math.min(radius, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+const markImageCache = new Map<string, HTMLImageElement>();
+
+export function getCachedMarkImage(src: string | undefined): HTMLImageElement | null {
+  if (!src || typeof Image === 'undefined') return null;
+  const cached = markImageCache.get(src);
+  if (cached) return cached;
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.src = src;
+  if (markImageCache.size >= 24) {
+    const firstKey = markImageCache.keys().next().value;
+    if (firstKey) markImageCache.delete(firstKey);
+  }
+  markImageCache.set(src, img);
+  return img;
+}
+
+export function preloadContextMarkImage(src: string | undefined): Promise<void> {
+  if (!src || typeof Image === 'undefined') return Promise.resolve();
+  const img = getCachedMarkImage(src);
+  if (!img) return Promise.resolve();
+  if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+  return new Promise<void>(resolve => {
+    img.addEventListener('load', () => resolve(), { once: true });
+    img.addEventListener('error', () => resolve(), { once: true });
+  });
+}
+
+export const CONTEXT_EMOJI_PRESETS: ReadonlyArray<{ label: string; value: string }> = [
+  { label: '🤬 🔥 💀', value: '🤬 🔥 💀 🚫' },
+  { label: '🙈 🙊 🙉', value: '🙈 🙊 🙉' },
+  { label: '✨ ⭐ 💫', value: '✨ ⭐ 💫' },
+  { label: '🌴 🌴 🌴', value: '🌴' },
+  { label: '❤️ 💜 💙', value: '❤️ 💜 💙' },
+];
+
+const CONTEXT_EMOJI_FONT =
+  '"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji","Twemoji Mozilla",sans-serif';
+
+let cachedEmojiPoolKey = '';
+let cachedEmojiPool: string[] = ['🚫'];
+
+function getCachedEmojiPool(markEmojis: string | undefined): string[] {
+  const raw = (markEmojis && markEmojis.trim()) || DEFAULT_CONTEXT_MARK_EMOJIS;
+  if (raw === cachedEmojiPoolKey) return cachedEmojiPool;
+  const cleaned = raw.replace(/[,;\r\n]+/g, ' ');
+  const pool = splitGraphemesSafe(cleaned).filter(g => g.trim().length > 0);
+  cachedEmojiPoolKey = raw;
+  cachedEmojiPool = pool.length > 0 ? pool : ['🚫'];
+  return cachedEmojiPool;
+}
+
+/**
+ * Draws the configured mark style (`underline`, `censor`, `strikethrough`, `cross`, `highlight`,
+ * `emoji`, `image`) over or under a flagged span `[x0, x1]`.
+ */
+function drawSpanMark(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  style: ContextSansMarkStyle,
+  x0: number,
+  x1: number,
+  baselineY: number,
+  fontSize: number,
+  color: string,
+  isLight: boolean,
+  wipe: number,
+  gradientColors?: [string, string],
+  markEmojis?: string,
+  markImage?: string,
+  spanIndex = 0
+): void {
+  const fullW = x1 - x0;
+  if (style === 'none' || fullW < 2) return;
+  const clampedWipe = clamp(wipe, 0, 1);
+  if (clampedWipe <= 0.001) return;
+
+  if (style === 'underline') {
+    const drawX1 = clampedWipe < 0.999 ? x0 + fullW * clampedWipe : x1;
+    drawWaveSquiggle(ctx, x0, drawX1, baselineY, fontSize, color, gradientColors);
+    return;
+  }
+
+  ctx.save();
+  if (style === 'emoji') {
+    const emojis = getCachedEmojiPool(markEmojis);
+    const emojiFs = Math.max(12, Math.round(Math.min(fontSize * 0.88, Math.max(fontSize * 0.62, fullW * 1.15))));
+    const slotW = emojiFs * 1.06;
+    const count = Math.max(1, Math.round(fullW / slotW));
+    const step = fullW / count;
+    const centerY = baselineY - fontSize * 0.34;
+    if (clampedWipe < 0.999) {
+      ctx.beginPath();
+      ctx.rect(
+        x0 - fontSize * 0.25,
+        baselineY - fontSize * 1.15,
+        (fullW + fontSize * 0.5) * clampedWipe,
+        fontSize * 1.6
+      );
+      ctx.clip();
+    }
+    setCanvasDirection(ctx, false);
+    ctx.font = `${emojiFs}px ${CONTEXT_EMOJI_FONT}`;
+    ctx.fillStyle = isLight ? '#12101a' : '#f5f0e6';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let k = 0; k < count; k++) {
+      const glyph = emojis[(spanIndex + k) % emojis.length];
+      ctx.fillText(glyph, x0 + (k + 0.5) * step, centerY);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (style === 'image') {
+    const img = getCachedMarkImage(markImage);
+    const centerY = baselineY - fontSize * 0.34;
+    const boxTop = baselineY - fontSize * 0.88;
+    const boxH = fontSize * 1.1;
+    if (clampedWipe < 0.999) {
+      ctx.beginPath();
+      ctx.rect(x0 - fontSize * 0.12, boxTop - fontSize * 0.1, (fullW + fontSize * 0.24) * clampedWipe, boxH + fontSize * 0.2);
+      ctx.clip();
+    }
+    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const aspect = img.naturalWidth / img.naturalHeight;
+      const tileH = boxH;
+      const tileW = Math.max(4, tileH * aspect);
+      if (tileW >= fullW * 0.62) {
+        // Wide/banner image or short span: fit cleanly inside the span preserving aspect ratio
+        const drawW = Math.min(fullW, tileW);
+        const drawH = drawW / aspect;
+        const clampedH = Math.min(boxH * 1.12, drawH);
+        const clampedW = clampedH * aspect;
+        ctx.drawImage(img, x0 + (fullW - clampedW) / 2, centerY - clampedH / 2, clampedW, clampedH);
+      } else {
+        // Icon / square SVG/PNG: tile cleanly across the hidden word span
+        const count = Math.max(1, Math.round(fullW / (tileW * 1.08)));
+        const step = fullW / count;
+        const drawW = Math.min(tileW, step * 0.94);
+        const drawH = drawW / aspect;
+        for (let k = 0; k < count; k++) {
+          const cx = x0 + (k + 0.5) * step;
+          ctx.drawImage(img, cx - drawW / 2, centerY - drawH / 2, drawW, drawH);
+        }
+      }
+    } else {
+      // Fallback dashed placeholder pill when no image is uploaded yet
+      ctx.fillStyle = hexToRgba(color, isLight ? 0.14 : 0.2);
+      traceRoundedRect(ctx, x0, boxTop, fullW, boxH, Math.max(3, fontSize * 0.1));
+      ctx.fill();
+      ctx.strokeStyle = hexToRgba(color, 0.7);
+      ctx.lineWidth = Math.max(1.5, fontSize * 0.04);
+      ctx.setLineDash([Math.max(3, fontSize * 0.1), Math.max(2, fontSize * 0.08)]);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+  if (style === 'highlight') {
+    const padX = Math.max(2, fontSize * 0.08);
+    const rx = x0 - padX;
+    const rw = (fullW + padX * 2) * clampedWipe;
+    const ry = baselineY - fontSize * 0.84;
+    const rh = fontSize * 1.08;
+    const alpha = isLight ? 0.34 : 0.42;
+    if (gradientColors) {
+      const grad = ctx.createLinearGradient(rx, ry, rx + fullW + padX * 2, ry);
+      grad.addColorStop(0, hexToRgba(gradientColors[0], alpha));
+      grad.addColorStop(1, hexToRgba(gradientColors[1], alpha));
+      ctx.fillStyle = grad;
+    } else {
+      ctx.fillStyle = hexToRgba(color, alpha);
+    }
+    traceRoundedRect(ctx, rx, ry, rw, rh, Math.max(2, fontSize * 0.12));
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  if (style === 'censor') {
+    const padX = Math.max(2, fontSize * 0.06);
+    const rx = x0 - padX;
+    const rw = (fullW + padX * 2) * clampedWipe;
+    const ry = baselineY - fontSize * 0.85;
+    const rh = fontSize * 1.08;
+    if (gradientColors) {
+      const grad = ctx.createLinearGradient(rx, ry, rx + fullW + padX * 2, ry);
+      grad.addColorStop(0, gradientColors[0]);
+      grad.addColorStop(1, gradientColors[1]);
+      ctx.fillStyle = grad;
+    } else {
+      ctx.fillStyle = color;
+    }
+    traceRoundedRect(ctx, rx, ry, rw, rh, Math.max(1, fontSize * 0.04));
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  if (style === 'strikethrough') {
+    const padX = Math.max(1, fontSize * 0.04);
+    const sx = x0 - padX;
+    const ex = sx + (fullW + padX * 2) * clampedWipe;
+    const midY = baselineY - fontSize * 0.3;
+    if (gradientColors) {
+      const grad = ctx.createLinearGradient(sx, midY, sx + fullW + padX * 2, midY);
+      grad.addColorStop(0, gradientColors[0]);
+      grad.addColorStop(1, gradientColors[1]);
+      ctx.strokeStyle = grad;
+    } else {
+      ctx.strokeStyle = color;
+    }
+    ctx.lineWidth = Math.max(2, fontSize * 0.078);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(sx, midY);
+    ctx.lineTo(ex, midY);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  if (style === 'cross') {
+    const padX = Math.max(1, fontSize * 0.03);
+    const lx = x0 - padX;
+    const rx = x1 + padX;
+    const topY = baselineY - fontSize * 0.78;
+    const botY = baselineY + fontSize * 0.14;
+    if (gradientColors) {
+      const grad = ctx.createLinearGradient(lx, topY, rx, botY);
+      grad.addColorStop(0, gradientColors[0]);
+      grad.addColorStop(1, gradientColors[1]);
+      ctx.strokeStyle = grad;
+    } else {
+      ctx.strokeStyle = color;
+    }
+    ctx.lineWidth = Math.max(2, fontSize * 0.068);
+    ctx.lineCap = 'round';
+    const p1 = clamp(clampedWipe * 2, 0, 1);
+    const p2 = clamp((clampedWipe - 0.5) * 2, 0, 1);
+    ctx.beginPath();
+    if (p1 > 0.001) {
+      ctx.moveTo(lx, topY);
+      ctx.lineTo(lx + (rx - lx) * p1, topY + (botY - topY) * p1);
+    }
+    if (p2 > 0.001) {
+      ctx.moveTo(rx, topY);
+      ctx.lineTo(rx + (lx - rx) * p2, topY + (botY - topY) * p2);
+    }
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  ctx.restore();
+}
+
+let lastTwLineRef: AdaptedSpecialLine | null = null;
+let lastTwText = '';
+let lastTwGraphemes: string[] = [];
+let lastTwWordOffsets: Array<{ startIdx: number; endIdx: number; start: number; end: number }> = [];
+
+function getCachedTypewriterMeta(line: AdaptedSpecialLine, fullText: string) {
+  if (lastTwLineRef === line && lastTwText === fullText) {
+    return { graphemes: lastTwGraphemes, wordOffsets: lastTwWordOffsets };
+  }
   const graphemes = splitGraphemesSafe(fullText);
   const totalLen = graphemes.length;
-  if (totalLen === 0) return { count: 0, doneAtSec: 0 };
-
-  const lineDur = Math.max(0.45, boundsEnd - boundsStart);
-  const elapsed = Math.max(0, time - boundsStart);
-  const effSpeed = clamp(speed, 0.5, 2.0);
-
+  const wordOffsets: Array<{ startIdx: number; endIdx: number; start: number; end: number }> = [];
   if (line.words && line.words.length > 1) {
-    const wordOffsets: Array<{ startIdx: number; endIdx: number; start: number; end: number }> = [];
     let idx = 0;
     for (const w of line.words) {
       const len = splitGraphemesSafe(w.text).length;
@@ -874,33 +1221,57 @@ function computeTypewriterVisibleCount(
       });
       idx += len;
     }
+  }
+  lastTwLineRef = line;
+  lastTwText = fullText;
+  lastTwGraphemes = graphemes;
+  lastTwWordOffsets = wordOffsets;
+  return { graphemes, wordOffsets };
+}
 
+function computeTypewriterVisibleCount(
+  line: AdaptedSpecialLine,
+  fullText: string,
+  time: number,
+  boundsStart: number,
+  boundsEnd: number,
+  speed: number
+): { count: number; doneAtSec: number; graphemes: string[] } {
+  const { graphemes, wordOffsets } = getCachedTypewriterMeta(line, fullText);
+  const totalLen = graphemes.length;
+  if (totalLen === 0) return { count: 0, doneAtSec: 0, graphemes };
+
+  const lineDur = Math.max(0.45, boundsEnd - boundsStart);
+  const elapsed = Math.max(0, time - boundsStart);
+  const effSpeed = clamp(speed, 0.5, 2.0);
+
+  if (wordOffsets.length > 1) {
     const lastWord = wordOffsets[wordOffsets.length - 1];
     const effTime = boundsStart + elapsed * effSpeed;
 
     if (effTime >= lastWord.end) {
       const doneAt = Math.max(0, (lastWord.end - boundsStart) / effSpeed);
-      return { count: totalLen, doneAtSec: Math.max(0, elapsed - doneAt) };
+      return { count: totalLen, doneAtSec: Math.max(0, elapsed - doneAt), graphemes };
     }
 
     for (const wo of wordOffsets) {
       if (effTime < wo.start) {
-        return { count: wo.startIdx, doneAtSec: -1 };
+        return { count: wo.startIdx, doneAtSec: -1, graphemes };
       }
       if (effTime <= wo.end) {
         const p = clamp((effTime - wo.start) / Math.max(0.03, wo.end - wo.start), 0, 1);
         const clamped = Math.min(wo.endIdx, wo.startIdx + Math.max(1, Math.ceil(p * (wo.endIdx - wo.startIdx))));
-        return { count: clamped, doneAtSec: clamped >= totalLen ? 0 : -1 };
+        return { count: clamped, doneAtSec: clamped >= totalLen ? 0 : -1, graphemes };
       }
     }
   }
 
   const typingDur = clamp((lineDur * 0.62) / effSpeed, 0.35, Math.max(0.35, lineDur - 0.25));
   if (elapsed >= typingDur) {
-    return { count: totalLen, doneAtSec: elapsed - typingDur };
+    return { count: totalLen, doneAtSec: elapsed - typingDur, graphemes };
   }
   const p = clamp(elapsed / typingDur, 0, 1);
-  return { count: Math.max(1, Math.min(totalLen, Math.ceil(p * totalLen))), doneAtSec: -1 };
+  return { count: Math.max(1, Math.min(totalLen, Math.ceil(p * totalLen))), doneAtSec: -1, graphemes };
 }
 
 function drawPill(
@@ -939,6 +1310,45 @@ function drawPill(
   ctx.fillText(text, x + w / 2, y + h / 2 + fontSize * 0.04);
   ctx.restore();
   return w;
+}
+
+function resolveOriginalPrefix(cfg: ContextSansBaseConfig): string {
+  const customPrefix = cfg.customOriginalLabel?.trim() || '';
+  return cfg.originalLabel === 'typed'
+    ? 'You typed: '
+    : cfg.originalLabel === 'original'
+      ? 'Original: '
+      : cfg.originalLabel === 'custom'
+        ? customPrefix
+          ? `${customPrefix} `
+          : ''
+        : '';
+}
+
+let lastOrigBlockKey = '';
+let lastOrigBlockH = 0;
+
+function measureOriginalSublineBlockHeight(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  fontSize: number,
+  cfg: ContextSansBaseConfig
+): number {
+  if (!cfg.showOriginalText || !text) return 0;
+  const fs = Math.max(9, fontSize);
+  if (!cfg.fixedFontSize) return fs;
+  const prefix = resolveOriginalPrefix(cfg);
+  const key = `${Math.round(maxWidth)}|${Math.round(fs * 10)}|${prefix}|${text}`;
+  if (key === lastOrigBlockKey) return lastOrigBlockH;
+  ctx.save();
+  ctx.font = `400 ${fs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
+  const rows = wrapLinesWithRanges(ctx, prefix + text, maxWidth);
+  ctx.restore();
+  const rowCount = Math.max(1, rows.length);
+  lastOrigBlockKey = key;
+  lastOrigBlockH = fs + (rowCount - 1) * fs * 1.42;
+  return lastOrigBlockH;
 }
 
 function drawOriginalSubline(
@@ -984,17 +1394,7 @@ function drawOriginalSubline(
   const isChanged = built.hasMatches || heroHasSquiggle || slopSpans.length > 0;
   if (cfg.onlyWhenChanged && !isChanged) return;
 
-  const customPrefix = cfg.customOriginalLabel?.trim() || '';
-  const prefix =
-    cfg.originalLabel === 'typed'
-      ? 'You typed: '
-      : cfg.originalLabel === 'original'
-        ? 'Original: '
-        : cfg.originalLabel === 'custom'
-          ? customPrefix
-            ? `${customPrefix} `
-            : ''
-          : '';
+  const prefix = resolveOriginalPrefix(cfg);
 
   ctx.save();
   ctx.globalAlpha *= alpha;
@@ -1004,10 +1404,6 @@ function drawOriginalSubline(
   ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'left';
 
-  const fullW = ctx.measureText(prefix + text).width;
-  const effFs = fullW > maxWidth ? Math.max(8, (maxWidth / fullW) * fs * 0.98) : fs;
-  ctx.font = `400 ${effFs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
-
   const segments: OriginalHighlightSegment[] = [];
   if (prefix) segments.push({ text: prefix, highlighted: false });
   if (cfg.highlightOriginalWords && built.hasMatches) {
@@ -1015,6 +1411,102 @@ function drawOriginalSubline(
   } else {
     segments.push({ text: text.slice(0, visibleLen), highlighted: false });
   }
+
+  // Fixed Size mode: keep original font size constant and wrap cleanly by words
+  if (cfg.fixedFontSize) {
+    const fullOriginal = prefix + text;
+    const visibleFullLen = prefix.length + visibleLen;
+    const wrappedRows = wrapLinesWithRanges(ctx, fullOriginal, maxWidth);
+    const lineHeight = fs * 1.42;
+    const shownText = text.slice(0, visibleLen);
+    const fullShownW = Math.max(1, ctx.measureText(shownText).width);
+
+    // Flatten segment ranges in `[0..visibleFullLen]` coordinates
+    const segRanges: Array<{ start: number; end: number; highlighted: boolean }> = [];
+    let segCursor = 0;
+    for (const seg of segments) {
+      const next = segCursor + seg.text.length;
+      if (next > segCursor) {
+        segRanges.push({ start: segCursor, end: next, highlighted: seg.highlighted });
+      }
+      segCursor = next;
+    }
+
+    setCanvasDirection(ctx, isRtlText(text));
+
+    for (let i = 0; i < wrappedRows.length; i++) {
+      const row = wrappedRows[i];
+      if (row.start >= visibleFullLen) break;
+      const rowVisEnd = Math.min(row.end, visibleFullLen);
+      const rowVisText = fullOriginal.slice(row.start, rowVisEnd);
+      if (!rowVisText) continue;
+
+      const rowY = y + i * lineHeight;
+      const rowW = ctx.measureText(rowVisText).width;
+      let drawX = centerX - rowW / 2;
+
+      if (
+        hooks.useSquiggleSpanHighlight &&
+        cfg.highlightOriginalWords &&
+        slopSpans.length > 0 &&
+        visibleLen > 0
+      ) {
+        const rowTextStart = Math.max(0, row.start - prefix.length);
+        const rowTextEnd = Math.max(0, rowVisEnd - prefix.length);
+        if (rowTextEnd > rowTextStart) {
+          const cumBefore = ctx.measureText(shownText.slice(0, rowTextStart)).width;
+          const cumAfter = ctx.measureText(shownText.slice(0, rowTextEnd)).width;
+          const rowPrefixW =
+            row.start < prefix.length
+              ? ctx.measureText(fullOriginal.slice(row.start, Math.min(prefix.length, rowVisEnd))).width
+              : 0;
+          ctx.save();
+          for (const [n0, n1] of slopSpans) {
+            const p0 = n0 * fullShownW;
+            const p1 = n1 * fullShownW;
+            const ov0 = Math.max(p0, cumBefore);
+            const ov1 = Math.min(p1, cumAfter);
+            if (ov1 - ov0 < 2) continue;
+            const sx = drawX + rowPrefixW + (ov0 - cumBefore);
+            const spanW = Math.max(4, ov1 - ov0);
+            ctx.fillStyle = hexToRgba(palette.highlight, palette.isLight ? 0.13 : 0.22);
+            ctx.fillRect(sx - 2, rowY - fs * 0.88, spanW + 4, fs * 1.16);
+            ctx.fillStyle = hexToRgba(palette.highlight, 0.85);
+            ctx.fillRect(sx, rowY + fs * 0.2, spanW, Math.max(1.5, fs * 0.08));
+          }
+          ctx.restore();
+        }
+      }
+
+      for (const sr of segRanges) {
+        const ovStart = Math.max(sr.start, row.start);
+        const ovEnd = Math.min(sr.end, rowVisEnd);
+        if (ovEnd <= ovStart) continue;
+        const chunk = fullOriginal.slice(ovStart, ovEnd);
+        const chunkW = ctx.measureText(chunk).width;
+        ctx.fillStyle = sr.highlighted ? palette.highlight : palette.soft;
+        ctx.fillText(chunk, drawX, rowY);
+        if (sr.highlighted && hooks.strikethroughOriginal) {
+          ctx.save();
+          ctx.strokeStyle = hexToRgba(palette.highlight, 0.85);
+          ctx.lineWidth = Math.max(1.2, fs * 0.075);
+          ctx.beginPath();
+          ctx.moveTo(drawX, rowY - fs * 0.3);
+          ctx.lineTo(drawX + chunkW, rowY - fs * 0.3);
+          ctx.stroke();
+          ctx.restore();
+        }
+        drawX += chunkW;
+      }
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  const fullW = ctx.measureText(prefix + text).width;
+  const effFs = fullW > maxWidth ? Math.max(8, (maxWidth / fullW) * fs * 0.98) : fs;
+  ctx.font = `400 ${effFs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
 
   const totalW = segments.reduce((sum, s) => sum + ctx.measureText(s.text).width, 0);
   const fullShownW = Math.max(1, ctx.measureText(text.slice(0, visibleLen)).width);
@@ -1064,6 +1556,35 @@ function drawOriginalSubline(
 }
 
 // ── Shared Frame Renderer ────────────────────────────────────────────────────
+
+let lastAdaptedLyricsRef: unknown = null;
+let lastAdaptedDuration = -1;
+let lastAdaptedResult: AdaptedSpecialLine[] = [];
+let lastAdaptedUnsynced = false;
+
+function getCachedAdaptedLyrics(
+  lyrics: SpecialPresetRenderContext['lyrics'],
+  duration: number
+): { adapted: AdaptedSpecialLine[]; isUnsynced: boolean } {
+  if (lyrics === lastAdaptedLyricsRef && duration === lastAdaptedDuration) {
+    return { adapted: lastAdaptedResult, isUnsynced: lastAdaptedUnsynced };
+  }
+  const adapted = adaptLyricsForSpecialPreset(lyrics, duration, 'none');
+  const nonEmptyRaw = (lyrics || []).filter(l => l.text && l.text.trim().length > 0);
+  const isUnsynced =
+    adapted.length > 1 &&
+    nonEmptyRaw.every(
+      l =>
+        (!l.time || l.time <= 0) &&
+        (!l.endTime || l.endTime <= 0) &&
+        (!l.words || l.words.length === 0)
+    );
+  lastAdaptedLyricsRef = lyrics;
+  lastAdaptedDuration = duration;
+  lastAdaptedResult = adapted;
+  lastAdaptedUnsynced = isUnsynced;
+  return { adapted, isUnsynced };
+}
 
 export function renderContextualFontFrame(
   rc: SpecialPresetRenderContext,
@@ -1155,16 +1676,7 @@ export function renderContextualFontFrame(
   }
 
   // 3. Resolve active lyric line (exact casing preserved for OpenType calt)
-  const adapted = adaptLyricsForSpecialPreset(lyrics, duration, 'none');
-  const nonEmptyRaw = (lyrics || []).filter(l => l.text && l.text.trim().length > 0);
-  const isUnsynced =
-    adapted.length > 1 &&
-    nonEmptyRaw.every(
-      l =>
-        (!l.time || l.time <= 0) &&
-        (!l.endTime || l.endTime <= 0) &&
-        (!l.words || l.words.length === 0)
-    );
+  const { adapted, isUnsynced } = getCachedAdaptedLyrics(lyrics, duration);
 
   const stageTop = cfg.showHeader ? padY + headerFs * 2.4 : padY;
   const stageBottom = cfg.showStatusBar ? H - padY - headerFs * 3.1 : H - padY;
@@ -1275,8 +1787,7 @@ export function renderContextualFontFrame(
       }
     } else if (cfg.animationMode === 'typewriter') {
       const tw = computeTypewriterVisibleCount(activeLine, fullText, time, lineStart, lineEnd, cfg.typewriterSpeed);
-      const gs = splitGraphemesSafe(fullText);
-      visibleCharCount = gs.slice(0, tw.count).join('').length;
+      visibleCharCount = tw.graphemes.slice(0, tw.count).join('').length;
       visibleText = fullText.slice(0, visibleCharCount);
       doneTypingAgo = tw.doneAtSec;
       showCursor = cfg.typewriterCursor && (doneTypingAgo < 0 || doneTypingAgo < 1.1);
@@ -1322,11 +1833,20 @@ export function renderContextualFontFrame(
     );
 
     const origFs = Math.max(10, refSize * (isPortrait ? 0.033 : 0.028) * cfg.originalScale);
+    const origBlockH = measureOriginalSublineBlockHeight(
+      ctx,
+      fullText,
+      contentW * 0.92,
+      origFs,
+      cfg
+    );
     const gapBetween = cfg.showOriginalText ? heroLayout.fontSize * 0.48 : 0;
     const totalHeroH = heroLayout.lines.length * heroLayout.lineHeight;
-    const blockH = totalHeroH + (cfg.showOriginalText ? gapBetween + origFs : 0);
+    const blockH = totalHeroH + (cfg.showOriginalText ? gapBetween + origBlockH : 0);
     const blockTopY = stageCenterY - blockH / 2 + offsetY;
     const heroCenterY = blockTopY + totalHeroH / 2;
+    const markStyle: ContextSansMarkStyle = cfg.markStyle || 'underline';
+    const markGradient = !cfg.useCustomUnderlineColor ? hooks.underlineGradient : undefined;
 
     const displayLines =
       activeLine && cfg.animationMode === 'typewriter' && heroLayout.lines.length === 1
@@ -1373,8 +1893,11 @@ export function renderContextualFontFrame(
       activeFontReady &&
       displayLines.some(ln => ln.trim().length > 0);
 
+    const hideFlaggedText = markStyle === 'emoji' || markStyle === 'image';
+    const displayFont = hooks.heroDisplayFont || PLAIN_CONTEXT_FONT_FAMILY;
+
     if (useResolvedRewrite && hooks.resolveDisplayLine) {
-      // Exact full-line JS rewrite (e.g. Sopan Sans soften.js / Kasar Sans kasar.js):
+      // Exact full-line JS rewrite (e.g. Sopan Sans soften.js / Kasar Sans kasar.js / Custom Sans):
       // preserves 100% of multi-word & cross-<p> sentence context across Chromium Canvas 2D & wrapped lines.
       const sourceText = activeLine && cfg.animationMode === 'typewriter' ? visibleText : fullText;
       const activeSentenceCtx: ContextSentenceSlice = {
@@ -1383,14 +1906,14 @@ export function renderContextualFontFrame(
       };
       const resolved = hooks.resolveDisplayLine(sourceText, activeSentenceCtx);
       const drawText = resolved.displayText;
-      caretFontFamily = PLAIN_CONTEXT_FONT_FAMILY;
+      caretFontFamily = displayFont;
 
       // Measure layout using FULL rewritten sentence so font size stays stable while typing
       const fullResolved = hooks.resolveDisplayLine(fullText, sentenceCtx);
       const stableLayout = fitHeroLayout(
         ctx,
         fullResolved.displayText || fullText,
-        PLAIN_CONTEXT_FONT_FAMILY,
+        displayFont,
         contentW * 0.96,
         stageHeight * (cfg.showOriginalText ? 0.62 : 0.78),
         refSize,
@@ -1400,7 +1923,7 @@ export function renderContextualFontFrame(
         Boolean(cfg.fixedFontSize)
       );
 
-      ctx.font = `400 ${stableLayout.fontSize}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
+      ctx.font = `400 ${stableLayout.fontSize}px ${displayFont}`;
       const fullSentCount = splitBySentenceWithRanges(fullResolved.displayText || fullText).length;
       const wrappedRows =
         stableLayout.lines.length <= 1
@@ -1410,7 +1933,7 @@ export function renderContextualFontFrame(
             : wrapLinesWithRanges(ctx, drawText, contentW * 0.96, Boolean(hooks.keepCommaTogether));
 
       const resolvedHeroH = wrappedRows.length * stableLayout.lineHeight;
-      const resolvedBlockH = resolvedHeroH + (cfg.showOriginalText ? gapBetween + origFs : 0);
+      const resolvedBlockH = resolvedHeroH + (cfg.showOriginalText ? gapBetween + origBlockH : 0);
       const resolvedTopY = stageCenterY - resolvedBlockH / 2 + offsetY;
       origLineY = resolvedTopY + resolvedHeroH + gapBetween;
 
@@ -1418,39 +1941,75 @@ export function renderContextualFontFrame(
       ctx.textBaseline = 'alphabetic';
       ctx.fillStyle = palette.ink;
 
+      let globalSpanIdx = 0;
       for (let i = 0; i < wrappedRows.length; i++) {
         const row = wrappedRows[i];
         const baselineY = resolvedTopY + stableLayout.fontSize * 0.86 + i * stableLayout.lineHeight;
         const rowW = ctx.measureText(row.text).width;
         const rowX = W / 2 - rowW / 2;
 
-        setCanvasDirection(ctx, isRtlText(row.text));
-        ctx.fillStyle = palette.ink;
-        ctx.fillText(row.text, rowX, baselineY);
-
+        const rowMarkSpans: Array<{ x0: number; x1: number; relStart: number; relEnd: number; idx: number }> = [];
         if (resolved.spans.length > 0 && row.text.trim().length > 0) {
-          ctx.save();
-          ctx.globalAlpha = enterAlpha * squiggleAlpha;
           for (const sp of resolved.spans) {
             const ovStart = Math.max(sp.start, row.start);
             const ovEnd = Math.min(sp.end, row.end);
             if (ovEnd <= ovStart) continue;
             heroHasSquiggle = true;
-            const x0 = rowX + ctx.measureText(row.text.slice(0, ovStart - row.start)).width;
-            const x1 = rowX + ctx.measureText(row.text.slice(0, ovEnd - row.start)).width;
-            const drawX1 = squiggleWipe < 0.999 ? x0 + (x1 - x0) * squiggleWipe : x1;
-            drawWaveSquiggle(
+            const relStart = ovStart - row.start;
+            const relEnd = ovEnd - row.start;
+            const x0 = rowX + ctx.measureText(row.text.slice(0, relStart)).width;
+            const x1 = rowX + ctx.measureText(row.text.slice(0, relEnd)).width;
+            rowMarkSpans.push({ x0, x1, relStart, relEnd, idx: globalSpanIdx++ });
+          }
+        }
+
+        const drawRowMarks = () => {
+          if (rowMarkSpans.length === 0) return;
+          ctx.save();
+          ctx.globalAlpha = enterAlpha * squiggleAlpha;
+          for (const sp of rowMarkSpans) {
+            drawSpanMark(
               ctx,
-              x0,
-              drawX1,
+              markStyle,
+              sp.x0,
+              sp.x1,
               baselineY,
               stableLayout.fontSize,
               underlineColor,
-              !cfg.useCustomUnderlineColor ? hooks.underlineGradient : undefined
+              palette.isLight,
+              squiggleWipe,
+              markGradient,
+              cfg.markEmojis,
+              cfg.markImage,
+              sp.idx
             );
           }
           ctx.restore();
+        };
+
+        if (markStyle === 'highlight') drawRowMarks();
+
+        setCanvasDirection(ctx, isRtlText(row.text));
+        ctx.fillStyle = palette.ink;
+        if (hideFlaggedText && rowMarkSpans.length > 0 && !isRtlText(row.text)) {
+          // Draw only the unflagged text chunks so emoji/image marks completely hide the flagged word
+          let cursor = 0;
+          for (const sp of rowMarkSpans) {
+            if (sp.relStart > cursor) {
+              const segX = rowX + ctx.measureText(row.text.slice(0, cursor)).width;
+              ctx.fillText(row.text.slice(cursor, sp.relStart), segX, baselineY);
+            }
+            cursor = Math.max(cursor, sp.relEnd);
+          }
+          if (cursor < row.text.length) {
+            const segX = rowX + ctx.measureText(row.text.slice(0, cursor)).width;
+            ctx.fillText(row.text.slice(cursor), segX, baselineY);
+          }
+        } else {
+          ctx.fillText(row.text, rowX, baselineY);
         }
+
+        if (markStyle !== 'highlight') drawRowMarks();
       }
 
       caretText = wrappedRows[wrappedRows.length - 1]?.text || '';
@@ -1466,7 +2025,7 @@ export function renderContextualFontFrame(
           stableLayout.fontSize * 0.86 +
           caretLineIdx * stableLayout.lineHeight -
           stableLayout.fontSize * 0.78;
-        ctx.fillStyle = underlineColor;
+        ctx.fillStyle = palette.highlight;
         ctx.globalAlpha = enterAlpha * (doneTypingAgo > 0 ? clamp(1 - doneTypingAgo / 1.1, 0, 1) : 0.9);
         ctx.fillRect(caretX, caretY, Math.max(2, stableLayout.fontSize * 0.042), caretH);
       }
@@ -1506,8 +2065,7 @@ export function renderContextualFontFrame(
         );
         if (soloLayers && soloLayers.hasSquiggle) {
           const soloCov = soloLayers.squiggleSpans.reduce((s, [a, b]) => s + (b - a), 0);
-          const probeC = getScratchCanvas('a', 16, 16);
-          const probeX = probeC?.getContext('2d', { willReadFrequently: true });
+          const probeX = getMeasureContext();
           if (probeX) probeX.font = `400 ${alignedFs}px ${activeHeroFamily}`;
           const tS = probeX ? probeX.measureText(evalText.slice(0, targetOffset)).width : 0;
           const tE = probeX ? probeX.measureText(evalText.slice(0, targetOffset + sourceText.length)).width : layers.textWidth;
@@ -1557,7 +2115,7 @@ export function renderContextualFontFrame(
 
         const useMultiRowSlice = canSliceSingleLine && layers.leftAligned && wrappedRows.length > 0;
         const actualHeroH = useMultiRowSlice ? wrappedRows.length * alignedLh : totalHeroH;
-        const actualBlockH = actualHeroH + (cfg.showOriginalText ? gapBetween + origFs : 0);
+        const actualBlockH = actualHeroH + (cfg.showOriginalText ? gapBetween + origBlockH : 0);
         const actualTopY = stageCenterY - actualBlockH / 2 + offsetY;
         const firstLineBaseline = actualTopY + alignedFs * 0.86;
         if (useMultiRowSlice) {
@@ -1571,8 +2129,7 @@ export function renderContextualFontFrame(
 
         if (useMultiRowSlice) {
           // Measure slice X offsets with the exact same font stack used to render `layers`
-          const measureCanvas = getScratchCanvas('a', 16, 16);
-          const mCtx = measureCanvas?.getContext('2d', { willReadFrequently: true });
+          const mCtx = getMeasureContext();
           if (mCtx) {
             mCtx.font = `400 ${alignedFs}px ${activeHeroFamily}`;
             setCanvasDirection(mCtx, false);
@@ -1602,6 +2159,7 @@ export function renderContextualFontFrame(
             }
           }
 
+          let colrSpanIdx = 0;
           for (let i = 0; i < wrappedRows.length; i++) {
             const row = wrappedRows[i];
             if (!row.text.trim()) continue;
@@ -1619,35 +2177,93 @@ export function renderContextualFontFrame(
             const sw = Math.max(1, sxEnd - sx);
             const dstX = Math.round(W / 2 - sw / 2);
 
+            const rowOverlaySpans: Array<{ x0: number; x1: number; idx: number }> = [];
+            if (layers.hasSquiggle && markStyle !== 'underline' && layers.squiggleSpans.length > 0) {
+              for (const [n0, n1] of layers.squiggleSpans) {
+                const spanSrc0 = layers.padX + n0 * layers.textWidth;
+                const spanSrc1 = layers.padX + n1 * layers.textWidth;
+                const ov0 = Math.max(spanSrc0, srcStartX);
+                const ov1 = Math.min(spanSrc1, srcEndX);
+                if (ov1 - ov0 < 2) continue;
+                rowOverlaySpans.push({
+                  x0: dstX + (ov0 - sx),
+                  x1: dstX + (ov1 - sx),
+                  idx: colrSpanIdx++,
+                });
+              }
+            }
+
             const drawRowSquiggle = () => {
-              if (!layers.tintedSquiggleCanvas || !layers.hasSquiggle) return;
+              if (!layers.hasSquiggle || markStyle === 'none') return;
+              if (markStyle === 'underline') {
+                if (!layers.tintedSquiggleCanvas) return;
+                ctx.save();
+                ctx.globalAlpha = enterAlpha * squiggleAlpha;
+                if (squiggleWipe < 0.999) {
+                  ctx.beginPath();
+                  ctx.rect(dstX, drawY, sw * squiggleWipe, layers.height);
+                  ctx.clip();
+                }
+                ctx.drawImage(layers.tintedSquiggleCanvas, sx, 0, sw, layers.height, dstX, drawY, sw, layers.height);
+                ctx.restore();
+                return;
+              }
+              if (rowOverlaySpans.length === 0) return;
               ctx.save();
               ctx.globalAlpha = enterAlpha * squiggleAlpha;
-              if (squiggleWipe < 0.999) {
-                ctx.beginPath();
-                ctx.rect(dstX, drawY, sw * squiggleWipe, layers.height);
-                ctx.clip();
+              for (const sp of rowOverlaySpans) {
+                drawSpanMark(
+                  ctx,
+                  markStyle,
+                  sp.x0,
+                  sp.x1,
+                  rowBaseline,
+                  alignedFs,
+                  underlineColor,
+                  palette.isLight,
+                  squiggleWipe,
+                  markGradient,
+                  cfg.markEmojis,
+                  cfg.markImage,
+                  sp.idx
+                );
               }
-              ctx.drawImage(layers.tintedSquiggleCanvas, sx, 0, sw, layers.height, dstX, drawY, sw, layers.height);
               ctx.restore();
             };
 
             const drawRowText = () => {
+              ctx.save();
+              if (hideFlaggedText && rowOverlaySpans.length > 0) {
+                // Punch out flagged span rectangles with even-odd clip so text is completely hidden behind emoji/image
+                const holePad = Math.max(2, alignedFs * 0.04);
+                ctx.beginPath();
+                ctx.rect(0, 0, W, H);
+                for (const sp of rowOverlaySpans) {
+                  ctx.rect(
+                    sp.x0 - holePad,
+                    rowBaseline - alignedFs * 0.95,
+                    sp.x1 - sp.x0 + holePad * 2,
+                    alignedFs * 1.32
+                  );
+                }
+                ctx.clip('evenodd');
+              }
               if (hooks.usePlainTextWithColrSquiggle) {
-                ctx.save();
                 ctx.font = `400 ${alignedFs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
                 ctx.fillStyle = palette.ink;
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'alphabetic';
                 setCanvasDirection(ctx, isRtlText(row.text));
                 ctx.fillText(row.text, W / 2, rowBaseline);
-                ctx.restore();
               } else if (layers.tintedTextCanvas) {
                 ctx.drawImage(layers.tintedTextCanvas, sx, 0, sw, layers.height, dstX, drawY, sw, layers.height);
               }
+              ctx.restore();
             };
 
-            if (hooks.drawSquiggleUnderText) {
+            const drawMarkUnderText =
+              markStyle === 'highlight' || (markStyle === 'underline' && Boolean(hooks.drawSquiggleUnderText));
+            if (drawMarkUnderText) {
               drawRowSquiggle();
               drawRowText();
             } else {
@@ -1659,11 +2275,23 @@ export function renderContextualFontFrame(
           // Centered fallback (RTL lines)
           const drawX = Math.round(W / 2 - layers.width / 2);
           const drawY = Math.round(firstLineBaseline - layers.baselineY);
+          const spanOriginX = drawX + (layers.width - layers.textWidth) / 2;
+          const rtlOverlaySpans =
+            layers.hasSquiggle && markStyle !== 'underline'
+              ? layers.squiggleSpans.map(([n0, n1], idx) => ({
+                  x0: spanOriginX + n0 * layers.textWidth,
+                  x1: spanOriginX + n1 * layers.textWidth,
+                  idx,
+                }))
+              : [];
 
           const drawSquiggle = () => {
-            if (layers.tintedSquiggleCanvas && layers.hasSquiggle) {
-              heroHasSquiggle = true;
-              slopSpans = layers.squiggleSpans;
+            if (!layers.hasSquiggle) return;
+            heroHasSquiggle = true;
+            slopSpans = layers.squiggleSpans;
+            if (markStyle === 'none') return;
+            if (markStyle === 'underline') {
+              if (!layers.tintedSquiggleCanvas) return;
               ctx.save();
               ctx.globalAlpha = enterAlpha * squiggleAlpha;
               if (squiggleWipe < 0.999) {
@@ -1673,12 +2301,48 @@ export function renderContextualFontFrame(
               }
               ctx.drawImage(layers.tintedSquiggleCanvas, drawX, drawY);
               ctx.restore();
+              return;
             }
+            if (rtlOverlaySpans.length === 0) return;
+            ctx.save();
+            ctx.globalAlpha = enterAlpha * squiggleAlpha;
+            for (const sp of rtlOverlaySpans) {
+              drawSpanMark(
+                ctx,
+                markStyle,
+                sp.x0,
+                sp.x1,
+                firstLineBaseline,
+                alignedFs,
+                underlineColor,
+                palette.isLight,
+                squiggleWipe,
+                markGradient,
+                cfg.markEmojis,
+                cfg.markImage,
+                sp.idx
+              );
+            }
+            ctx.restore();
           };
 
           const drawCleanText = () => {
+            ctx.save();
+            if (hideFlaggedText && rtlOverlaySpans.length > 0) {
+              const holePad = Math.max(2, alignedFs * 0.04);
+              ctx.beginPath();
+              ctx.rect(0, 0, W, H);
+              for (const sp of rtlOverlaySpans) {
+                ctx.rect(
+                  sp.x0 - holePad,
+                  firstLineBaseline - alignedFs * 0.95,
+                  sp.x1 - sp.x0 + holePad * 2,
+                  alignedFs * 1.32
+                );
+              }
+              ctx.clip('evenodd');
+            }
             if (hooks.usePlainTextWithColrSquiggle) {
-              ctx.save();
               ctx.font = `400 ${alignedFs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
               ctx.fillStyle = palette.ink;
               ctx.textAlign = 'center';
@@ -1688,13 +2352,15 @@ export function renderContextualFontFrame(
                 setCanvasDirection(ctx, isRtlText(ln));
                 ctx.fillText(ln, W / 2, firstLineBaseline + i * alignedLh);
               }
-              ctx.restore();
             } else if (layers.tintedTextCanvas) {
               ctx.drawImage(layers.tintedTextCanvas, drawX, drawY);
             }
+            ctx.restore();
           };
 
-          if (hooks.drawSquiggleUnderText) {
+          const drawMarkUnderText =
+            markStyle === 'highlight' || (markStyle === 'underline' && Boolean(hooks.drawSquiggleUnderText));
+          if (drawMarkUnderText) {
             drawSquiggle();
             drawCleanText();
           } else {
@@ -1712,7 +2378,7 @@ export function renderContextualFontFrame(
         }
       }
     } else {
-      ctx.font = `400 ${heroLayout.fontSize}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
+      ctx.font = `400 ${heroLayout.fontSize}px ${displayFont}`;
       ctx.fillStyle = palette.ink;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'alphabetic';
@@ -1734,7 +2400,7 @@ export function renderContextualFontFrame(
       const caretX = W / 2 + lw / 2 + Math.max(4, caretFontSize * 0.08);
       const caretH = caretFontSize * 0.9;
       const caretY = caretFirstBaseline + caretLineIdx * caretLineHeight - caretFontSize * 0.78;
-      ctx.fillStyle = cfg.showRawInHero ? palette.ink : underlineColor;
+      ctx.fillStyle = cfg.showRawInHero ? palette.ink : palette.highlight;
       ctx.globalAlpha = enterAlpha * (doneTypingAgo > 0 ? clamp(1 - doneTypingAgo / 1.1, 0, 1) : 0.9);
       ctx.fillRect(caretX, caretY, Math.max(2, caretFontSize * 0.042), caretH);
     }
@@ -1790,7 +2456,7 @@ export function renderContextualFontFrame(
     const barH = Math.max(2, Math.round(H * 0.0035));
     ctx.fillStyle = palette.line;
     ctx.fillRect(0, H - barH, W, barH);
-    ctx.fillStyle = underlineColor;
+    ctx.fillStyle = palette.highlight;
     ctx.fillRect(0, H - barH, W * clamp(time / duration, 0, 1), barH);
   }
 }
@@ -1802,6 +2468,16 @@ export function sanitizeContextSansBaseConfig(
   defaults: ContextSansBaseConfig
 ): ContextSansBaseConfig {
   const validThemes: readonly ContextSansStageTheme[] = ['light', 'dark', 'shared'];
+  const validMarkStyles: readonly ContextSansMarkStyle[] = [
+    'none',
+    'underline',
+    'highlight',
+    'censor',
+    'strikethrough',
+    'cross',
+    'emoji',
+    'image',
+  ];
   const validAnims: readonly ContextSansAnimation[] = ['none', 'fade', 'slide', 'typewriter'];
   const validEffects: readonly ContextSansUnderlineEffect[] = ['instant', 'draw', 'pulse'];
   const validLabels: readonly ContextSansOriginalLabel[] = ['typed', 'original', 'custom', 'none'];
@@ -1816,6 +2492,15 @@ export function sanitizeContextSansBaseConfig(
       src.useCustomUnderlineColor !== undefined
         ? Boolean(src.useCustomUnderlineColor)
         : defaults.useCustomUnderlineColor,
+    markStyle: validMarkStyles.includes(src.markStyle) ? src.markStyle : defaults.markStyle,
+    markEmojis:
+      typeof src.markEmojis === 'string' && src.markEmojis.trim().length > 0
+        ? src.markEmojis.slice(0, 120)
+        : defaults.markEmojis,
+    markImage:
+      typeof src.markImage === 'string' && src.markImage.startsWith('data:image/')
+        ? src.markImage
+        : defaults.markImage,
     animationMode: validAnims.includes(src.animationMode) ? src.animationMode : defaults.animationMode,
     underlineEffect: validEffects.includes(src.underlineEffect)
       ? src.underlineEffect
@@ -1887,9 +2572,57 @@ export const ContextSansCommonControls: React.FC<ContextSansCommonControlsProps>
   extraHeader,
   extraOriginalControls,
 }) => {
+  const markImageInputRef = useRef<HTMLInputElement>(null);
   const displayColor = cfg.useCustomUnderlineColor
     ? normalizeHex6(cfg.underlineColor, defaultUnderlineColor)
     : defaultUnderlineColor;
+  const activeMarkStyle: ContextSansMarkStyle = cfg.markStyle || 'underline';
+
+  const handleMarkImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const isSvg = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name);
+    if (!file.type.startsWith('image/') && !isSvg) {
+      e.target.value = '';
+      return;
+    }
+    if (isSvg) {
+      try {
+        let txt = await file.text();
+        const doc = new DOMParser().parseFromString(txt, 'image/svg+xml');
+        const svg = doc.documentElement;
+        if (svg && svg.nodeName.toLowerCase() === 'svg') {
+          const vb = (svg.getAttribute('viewBox') || '')
+            .trim()
+            .split(/[\s,]+/)
+            .map(Number);
+          const w = vb.length === 4 && vb[2] > 0 ? vb[2] : parseFloat(svg.getAttribute('width') || '') || 256;
+          const h = vb.length === 4 && vb[3] > 0 ? vb[3] : parseFloat(svg.getAttribute('height') || '') || 256;
+          const k = 256 / Math.max(w, h);
+          svg.setAttribute('width', String(Math.round(w * k)));
+          svg.setAttribute('height', String(Math.round(h * k)));
+          if (!svg.getAttribute('xmlns')) svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+          txt = new XMLSerializer().serializeToString(svg);
+        }
+        const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(txt);
+        void preloadContextMarkImage(dataUrl);
+        update({ markImage: dataUrl, markStyle: 'image' });
+      } catch {
+        // Ignore malformed SVG
+      }
+      e.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = ev => {
+      if (typeof ev.target?.result === 'string') {
+        void preloadContextMarkImage(ev.target.result);
+        update({ markImage: ev.target.result, markStyle: 'image' });
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
 
   return (
     <div className="space-y-4">
@@ -1935,11 +2668,127 @@ export const ContextSansCommonControls: React.FC<ContextSansCommonControlsProps>
         </div>
       </div>
 
-      {/* Underline Color */}
+      {/* Mark Style */}
+      <div className="space-y-1.5">
+        <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Mark Style</span>
+        <div className="grid grid-cols-4 gap-1">
+          {(
+            [
+              { id: 'none', label: 'None', title: 'No mark' },
+              { id: 'underline', label: 'Underline', title: 'Underline' },
+              { id: 'highlight', label: 'Highlight', title: 'Text Highlight' },
+              { id: 'censor', label: 'Censor', title: 'Censor Block' },
+              { id: 'strikethrough', label: 'Strike', title: 'Strikethrough' },
+              { id: 'cross', label: 'Cross', title: 'Cross Out (X)' },
+              { id: 'emoji', label: 'Emoji', title: 'Emoji Replacement' },
+              { id: 'image', label: 'Image', title: 'Image / SVG Replacement' },
+            ] as ReadonlyArray<{ id: ContextSansMarkStyle; label: string; title: string }>
+          ).map(st => (
+            <button
+              key={st.id}
+              type="button"
+              title={st.title}
+              onClick={() => update({ markStyle: st.id })}
+              className={`px-1.5 py-1.5 rounded-lg text-[10px] font-medium border transition-all truncate ${
+                activeMarkStyle === st.id
+                  ? 'bg-purple-600 border-purple-500 text-white'
+                  : 'bg-zinc-800/40 border-white/10 text-zinc-300 hover:border-white/25'
+              }`}
+            >
+              {st.label}
+            </button>
+          ))}
+        </div>
+
+        {activeMarkStyle === 'emoji' && (
+          <div className="bg-zinc-800/30 border border-white/5 rounded-lg p-2.5 space-y-2 mt-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] text-zinc-400">Replacement Emojis (hides flagged text)</span>
+            </div>
+            <input
+              type="text"
+              aria-label="Mark Emojis"
+              maxLength={120}
+              value={cfg.markEmojis ?? DEFAULT_CONTEXT_MARK_EMOJIS}
+              onChange={e => update({ markEmojis: e.target.value })}
+              placeholder="🤬 🔥 💀 🚫"
+              className="w-full bg-zinc-900 border border-white/10 rounded-lg px-2.5 py-1.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-1 focus:ring-purple-500"
+            />
+            <div className="flex flex-wrap gap-1">
+              {CONTEXT_EMOJI_PRESETS.map(p => (
+                <button
+                  key={p.value}
+                  type="button"
+                  onClick={() => update({ markEmojis: p.value })}
+                  className={`px-2 py-1 rounded-md text-[11px] border transition-colors ${
+                    (cfg.markEmojis || '').trim() === p.value
+                      ? 'bg-purple-600/30 border-purple-400 text-white'
+                      : 'bg-zinc-800/60 border-white/10 text-zinc-300 hover:border-white/25'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {activeMarkStyle === 'image' && (
+          <div className="bg-zinc-800/30 border border-white/5 rounded-lg p-2.5 space-y-2 mt-1.5">
+            <span className="text-[10px] text-zinc-400 block">
+              Replacement Image / SVG (hides flagged text)
+            </span>
+            <input
+              ref={markImageInputRef}
+              type="file"
+              accept="image/*,.svg"
+              onChange={handleMarkImageUpload}
+              className="hidden"
+            />
+            {cfg.markImage ? (
+              <div className="flex items-center gap-2.5 bg-zinc-900/70 p-2 rounded-lg border border-white/10">
+                <div className="w-9 h-9 rounded bg-zinc-800 flex items-center justify-center overflow-hidden border border-white/10 shrink-0">
+                  <img src={cfg.markImage} alt="Mark" className="w-full h-full object-contain" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-[11px] text-zinc-200 truncate">Image / SVG Loaded</p>
+                  <button
+                    type="button"
+                    onClick={() => update({ markImage: undefined })}
+                    className="text-[10px] text-red-400 hover:text-red-300 flex items-center gap-1 mt-0.5"
+                  >
+                    <Trash2 size={10} /> Remove
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => markImageInputRef.current?.click()}
+                  className="p-1.5 hover:bg-white/10 rounded-md text-zinc-400 hover:text-white transition-colors"
+                  title="Change Image / SVG"
+                  aria-label="Change Mark Image"
+                >
+                  <RefreshCw size={14} />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => markImageInputRef.current?.click()}
+                className="w-full flex items-center justify-center gap-2 bg-zinc-800/60 border border-dashed border-white/15 hover:border-purple-500/50 rounded-lg px-3 py-2.5 text-zinc-400 hover:text-purple-300 transition-colors"
+              >
+                <Upload size={14} />
+                <span className="text-xs">Upload Image / SVG</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Underline / Mark Color */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
           <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1 flex items-center gap-1">
-            <Palette size={11} /> Underline Color
+            <Palette size={11} /> Mark Color
           </span>
           {cfg.useCustomUnderlineColor && (
             <button
@@ -1971,8 +2820,8 @@ export const ContextSansCommonControls: React.FC<ContextSansCommonControlsProps>
                 onClick={() => update({ useCustomUnderlineColor: true, underlineColor: sw.color })}
                 className={`w-5 h-5 rounded-full border transition-transform hover:scale-110 ${
                   displayColor.toLowerCase() === sw.color.toLowerCase()
-                    ? 'border-white ring-2 ring-purple-500/70'
-                    : 'border-white/20'
+                    ? 'border-purple-300 ring-2 ring-purple-500/70'
+                    : 'border-white/25'
                 }`}
                 style={{ backgroundColor: sw.color }}
               />
@@ -2039,9 +2888,9 @@ export const ContextSansCommonControls: React.FC<ContextSansCommonControlsProps>
         )}
       </div>
 
-      {/* Underline Effect */}
+      {/* Mark Effect */}
       <div className="space-y-1.5">
-        <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Underline Effect</span>
+        <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1">Mark Effect</span>
         <div className="grid grid-cols-3 gap-1.5">
           {(
             [
