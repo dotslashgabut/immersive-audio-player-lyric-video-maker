@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ContextSansCommonControls,
   ensureContextFontRegistered,
+  preloadContextMarkImage,
   renderContextualFontFrame,
   sanitizeContextSansBaseConfig,
 } from './contextSansCore';
@@ -78,12 +79,15 @@ export const sawitSansPreset: SpecialPresetDefinition = {
   bitrateMultiplier: 1.0,
   renderFrame: renderSawitSansFrame,
   SettingsPanel: SawitSansSettingsPanel,
-  preloadAssets: async () => {
-    await ensureContextFontRegistered(
-      SAWIT_FONT_FACE,
-      SAWIT_FONT_URL,
-      'Pemerintah tidak becus mengurus banjir. Ini cuma pencitraan.'
-    );
+  preloadAssets: async config => {
+    await Promise.allSettled([
+      ensureContextFontRegistered(
+        SAWIT_FONT_FACE,
+        SAWIT_FONT_URL,
+        'Pemerintah tidak becus mengurus banjir. Ini cuma pencitraan.'
+      ),
+      preloadContextMarkImage(config.specialPresets?.sawitSans?.markImage),
+    ]);
   },
   sanitizeConfig: (rawSpecialPresets: Record<string, any>) => {
     const src =

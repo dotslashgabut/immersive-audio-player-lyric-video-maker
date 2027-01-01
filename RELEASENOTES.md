@@ -1,5 +1,27 @@
 # Release Notes
 
+# 2.4.6
+
+## What's New
+- **New Special Visual Preset: Custom Context ✨ (`special_custom_context`, 16 Total)** *(New Feature)*:
+  - Added `specialPresets/customContextPreset.tsx` built on the shared `contextSansCore.tsx` engine with full parity across Live Preview, MediaRecorder, WebCodecs, FFmpeg WASM, Single-Frame PNG Capture, and JSON Import/Export:
+    - **Target Mode Tabs (`Word / Phrase` & `Characters`)**: Switch between matching whole words/multi-word phrases (`Custom Wordlist` & `Custom Pairing Words`) or individual characters / character sequences anywhere inside text (`Custom Characters` & `Character Pairs`, e.g. `a => 4`, `e => 3`, `ng => ŋ`), with separate persisted inputs per tab.
+    - **Flexible Pairing Separators**: Supports `=>`, `->`, and `=` (one pair per line, with `<Info />` format tooltip) for both word/phrase and character replacements.
+    - **Main Context Trigger & Whitelist / Exceptions (Optional)**: Restrict rules to sentences containing at least one context trigger word/phrase (including cross-line sentence bridging), and exclude specific words or phrases via **Whitelist / Exceptions** so protected phrases (e.g. `not bad`) are never marked or replaced.
+    - **UTF-8 `.txt` File Loaders & Emoji Support**: Added **Load `.txt`** buttons on all rule fields (**Main Context Trigger**, **Custom Wordlist / Characters**, **Custom Pairing Words / Character Pairs**, and **Whitelist / Exceptions**) with full UTF-8 emoji support and smart per-term Unicode word boundaries so emojis/symbols still match even when adjacent to letters under **Whole Word Only**.
+    - **Custom Header Title & Font Family**: Customize the header title and choose between **Inter**, **Space Grotesk**, **Serif**, **Mono**, or **Custom / App Font** (with direct `.ttf`/`.otf`/`.woff`/`.woff2` upload, change, and remove controls).
+
+- **8 Mark Styles for All 5 Contextual Presets (`Slop Sans`, `Sopan Sans`, `Sawit Sans`, `Kasar Sans`, `Custom Context`)** *(New Feature)*:
+  - Added **Mark Style** selector in `specialPresets/contextSansCore.tsx`:
+    - **None** (hide marks while keeping word replacements), **Underline** (default wave squiggle / COLR palm-tree or underline), **Highlight** (semi-transparent marker highlight rendered cleanly behind text), **Censor** (solid redaction block), **Strike** (center strikethrough), **Cross** (`X` cross-out with stroke-by-stroke Draw-In animation), **Emoji** (customizable emoji list + quick presets), and **Image** (upload custom PNG/JPG/WebP/SVG with automatic fit/tiling and `preloadAssets` support for offline video exports).
+  - When **Emoji** or **Image / SVG** is selected, the underlying flagged text is cleanly hidden across both JS-rewrite presets (`Sopan Sans`, `Kasar Sans`, `Custom Context`) and COLR layer-extraction presets (`Slop Sans`, `Sawit Sans`, using even-odd clipping so transparent/shared/app backgrounds remain intact).
+  - Added **Highlight Yellow (`#facc15`)**, **White (`#ffffff`)**, and **Ink Black (`#12101a`)** swatches to **Mark Color**, plus automatic dark/light contrast protection (`resolveReadableHighlight`) so status pills, original-line highlights, typewriter caret, and progress hairline remain readable when dark colors are used on Dark Ink or white is used on Light Paper.
+
+## Bug Fixes & UI Improvements
+- **Fixed Size Original Text Word-Wrapping (`specialPresets/contextSansCore.tsx`)**: Fixed `drawOriginalSubline()` in **Fixed Size** mode so long original lines wrap cleanly by words instead of shrinking font size, while accounting for wrapped height (`measureOriginalSublineBlockHeight`) in vertical stage centering and keeping highlights/strikethrough aligned during Typewriter animation.
+- **Media Replace Button Icons (`components/RenderSettings.tsx`)**: Replaced the gear (`<Settings />`) icon on the 4 loaded-media replace buttons (**Custom Background Image**, **Custom Background Video**, **Channel Info / Watermark Image**, and **Floating Notes Media**) with the `<RefreshCw />` replace icon and descriptive `title`/`aria-label` tooltips.
+- **Version Sync**: Updated app version strings to **`2.4.6`** across `package.json`, `App.tsx`, `components/RenderSettings.tsx` JSON export metadata (`appVersion`), `README.md`, and `RELEASENOTES.md`.
+
 # 2.4.5-fix
 
 ## Bug Fixes

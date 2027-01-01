@@ -6593,7 +6593,7 @@ function App() {
                   <p>Drag & drop files or load audio & lyrics to start</p>
                   <p className="text-xs opacity-50">Shortcuts: 1 (Load Audio/Video), 2 (Load Lyrics), 3 (Load Font), Space (Play), V (Stop), A / S (Set A-B)</p>
                   <p className="text-xs opacity-50">D (Render Settings), O (Minimal Mode), P (Playlist), K (Keyboard Shortcuts)</p>
-                  <p className="text-xs opacity-50">v2.4.5</p>
+                  <p className="text-xs opacity-50">v2.4.6</p>
                 </div>
               )}
             </div>

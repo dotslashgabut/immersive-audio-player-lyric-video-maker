@@ -1,6 +1,7 @@
 import type { RenderConfig, VideoPreset } from '../types';
 import { bubbleGamePreset } from './bubbleGamePreset';
 import { classicCardPreset } from './classicCardPreset';
+import { customContextPreset } from './customContextPreset';
 import { fullLyricsPreset } from './fullLyricsPreset';
 import { kasarSansPreset } from './kasarSansPreset';
 import { kineticStagePreset } from './kineticStagePreset';
@@ -62,6 +63,7 @@ export const SPECIAL_PRESETS: readonly SpecialPresetDefinition[] = [
   sopanSansPreset,
   sawitSansPreset,
   kasarSansPreset,
+  customContextPreset,
 ];
 
 export const SPECIAL_PRESET_MAP: ReadonlyMap<SpecialPresetId, SpecialPresetDefinition> = new Map(
