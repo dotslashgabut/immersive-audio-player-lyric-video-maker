@@ -15,9 +15,9 @@ import {
   type SpecialPresetSettingsProps,
 } from './types';
 
-const SAWIT_FONT_FACE = 'Sawit Sans';
-const SAWIT_FONT_URL = './fonts/sawit-sans/SawitSans.woff2';
-const SAWIT_FONT_STACK = '"Sawit Sans", "Inter", system-ui, sans-serif';
+export const SAWIT_FONT_FACE = 'Sawit Sans';
+export const SAWIT_FONT_URL = './fonts/sawit-sans/SawitSans.woff2';
+export const SAWIT_FONT_STACK = '"Sawit Sans", "Inter", system-ui, sans-serif';
 
 function renderSawitSansFrame(rc: SpecialPresetRenderContext): void {
   const cfg: SawitSansSpecialConfig = {

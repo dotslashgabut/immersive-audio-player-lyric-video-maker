@@ -245,7 +245,7 @@ export interface VectorStageSpecialConfig {
 }
 
 export type ContextSansStageTheme = 'light' | 'dark' | 'shared';
-export type ContextSansAnimation = 'none' | 'fade' | 'slide' | 'typewriter';
+export type ContextSansAnimation = 'none' | 'fade' | 'slide' | 'typewriter' | 'word';
 export type ContextSansMarkStyle =
   | 'none'
   | 'underline'
@@ -710,6 +710,8 @@ export interface SpecialPresetSettingsProps {
   onFontUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onClearCustomFont: () => void;
   hasVideoTrack?: boolean;
+  onSyncFromAudioCensor?: () => void;
+  onSyncToAudioCensor?: () => void;
 }
 
 export interface SpecialPresetDefinition {

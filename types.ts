@@ -244,6 +244,13 @@ export interface RenderConfig {
   timestampPredictLeadOffset?: number;  // -1.0 to +1.0 sec (default -0.05)
   timestampPredictRespectStructure?: boolean;
 
+  // Custom Censor Audio override for video export (configured in TranscriptionSettingsModal -> Audio Censor tab)
+  useCustomCensorAudio?: boolean;
+  // Also reflect Audio Censor manual word-block selections/exclusions in contextual visual presets
+  includeAudioCensorManualWords?: boolean;
+  audioCensorManualIncludeIds?: string[];
+  audioCensorManualExcludeIds?: string[];
+
   // Special Visual Presets (modular layout/style presets in specialPresets/)
   specialPresets?: SpecialPresetsConfig;
 }

@@ -1,7 +1,8 @@
 import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { PlaylistItem, LyricLine } from '../types';
-import { Plus, Trash2, Play, Pause, Volume2, FileText, ListMusic, Shuffle, User, Disc, Music, X, Sparkles, Loader2, FileJson, FileType, FileDown, Key, Upload, Square, Search, Folder, GripVertical, RotateCcw, FileCode, RefreshCw } from './Icons';
+import { Plus, Trash2, Play, Pause, Volume2, FileText, ListMusic, Shuffle, User, Disc, Music, X, Sparkles, Loader2, FileJson, FileType, FileDown, Key, Upload, Square, Search, Folder, GripVertical, RotateCcw, FileCode, RefreshCw, Zap } from './Icons';
+import { applyHotFixToLyricLines } from '../utils/lyricHotfix';
 import {
     formatTime,
     LYRIC_FILE_ACCEPT,
@@ -54,6 +55,7 @@ import {
 } from '../services/localTranscribeService';
 import { extractEmbeddedLyrics } from '../utils/embeddedLyrics';
 import { extractAudioMetadataAndCover, AUDIO_VIDEO_EXTENSIONS, AUDIO_VIDEO_ACCEPT } from '../utils/embeddedCover';
+import { audioBufferToWav } from '../utils/timelineAudioMixer';
 
 interface PlaylistEditorProps {
     playlist: PlaylistItem[];
@@ -72,7 +74,8 @@ interface PlaylistEditorProps {
 }
 
 const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, currentTrackIndex, setCurrentTrackIndex, onPlayTrack, isPlaying, onTogglePlay, onSeek, onClearPlaylist, onRemoveTrack, currentTime, onClose }) => {
-    const { confirm } = useUI();
+    const { confirm, toast } = useUI();
+    const [preHotfixMap, setPreHotfixMap] = useState<Record<string, LyricLine[]>>({});
     const containerRef = useRef<HTMLDivElement>(null);
     const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
     const localJobIdsRef = useRef<Map<string, { provider: 'cohere' | 'whisperx'; jobId: string }>>(new Map());
@@ -391,6 +394,7 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
     const [sortConfig, setSortConfig] = useState<{ key: string | null; direction: 'asc' | 'desc' }>({ key: null, direction: 'asc' });
     const [transcribingIds, setTranscribingIds] = useState<Set<string>>(new Set());
     const [searchingIds, setSearchingIds] = useState<Set<string>>(new Set());
+    const [exportingWavIds, setExportingWavIds] = useState<Set<string>>(new Set());
     const [showApiKeyInput, setShowApiKeyInput] = useState(false);
 
     const lyricFileInputRef = useRef<HTMLInputElement>(null);
@@ -965,6 +969,12 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                     duration: duration > 0 ? duration : p.duration
                 } : p
             ));
+            setPreHotfixMap(prev => {
+                if (!prev[item.id]) return prev;
+                const next = { ...prev };
+                delete next[item.id];
+                return next;
+            });
         } catch (err: any) {
             if (err?.name === 'AbortError') {
                 console.log("Transcription aborted via user action.");
@@ -982,6 +992,31 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                 return next;
             });
         }
+    };
+
+    const handleHotFixTrack = (item: PlaylistItem) => {
+        const currentLyrics = item.parsedLyrics || [];
+        if (currentLyrics.length === 0) return;
+        const { lines: fixed, changed } = applyHotFixToLyricLines(currentLyrics);
+        if (!changed) {
+            toast.info('Timestamps & spacing are already clean.');
+            return;
+        }
+        setPreHotfixMap(prev => (prev[item.id] ? prev : { ...prev, [item.id]: currentLyrics }));
+        setPlaylist(prev => prev.map(p => (p.id === item.id ? { ...p, parsedLyrics: fixed } : p)));
+        toast.success(`Hot Fix applied to "${item.metadata.title || item.audioFile.name}".`);
+    };
+
+    const handleRestoreOriginalTsTrack = (item: PlaylistItem) => {
+        const orig = preHotfixMap[item.id];
+        if (!orig) return;
+        setPlaylist(prev => prev.map(p => (p.id === item.id ? { ...p, parsedLyrics: orig } : p)));
+        setPreHotfixMap(prev => {
+            const next = { ...prev };
+            delete next[item.id];
+            return next;
+        });
+        toast.info(`Restored original timestamps for "${item.metadata.title || item.audioFile.name}".`);
     };
 
     const handleSearchLyrics = async (item: PlaylistItem) => {
@@ -1424,6 +1459,61 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
         }
 
         downloadFile(content, filename, 'application/octet-stream');
+    };
+
+    const exportAudioWav = async (item: PlaylistItem) => {
+        if (!item.audioFile || exportingWavIds.has(item.id)) return;
+
+        const baseName = (item.metadata.title || item.audioFile.name.replace(/\.[^/.]+$/, '') || 'audio')
+            .replace(/[\\/:*?"<>|]/g, '_')
+            .trim() || 'audio';
+        const filename = `${baseName}.wav`;
+
+        const triggerDownload = (blob: Blob) => {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        };
+
+        const isAlreadyWav =
+            item.audioFile.type === 'audio/wav' ||
+            item.audioFile.type === 'audio/x-wav' ||
+            /\.wav$/i.test(item.audioFile.name);
+        if (isAlreadyWav) {
+            triggerDownload(item.audioFile);
+            toast.success(`Exported ${filename}`);
+            return;
+        }
+
+        setExportingWavIds(prev => new Set(prev).add(item.id));
+        let audioCtx: AudioContext | null = null;
+        try {
+            const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+            audioCtx = new AudioCtx();
+            const arrayBuffer = await item.audioFile.arrayBuffer();
+            const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+            const wavBuffer = audioBufferToWav(audioBuffer);
+            const wavBlob = new Blob([wavBuffer], { type: 'audio/wav' });
+            triggerDownload(wavBlob);
+            toast.success(`Exported ${filename}`);
+        } catch (err: any) {
+            console.error('Failed to export audio as WAV:', err);
+            toast.error(`Failed to export WAV: ${err?.message || 'Unsupported audio format'}`);
+        } finally {
+            if (audioCtx) {
+                audioCtx.close().catch(() => {});
+            }
+            setExportingWavIds(prev => {
+                const next = new Set(prev);
+                next.delete(item.id);
+                return next;
+            });
+        }
     };
 
     const exportPlaylist = async () => {
@@ -2374,20 +2464,51 @@ const PlaylistEditor: React.FC<PlaylistEditorProps> = ({ playlist, setPlaylist, 
                                             <Sparkles size={14} />
                                         )}
                                     </button>
-
-                                    {lyrics.length > 0 && (
-                                        <div className="flex items-center gap-0.5 bg-zinc-800/50 rounded p-0.5 border border-zinc-700/50">
-                                            <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'txt'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download TXT">TXT</button>
-                                            <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'lrc'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download LRC">LRC</button>
-                                            <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'lrc-enhanced'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download Enhanced LRC (Word Level)">eLRC</button>
-                                            <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'srt'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download SRT">SRT</button>
-                                            <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'vtt'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download VTT">VTT</button>
-                                            <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'ttml'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download TTML">TTML</button>
-                                            <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'json'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download JSON">JSON</button>
-                                            <div className="w-px h-3 bg-zinc-700 mx-0.5"></div>
-                                            <button onClick={(e) => { e.stopPropagation(); handleClearLyrics(item); }} className="p-1 hover:bg-red-900/50 rounded text-[8px] text-red-500 hover:text-red-300 font-bold" title="Clear Lyrics">CLR</button>
-                                        </div>
+                                    <button
+                                        onClick={(e) => { e.stopPropagation(); handleHotFixTrack(item); }}
+                                        disabled={lyrics.length === 0}
+                                        className="p-1.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                                        title="Hot Fix: tidy whitespace, merge empty words, trim line overlaps & fill word gaps monotonically"
+                                    >
+                                        <Zap size={14} />
+                                    </button>
+                                    {preHotfixMap[item.id] && (
+                                        <button
+                                            onClick={(e) => { e.stopPropagation(); handleRestoreOriginalTsTrack(item); }}
+                                            className="p-1.5 rounded bg-zinc-800 border border-white/15 text-zinc-300 hover:text-white hover:bg-zinc-700 transition-colors"
+                                            title="Restore original timestamps before Hot Fix"
+                                        >
+                                            <RotateCcw size={14} />
+                                        </button>
                                     )}
+
+                                    <div className="flex items-center gap-0.5 bg-zinc-800/50 rounded p-0.5 border border-zinc-700/50">
+                                        {lyrics.length > 0 && (
+                                            <>
+                                                <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'txt'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download TXT">TXT</button>
+                                                <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'lrc'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download LRC">LRC</button>
+                                                <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'lrc-enhanced'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download Enhanced LRC (Word Level)">eLRC</button>
+                                                <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'srt'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download SRT">SRT</button>
+                                                <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'vtt'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download VTT">VTT</button>
+                                                <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'ttml'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download TTML">TTML</button>
+                                                <button onClick={(e) => { e.stopPropagation(); exportLyrics(item, 'json'); }} className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 font-bold" title="Download JSON">JSON</button>
+                                            </>
+                                        )}
+                                        <button
+                                            onClick={(e) => { e.stopPropagation(); void exportAudioWav(item); }}
+                                            disabled={exportingWavIds.has(item.id)}
+                                            className="p-1 hover:bg-white/10 rounded text-[8px] text-zinc-400 hover:text-emerald-300 font-bold disabled:opacity-50"
+                                            title="Export Audio (WAV)"
+                                        >
+                                            {exportingWavIds.has(item.id) ? <Loader2 size={9} className="animate-spin inline" /> : 'WAV'}
+                                        </button>
+                                        {lyrics.length > 0 && (
+                                            <>
+                                                <div className="w-px h-3 bg-zinc-700 mx-0.5"></div>
+                                                <button onClick={(e) => { e.stopPropagation(); handleClearLyrics(item); }} className="p-1 hover:bg-red-900/50 rounded text-[8px] text-red-500 hover:text-red-300 font-bold" title="Clear Lyrics">CLR</button>
+                                            </>
+                                        )}
+                                    </div>
                                 </div>
 
                                 {/* Delete Button */}

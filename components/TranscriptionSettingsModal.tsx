@@ -25,9 +25,18 @@ import {
   Search,
   Play,
   Info,
+  VolumeX,
 } from './Icons';
+import { AudioCensorTab } from './AudioCensorTab';
+import {
+  createDefaultAudioCensorConfig,
+  type AudioCensorConfig,
+  type CustomCensorSound,
+} from '../utils/audioCensor';
+import type { CustomContextSpecialConfig } from '../specialPresets/types';
 import { LyricLine } from '../types';
-import { parseTimestamp } from '../utils/parsers';
+import { LYRIC_FILE_ACCEPT, parseLyricFileContent, parseTimestamp } from '../utils/parsers';
+import { applyHotFixToNormalizedResult } from '../utils/lyricHotfix';
 import { useUI } from '../contexts/UIContext';
 import {
   AUDIOCPP_CHUNK_OPTIONS,
@@ -91,12 +100,32 @@ import {
 interface TranscriptionSettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: 'transcribe' | 'audio-censor';
   currentAudioFile: File | null;
   currentLyrics: LyricLine[];
   currentTrackTitle?: string;
   onApplyLyrics: (lyrics: LyricLine[], label: string, duration?: number) => void;
   onLoadAudioAndLyrics?: (file: File, lyrics: LyricLine[], label: string) => void;
   onLoadAudioOnly?: (file: File) => void;
+  audioCensorConfig?: AudioCensorConfig;
+  setAudioCensorConfig?: React.Dispatch<React.SetStateAction<AudioCensorConfig>>;
+  customCensorSounds?: CustomCensorSound[];
+  setCustomCensorSounds?: React.Dispatch<React.SetStateAction<CustomCensorSound[]>>;
+  renderCustomContextConfig?: CustomContextSpecialConfig;
+  onSyncToRenderCustomContext?: (
+    rules: Pick<
+      CustomContextSpecialConfig,
+      | 'matchMode'
+      | 'wordlist'
+      | 'wordPairs'
+      | 'charList'
+      | 'charPairs'
+      | 'whitelist'
+      | 'contextTriggers'
+      | 'caseSensitive'
+      | 'wholeWordOnly'
+    >
+  ) => void;
 }
 
 const MAX_GEMINI_BYTES = 19.5 * 1024 * 1024;
@@ -142,18 +171,95 @@ function geminiSegmentsToNormalized(
   };
 }
 
+function lyricLinesToNormalized(
+  lyrics: LyricLine[],
+  filename: string,
+  provider: TranscriptionProvider
+): NormalizedTranscriptResult {
+  const flatWords: NormalizedWord[] = [];
+  let maxEnd = 0;
+  const segments = lyrics
+    .filter(l => (l.text || '').trim().length > 0 || (l.words && l.words.length > 0))
+    .map((l, idx, arr) => {
+      const start = Math.max(0, Number.isFinite(l.time) ? l.time : 0);
+      const nextStart = arr[idx + 1]?.time;
+      const end =
+        l.endTime !== undefined && Number.isFinite(l.endTime) && l.endTime > start
+          ? l.endTime
+          : nextStart !== undefined && nextStart > start
+            ? nextStart
+            : start + 2.5;
+      if (end > maxEnd) maxEnd = end;
+      const words: NormalizedWord[] = (l.words || []).map(w => {
+        const ws = Math.max(0, Number.isFinite(w.startTime) ? w.startTime : start);
+        const we = Math.max(ws + 0.02, Number.isFinite(w.endTime) && w.endTime > ws ? w.endTime : ws + 0.2);
+        if (we > maxEnd) maxEnd = we;
+        const nw: NormalizedWord = { word: w.text, start: ws, end: we };
+        flatWords.push(nw);
+        return nw;
+      });
+      return {
+        start,
+        end,
+        text: l.text,
+        words,
+      };
+    });
+
+  return {
+    provider: provider === 'gemini' ? 'cohere' : provider,
+    mode: flatWords.length > 0 ? 'word' : 'line',
+    model: 'imported-subtitle',
+    device: 'local',
+    filename: filename || 'imported.lrc',
+    language: 'auto',
+    duration: maxEnd,
+    text: segments.map(s => s.text).join('\n'),
+    words: flatWords,
+    segments,
+    warnings: [],
+    elapsed: '—',
+    raw: { imported: true, filename: filename || 'imported', lines: lyrics },
+  };
+}
+
 export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProps> = ({
   isOpen,
   onClose,
+  initialTab = 'transcribe',
   currentAudioFile,
   currentLyrics,
   currentTrackTitle,
   onApplyLyrics,
   onLoadAudioAndLyrics,
   onLoadAudioOnly,
+  audioCensorConfig: propAudioCensorConfig,
+  setAudioCensorConfig: propSetAudioCensorConfig,
+  customCensorSounds: propCustomCensorSounds,
+  setCustomCensorSounds: propSetCustomCensorSounds,
+  renderCustomContextConfig,
+  onSyncToRenderCustomContext,
 }) => {
   const { toast, confirm } = useUI();
   const { config, updateConfig, resetConfig, cachedModels, updateCachedModels } = useTranscriptionConfig();
+
+  const [modalMode, setModalMode] = useState<'transcribe' | 'audio-censor'>(initialTab);
+  const [audioCensorCount, setAudioCensorCount] = useState(0);
+  const [fallbackCensorConfig, setFallbackCensorConfig] = useState<AudioCensorConfig>(() =>
+    createDefaultAudioCensorConfig()
+  );
+  const [fallbackCustomSounds, setFallbackCustomSounds] = useState<CustomCensorSound[]>([]);
+
+  const audioCensorConfig = propAudioCensorConfig ?? fallbackCensorConfig;
+  const setAudioCensorConfig = propSetAudioCensorConfig ?? setFallbackCensorConfig;
+  const customCensorSounds = propCustomCensorSounds ?? fallbackCustomSounds;
+  const setCustomCensorSounds = propSetCustomCensorSounds ?? setFallbackCustomSounds;
+
+  useEffect(() => {
+    if (isOpen) {
+      setModalMode(initialTab || 'transcribe');
+    }
+  }, [isOpen, initialTab]);
 
   // Local UI state
   const [showGeminiKey, setShowGeminiKey] = useState(false);
@@ -181,12 +287,14 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
     audiocpp: config.audiocpp.url,
   });
 
-  // Import Raw JSON sub-modal
+  // Import Raw JSON / Lyrics / Subtitle sub-modal
   const [showImportJson, setShowImportJson] = useState(false);
   const [importJsonText, setImportJsonText] = useState('');
   const [importJsonFileName, setImportJsonFileName] = useState('');
   const [importJsonSnapshot, setImportJsonSnapshot] = useState('');
   const [importJsonError, setImportJsonError] = useState('');
+  const [importedSubLyrics, setImportedSubLyrics] = useState<LyricLine[] | null>(null);
+  const [importedSubLabel, setImportedSubLabel] = useState('');
   const importFileInputRef = useRef<HTMLInputElement>(null);
 
   // Audio source inside modal (custom file / mic overrides player audio)
@@ -210,8 +318,9 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
   const micChunksRef = useRef<Blob[]>([]);
   const micTimerRef = useRef<number | null>(null);
 
-  // Per-provider isolated results
+  // Per-provider isolated results + pre-hotfix original snapshots
   const [results, setResults] = useState<Partial<Record<TranscriptionProvider, NormalizedTranscriptResult>>>({});
+  const [originalResults, setOriginalResults] = useState<Partial<Record<TranscriptionProvider, NormalizedTranscriptResult>>>({});
   const [health, setHealth] = useState<HealthCheckResult | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
   const healthSeqRef = useRef(0);
@@ -238,6 +347,33 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
 
   const selectedAudioFile = customAudioFile || currentAudioFile || null;
   const activeResult = results[config.provider] || null;
+  const hasOriginalSnapshot = Boolean(originalResults[config.provider]);
+
+  const handleApplyHotFix = () => {
+    if (!activeResult) return;
+    const provider = config.provider;
+    const { result: fixed, changed } = applyHotFixToNormalizedResult(activeResult);
+    if (!changed) {
+      toast.info('Timestamps & spacing are already clean.');
+      return;
+    }
+    setOriginalResults(prev => (prev[provider] ? prev : { ...prev, [provider]: activeResult }));
+    setResults(prev => ({ ...prev, [provider]: fixed }));
+    toast.success('Hot Fix applied (cleaned whitespace, trimmed overlaps & filled word gaps).');
+  };
+
+  const handleRestoreOriginalTimestamps = () => {
+    const provider = config.provider;
+    const orig = originalResults[provider];
+    if (!orig) return;
+    setResults(prev => ({ ...prev, [provider]: orig }));
+    setOriginalResults(prev => {
+      const next = { ...prev };
+      delete next[provider];
+      return next;
+    });
+    toast.info('Restored original timestamps.');
+  };
   const geminiModels = useMemo(
     () => getGeminiModelOptions(cachedModels.gemini, config.gemini.model),
     [cachedModels.gemini, config.gemini.model]
@@ -842,6 +978,11 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
       const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
       normalized.elapsed = elapsed;
       setResults(prev => ({ ...prev, [provider]: normalized! }));
+      setOriginalResults(prev => {
+        const next = { ...prev };
+        delete next[provider];
+        return next;
+      });
       setOutputTab('preview');
       const warnState = normalized.warnings.length > 0 ? 'warn' : 'ok';
       const countPart =
@@ -1005,48 +1146,89 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
     setImportJsonError('');
     const trimmed = importJsonText.replace(/^\uFEFF/, '').trim();
     if (!trimmed) {
-      setImportJsonError('Paste raw JSON or load a .json file first.');
-      return;
-    }
-    let parsed: any;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch (err: any) {
-      setImportJsonError(`Invalid JSON: ${err?.message || err}`);
-      return;
-    }
-    let normalized: NormalizedTranscriptResult;
-    try {
-      normalized = detectAndNormalizeRawJson(parsed, importJsonFileName, config.provider);
-    } catch (err: any) {
-      setImportJsonError(err?.message || 'Unsupported JSON structure.');
+      setImportJsonError('Paste lyrics/subtitle/JSON content or load a file first.');
       return;
     }
 
-    normalized.elapsed = '—';
-    normalized.raw = parsed;
-    const isGeminiJson =
-      parsed?.provider === 'gemini' ||
-      (Array.isArray(parsed?.segments) &&
-        parsed.segments[0]?.startTime !== undefined &&
-        parsed.segments[0]?.start === undefined);
-    const targetProvider: TranscriptionProvider = isGeminiJson
-      ? 'gemini'
-      : normalized.provider === 'whisperx'
-        ? 'whisperx'
-        : normalized.provider === 'speechcpp'
-          ? 'speechcpp'
-          : normalized.provider === 'audiocpp'
-            ? 'audiocpp'
-            : 'cohere';
+    let normalized: NormalizedTranscriptResult | null = null;
+    let parsedSubtitleLyrics: LyricLine[] | null = null;
+    let isGeminiJson = false;
+    let targetProvider: TranscriptionProvider = config.provider;
+    let importedFormatLabel = importJsonFileName || 'Imported';
+
+    // 1. Try JSON (raw ASR output first, then fallback to parseLyricFileContent for Apple/App JSON)
+    const looksLikeJson = trimmed.startsWith('{') || trimmed.startsWith('[');
+    if (looksLikeJson) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        try {
+          normalized = detectAndNormalizeRawJson(parsed, importJsonFileName, config.provider);
+          normalized.elapsed = '—';
+          normalized.raw = parsed;
+          isGeminiJson =
+            parsed?.provider === 'gemini' ||
+            (Array.isArray(parsed?.segments) &&
+              parsed.segments[0]?.startTime !== undefined &&
+              parsed.segments[0]?.start === undefined);
+          targetProvider = isGeminiJson
+            ? 'gemini'
+            : normalized.provider === 'whisperx'
+              ? 'whisperx'
+              : normalized.provider === 'speechcpp'
+                ? 'speechcpp'
+                : normalized.provider === 'audiocpp'
+                  ? 'audiocpp'
+                  : 'cohere';
+          importedFormatLabel = `${getProviderShortLabel(targetProvider)} JSON`;
+        } catch {
+          // Fallback to generic JSON lyric parsers (Apple Music JSON, LyricLine[] JSON, etc.)
+          const fromJsonLyrics = parseLyricFileContent(trimmed, importJsonFileName || 'imported.json');
+          if (fromJsonLyrics.length > 0) {
+            parsedSubtitleLyrics = fromJsonLyrics;
+            normalized = lyricLinesToNormalized(fromJsonLyrics, importJsonFileName || 'imported.json', config.provider);
+            importedFormatLabel = importJsonFileName || 'JSON Lyrics';
+          } else {
+            setImportJsonError('Unsupported JSON structure and could not parse as lyrics JSON.');
+            return;
+          }
+        }
+      } catch (err: any) {
+        // Not valid JSON — try parsing as subtitle/lyrics text below
+        const fromSub = parseLyricFileContent(trimmed, importJsonFileName || 'imported.lrc');
+        if (fromSub.length > 0) {
+          parsedSubtitleLyrics = fromSub;
+          normalized = lyricLinesToNormalized(fromSub, importJsonFileName || 'imported.lrc', config.provider);
+          importedFormatLabel = importJsonFileName || 'Lyrics/Subtitle';
+        } else {
+          setImportJsonError(`Invalid JSON / Subtitle: ${err?.message || err}`);
+          return;
+        }
+      }
+    } else {
+      // 2. Parse as LRC / ELRC / SRT / VTT / ASS / TTML / XML / SUB / Plain Text
+      const fromSub = parseLyricFileContent(trimmed, importJsonFileName || 'imported.lrc');
+      if (fromSub.length === 0) {
+        setImportJsonError('Could not parse any lyric/subtitle lines. Supported: .lrc, .elrc, .srt, .vtt, .ass, .ttml, .xml, .json, .txt');
+        return;
+      }
+      parsedSubtitleLyrics = fromSub;
+      normalized = lyricLinesToNormalized(fromSub, importJsonFileName || 'imported.lrc', config.provider);
+      importedFormatLabel = importJsonFileName || 'Lyrics/Subtitle';
+    }
+
+    if (!normalized) {
+      setImportJsonError('Failed to parse imported content.');
+      return;
+    }
 
     const targetKeepSegments =
       (targetProvider === 'whisperx' && config.whisperx.keepSegments) ||
       (targetProvider === 'speechcpp' && config.speechcpp.keepSegments) ||
       (targetProvider === 'audiocpp' && config.audiocpp.keepSegments);
 
-    if (mode === 'direct') {
-      const lyrics = isGeminiJson
+    const resolvedLyrics: LyricLine[] =
+      parsedSubtitleLyrics ||
+      (isGeminiJson
         ? normalized.segments
             .map(s => ({
               time: s.start,
@@ -1058,29 +1240,51 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                   : undefined,
             }))
             .sort((a, b) => a.time - b.time)
-        : normalizedResultToLyricLines(normalized, config.lineBreak, targetKeepSegments);
-      if (!lyrics.length) {
-        setImportJsonError('JSON parsed but produced 0 lyric lines.');
-        return;
-      }
-      const provTag = getFileProviderTag(targetProvider);
-      const label = `${(normalized.filename || 'imported').replace(/\.[^/.]+$/, '')} (${provTag}).${lyrics.some(l => l.words?.length) ? 'elrc' : 'lrc'}`;
-      onApplyLyrics(lyrics, label, normalized.duration > 0 ? normalized.duration : undefined);
-      setShowImportJson(false);
-      onClose();
-      toast.success(`Imported ${lyrics.length} lines from ${getProviderShortLabel(targetProvider)} JSON.`);
+        : normalizedResultToLyricLines(normalized, config.lineBreak, targetKeepSegments));
+
+    if (!resolvedLyrics.length) {
+      setImportJsonError('Parsed content produced 0 lyric lines.');
       return;
     }
 
-    setResults(prev => ({ ...prev, [targetProvider]: normalized }));
+    // Always store imported lyrics so Audio Censor tab can also use them immediately
+    setImportedSubLyrics(resolvedLyrics);
+    setImportedSubLabel(importedFormatLabel);
+
+    if (mode === 'direct') {
+      const baseName = (normalized.filename || importJsonFileName || 'imported').replace(/\.[^/.]+$/, '');
+      const label = parsedSubtitleLyrics
+        ? `${baseName}.${resolvedLyrics.some(l => l.words?.length) ? 'elrc' : 'lrc'}`
+        : `${baseName} (${getFileProviderTag(targetProvider)}).${resolvedLyrics.some(l => l.words?.length) ? 'elrc' : 'lrc'}`;
+      onApplyLyrics(resolvedLyrics, label, normalized.duration > 0 ? normalized.duration : undefined);
+      setShowImportJson(false);
+      if (modalMode !== 'audio-censor') {
+        onClose();
+      }
+      toast.success(`Imported ${resolvedLyrics.length} lines from ${importedFormatLabel}.`);
+      return;
+    }
+
+    if (modalMode === 'audio-censor') {
+      setShowImportJson(false);
+      toast.success(`Loaded ${resolvedLyrics.length} lines (${importedFormatLabel}) into Audio Censor preview.`);
+      return;
+    }
+
+    setResults(prev => ({ ...prev, [targetProvider]: normalized! }));
+    setOriginalResults(prev => {
+      const next = { ...prev };
+      delete next[targetProvider];
+      return next;
+    });
     updateConfig(prev => ({ ...prev, provider: targetProvider }));
     setOutputTab('preview');
     setShowImportJson(false);
     setStatusMsg({
-      msg: `Imported ${getProviderShortLabel(targetProvider)} JSON · ${normalized.words.length} words.`,
+      msg: `Imported ${importedFormatLabel} · ${resolvedLyrics.length} lines${normalized.words.length ? ` · ${normalized.words.length} words` : ''}.`,
       tone: 'ok',
     });
-    toast.success(`Imported JSON into ${getProviderLabel(targetProvider)} preview.`);
+    toast.success(`Imported ${importedFormatLabel} into ${getProviderLabel(targetProvider)} preview.`);
   };
 
   const handleCopyJson = async () => {
@@ -1130,7 +1334,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
         }
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !showImportJson && !isRunning) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !showImportJson && !isRunning && modalMode === 'transcribe') {
         e.preventDefault();
         e.stopPropagation();
         void handleRun();
@@ -1138,7 +1342,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [isOpen, showImportJson, isRunning, onClose, handleRun]);
+  }, [isOpen, showImportJson, isRunning, modalMode, onClose, handleRun]);
 
   if (!isOpen) return null;
 
@@ -1173,7 +1377,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
       }}
     >
       <div
-        className="no-minimal-mode-toggle w-full max-w-6xl max-h-[92vh] bg-zinc-900 border border-white/10 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        className="no-minimal-mode-toggle w-full max-w-[1360px] h-[88vh] max-h-[92vh] bg-zinc-900 border border-white/10 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         onClick={e => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -1197,7 +1401,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                   { id: 'audiocpp', label: 'audio.cpp', icon: <Sliders size={12} /> },
                 ] as { id: TranscriptionProvider; label: string; icon: React.ReactNode }[]
               ).map(tab => {
-                const active = config.provider === tab.id;
+                const active = modalMode === 'transcribe' && config.provider === tab.id;
                 return (
                   <button
                     key={tab.id}
@@ -1205,7 +1409,10 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                     role="tab"
                     disabled={isRunning}
                     aria-selected={active}
-                    onClick={() => updateConfig(prev => ({ ...prev, provider: tab.id }))}
+                    onClick={() => {
+                      setModalMode('transcribe');
+                      updateConfig(prev => ({ ...prev, provider: tab.id }));
+                    }}
                     className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
                       active
                         ? 'bg-purple-600 text-white shadow'
@@ -1217,11 +1424,28 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                   </button>
                 );
               })}
+              <div className="w-px h-4 bg-white/10 mx-0.5" />
+              <button
+                type="button"
+                role="tab"
+                disabled={isRunning}
+                aria-selected={modalMode === 'audio-censor'}
+                onClick={() => setModalMode('audio-censor')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                  modalMode === 'audio-censor'
+                    ? 'bg-rose-600 text-white shadow'
+                    : 'text-zinc-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                <VolumeX size={12} />
+                Audio Censor
+              </button>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {/* Health Pill */}
+            {/* Health Pill (transcription providers) or Offline DSP Pill (Audio Censor) */}
+            {modalMode === 'transcribe' ? (
             <button
               type="button"
               onClick={() => void runHealthCheck(config.provider, false)}
@@ -1245,6 +1469,23 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
               />
               <span className="truncate">{checkingHealth ? 'Checking...' : health?.label || 'Check API'}</span>
             </button>
+            ) : (
+            <div
+              className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-[11px] font-medium ${
+                audioCensorCount > 0
+                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                  : 'border-white/10 bg-zinc-950 text-zinc-400'
+              }`}
+              title={`${audioCensorCount} word block${audioCensorCount === 1 ? '' : 's'} marked for censoring`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  audioCensorCount > 0 ? 'bg-rose-400' : 'bg-zinc-600'
+                }`}
+              />
+              <span className="truncate tabular-nums">{audioCensorCount} censored</span>
+            </div>
+            )}
 
             <button
               type="button"
@@ -1257,6 +1498,42 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
           </div>
         </div>
 
+        {/* Audio Censor Tab */}
+        {modalMode === 'audio-censor' ? (
+          <AudioCensorTab
+            config={audioCensorConfig}
+            setConfig={setAudioCensorConfig}
+            customSounds={customCensorSounds}
+            setCustomSounds={setCustomCensorSounds}
+            selectedAudioFile={selectedAudioFile}
+            playerLyrics={currentLyrics}
+            transcriptLyrics={activeResult ? convertActiveResultToLyrics() : null}
+            importedLyrics={importedSubLyrics}
+            importedLyricsLabel={importedSubLabel}
+            trackTitle={currentTrackTitle}
+            renderCustomContextConfig={renderCustomContextConfig}
+            onSyncToRenderCustomContext={onSyncToRenderCustomContext}
+            onSelectAudioFile={file => {
+              setCustomAudioFile(file);
+              setCustomAudioSource('file');
+            }}
+            onLoadAudioOnly={onLoadAudioOnly}
+            onLoadAudioAndLyrics={onLoadAudioAndLyrics}
+            onOpenImportModal={() => {
+              setImportJsonError('');
+              setShowImportJson(true);
+            }}
+            autoScroll={config.autoScroll}
+            onChangeAutoScroll={val => updateConfig(prev => ({ ...prev, autoScroll: val }))}
+            showLineTs={config.showLineTs}
+            onChangeShowLineTs={val => updateConfig(prev => ({ ...prev, showLineTs: val }))}
+            showWordTs={config.showWordTs}
+            onChangeShowWordTs={val => updateConfig(prev => ({ ...prev, showWordTs: val }))}
+            onCensorCountChange={setAudioCensorCount}
+            onClose={onClose}
+          />
+        ) : (
+        <>
         {/* Body Grid */}
         <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-4 grid grid-cols-1 lg:grid-cols-[390px_minmax(0,1fr)] gap-4 items-start">
           {/* LEFT COLUMN */}
@@ -3177,13 +3454,13 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                 </div>
               )}
 
-              {/* Preview / Raw JSON Header */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-zinc-900 border border-white/10">
+              {/* Preview / Raw JSON Header (single row on wide screens) */}
+              <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5">
+                <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-zinc-900 border border-white/10 shrink-0">
                   <button
                     type="button"
                     onClick={() => setOutputTab('preview')}
-                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
                       outputTab === 'preview' ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-white'
                     }`}
                   >
@@ -3192,7 +3469,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                   <button
                     type="button"
                     onClick={() => setOutputTab('json')}
-                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
                       outputTab === 'json' ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-white'
                     }`}
                   >
@@ -3200,30 +3477,60 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                   </button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       setImportJsonError('');
                       setShowImportJson(true);
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[11px] font-medium text-zinc-200"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[11px] font-medium text-zinc-200 whitespace-nowrap shrink-0"
+                    title="Import LRC, ELRC, SRT, VTT, ASS, TTML, XML, or Raw ASR JSON"
                   >
-                    <FileCode size={12} /> Import JSON
+                    <FileCode size={11} /> Import
                   </button>
                   {outputTab === 'preview' && (
                     <>
-                      <div className="relative">
-                        <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 text-zinc-500" />
+                      <button
+                        type="button"
+                        disabled={!activeResult}
+                        onClick={handleApplyHotFix}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[11px] font-semibold text-amber-200 disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap shrink-0 transition-colors"
+                        title="Hot Fix: tidy whitespace, remove empty words, trim line overlaps, and fill word timestamp gaps monotonically"
+                      >
+                        <Sparkles size={11} /> Hot Fix
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!hasOriginalSnapshot}
+                        onClick={handleRestoreOriginalTimestamps}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-[11px] font-medium text-zinc-300 disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap shrink-0 transition-colors"
+                        title="Restore original timestamps before Hot Fix"
+                      >
+                        <RotateCcw size={11} /> Orig TS
+                      </button>
+                      <div className="relative shrink-0">
+                        <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none" />
                         <input
                           type="text"
                           value={wordFilter}
                           onChange={e => setWordFilter(e.target.value)}
-                          placeholder="Filter word..."
-                          className="w-32 pl-6 pr-2 py-1 rounded-lg bg-zinc-900 border border-white/10 text-[11px] text-zinc-200 focus:outline-none focus:border-purple-500"
+                          placeholder="Filter..."
+                          className="w-28 pl-6 pr-6 py-1 rounded-lg bg-zinc-900 border border-white/10 text-[11px] text-zinc-200 focus:outline-none focus:border-purple-500"
                         />
+                        {wordFilter && (
+                          <button
+                            type="button"
+                            onClick={() => setWordFilter('')}
+                            title="Clear filter"
+                            aria-label="Clear filter"
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+                          >
+                            <X size={11} />
+                          </button>
+                        )}
                       </div>
-                      <label className="inline-flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer">
+                      <label className="inline-flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer whitespace-nowrap shrink-0">
                         <input
                           type="checkbox"
                           checked={config.autoScroll}
@@ -3232,7 +3539,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                         />
                         Auto-scroll
                       </label>
-                      <label className="inline-flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer">
+                      <label className="inline-flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer whitespace-nowrap shrink-0">
                         <input
                           type="checkbox"
                           checked={config.showLineTs}
@@ -3241,7 +3548,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                         />
                         Line ts
                       </label>
-                      <label className="inline-flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer">
+                      <label className="inline-flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer whitespace-nowrap shrink-0">
                         <input
                           type="checkbox"
                           checked={config.showWordTs}
@@ -3401,6 +3708,8 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
             </button>
           </div>
         </div>
+        </>
+        )}
       </div>
 
       {/* Import Raw JSON Sub-Modal */}
@@ -3416,7 +3725,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
             <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <FileCode size={16} className="text-orange-400" />
-                Import Raw JSON (Cohere / WhisperX / speech.cpp / audio.cpp)
+                Import Lyrics / Subtitle / Raw JSON
               </h3>
               <button onClick={() => setShowImportJson(false)} className="p-1 text-zinc-400 hover:text-white rounded">
                 <X size={16} />
@@ -3425,13 +3734,13 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
             <div className="p-4 flex flex-col gap-3 overflow-y-auto">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] text-zinc-400">
-                  Supports Cohere Transcribe 2, WhisperX v1/v2, speech.cpp (<code>verbose_json</code>, <code>diarized_json</code>, <code>speech asr --format json</code>), and audio.cpp (<code>start_sample</code>/<code>end_sample</code>, <code>speaker_turns</code>) outputs.
+                  Supports <b>.lrc / .elrc / .srt / .vtt / .ass / .ttml / .xml / .sub / .txt</b> and Raw ASR JSON (Cohere, WhisperX, speech.cpp, audio.cpp, Apple JSON).
                 </span>
                 <div>
                   <input
                     ref={importFileInputRef}
                     type="file"
-                    accept=".json,.txt,application/json,text/plain"
+                    accept={`${LYRIC_FILE_ACCEPT},.json,.txt,application/json,text/plain`}
                     className="hidden"
                     onChange={e => {
                       const f = e.target.files?.[0];
@@ -3452,7 +3761,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                     onClick={() => importFileInputRef.current?.click()}
                     className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-xs text-zinc-200"
                   >
-                    Load .json / .txt
+                    Load File (.lrc, .srt, .json...)
                   </button>
                 </div>
               </div>
@@ -3479,7 +3788,7 @@ export const TranscriptionSettingsModal: React.FC<TranscriptionSettingsModalProp
                 }}
                 rows={10}
                 spellCheck={false}
-                placeholder='Paste Raw JSON here, e.g. {"words":[{"word":"Hello","start":0.1,"end":0.4}]} or {"segments":[...]}'
+                placeholder={'Paste or drop .lrc / .srt / .vtt / .ass / .ttml or Raw JSON here...\ne.g. [00:12.50] <00:12.50> Hello <00:13.10> world\nor {"words":[{"word":"Hello","start":0.1,"end":0.4}]}'}
                 className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-white/10 text-xs font-mono text-zinc-200 focus:outline-none focus:border-purple-500"
               />
               {importJsonError && (

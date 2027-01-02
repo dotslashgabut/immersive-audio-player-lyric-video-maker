@@ -15,9 +15,9 @@ import {
   type SpecialPresetSettingsProps,
 } from './types';
 
-const SLOP_FONT_FACE = 'Slop Sans';
-const SLOP_FONT_URL = './fonts/slop-sans/SlopSans.woff2';
-const SLOP_FONT_STACK = '"Slop Sans", "Inter", system-ui, sans-serif';
+export const SLOP_FONT_FACE = 'Slop Sans';
+export const SLOP_FONT_URL = './fonts/slop-sans/SlopSans.woff2';
+export const SLOP_FONT_STACK = '"Slop Sans", "Inter", system-ui, sans-serif';
 
 function renderSlopSansFrame(rc: SpecialPresetRenderContext): void {
   const cfg: SlopSansSpecialConfig = {

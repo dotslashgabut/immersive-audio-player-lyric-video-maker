@@ -573,6 +573,104 @@ function extractLineLayers(
   return entry;
 }
 
+/**
+ * Extracts character index ranges `[start, end)` in `text` that have a COLR
+ * underline/squiggle layer in an OpenType `calt`+`COLR` font (e.g. Slop Sans, Sawit Sans).
+ */
+export function detectColrSquiggleCharRanges(
+  text: string,
+  fontFaceFamily: string,
+  fontFamily: string,
+  cacheNamespace: string,
+  sentenceCtx?: ContextSentenceSlice
+): Array<{ start: number; end: number }> {
+  if (!text || typeof document === 'undefined') return [];
+  // Do NOT probe or populate lineLayerCache until the OpenType WOFF2 font is actually loaded;
+  // otherwise fallback Inter gets cached with hasSquiggle=false and masks real matches later.
+  if (!isContextFontReady(fontFaceFamily)) return [];
+
+  const mCtx = getMeasureContext();
+  if (!mCtx) return [];
+  mCtx.font = `400 40px ${fontFamily}`;
+  setCanvasDirection(mCtx, false);
+
+  let prefix = sentenceCtx?.prefix || '';
+  let suffix = sentenceCtx?.suffix || '';
+  let evalText = (prefix ? `${prefix} ` : '') + text + (suffix ? ` ${suffix}` : '');
+  let offset = prefix ? prefix.length + 1 : 0;
+
+  let entry = extractLineLayers([evalText], fontFamily, 40, 52, 4096, `${cacheNamespace}-probe`);
+
+  // Monotonicity guard (same as renderContextualFontFrame):
+  // If bridging adjacent lines cancels a highlight that `text` already had on its own
+  // (e.g. SlopSans CUES guard when followed by another word), fall back to `text` alone!
+  if ((prefix || suffix) && entry) {
+    const soloEntry = extractLineLayers([text], fontFamily, 40, 52, 4096, `${cacheNamespace}-probe`);
+    if (soloEntry && soloEntry.hasSquiggle) {
+      const soloCov = soloEntry.squiggleSpans.reduce((s, [a, b]) => s + (b - a), 0);
+      const tS = mCtx.measureText(evalText.slice(0, offset)).width;
+      const tE = mCtx.measureText(evalText.slice(0, offset + text.length)).width;
+      const tW = Math.max(1, tE - tS);
+      const evalW = Math.max(1, entry.textWidth);
+      const bridgedCov = entry.squiggleSpans.reduce((s, [a, b]) => {
+        const c0 = clamp((a * evalW - tS) / tW, 0, 1);
+        const c1 = clamp((b * evalW - tS) / tW, 0, 1);
+        return s + Math.max(0, c1 - c0);
+      }, 0);
+      if (bridgedCov < soloCov - 0.02) {
+        entry = soloEntry;
+        prefix = '';
+        suffix = '';
+        evalText = text;
+        offset = 0;
+      }
+    }
+  }
+
+  if (!entry || !entry.hasSquiggle || entry.squiggleSpans.length === 0 || entry.textWidth <= 1) {
+    return [];
+  }
+
+  const endLimit = offset + text.length;
+  const totalLen = evalText.length;
+  const charX = new Float64Array(totalLen + 1);
+  charX[0] = 0;
+  for (let i = 1; i <= totalLen; i++) {
+    charX[i] = mCtx.measureText(evalText.slice(0, i)).width;
+  }
+  const measuredTotal = charX[totalLen] || entry.textWidth;
+  if (measuredTotal <= 1) return [];
+
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (const [n0, n1] of entry.squiggleSpans) {
+    const px0 = n0 * measuredTotal;
+    const px1 = n1 * measuredTotal;
+    let cStart = totalLen;
+    let cEnd = 0;
+    for (let i = 0; i < totalLen; i++) {
+      const mid = (charX[i] + charX[i + 1]) * 0.5;
+      if (mid >= px0) {
+        cStart = i;
+        break;
+      }
+    }
+    for (let i = totalLen - 1; i >= cStart; i--) {
+      const mid = (charX[i] + charX[i + 1]) * 0.5;
+      if (mid <= px1) {
+        cEnd = i + 1;
+        break;
+      }
+    }
+    if (cEnd <= cStart) continue;
+    const localStart = Math.max(0, cStart - offset);
+    const localEnd = Math.min(text.length, cEnd - offset);
+    if (localEnd > localStart && cEnd > offset && cStart < endLimit) {
+      ranges.push({ start: localStart, end: localEnd });
+    }
+  }
+  return ranges;
+}
+
 // ── Layout, Punctuation-Aware Wrapping & Typewriter Timing ───────────────────
 
 const STRONG_BREAK_RE = /[.!?…;]+["'”’)\]]*$/;
@@ -1274,6 +1372,83 @@ function computeTypewriterVisibleCount(
   return { count: Math.max(1, Math.min(totalLen, Math.ceil(p * totalLen))), doneAtSec: -1, graphemes };
 }
 
+let lastWordLineRef: AdaptedSpecialLine | null = null;
+let lastWordText = '';
+let lastWordSpans: Array<{ charEnd: number; start: number; end: number }> = [];
+
+function getCachedWordRevealMeta(line: AdaptedSpecialLine, fullText: string) {
+  if (lastWordLineRef === line && lastWordText === fullText) {
+    return lastWordSpans;
+  }
+  const spans: Array<{ charEnd: number; start: number; end: number }> = [];
+  if (line.words && line.words.length > 0) {
+    let cursor = 0;
+    const totalLen = fullText.length;
+    for (let i = 0; i < line.words.length; i++) {
+      const w = line.words[i];
+      const token = w.text.trim();
+      let charEnd = cursor;
+      if (token.length > 0) {
+        const found = fullText.indexOf(token, cursor);
+        if (found >= 0 && found - cursor <= 8) {
+          charEnd = Math.min(totalLen, found + token.length);
+        } else {
+          charEnd = Math.min(totalLen, cursor + w.text.length);
+        }
+      } else {
+        charEnd = Math.min(totalLen, cursor + w.text.length);
+      }
+      if (i === line.words.length - 1) {
+        charEnd = totalLen;
+      }
+      spans.push({
+        charEnd,
+        start: w.start,
+        end: Math.max(w.start + 0.04, w.end),
+      });
+      cursor = charEnd;
+    }
+  } else {
+    const tokens = Array.from(fullText.matchAll(/\S+/g));
+    const count = tokens.length;
+    const dur = Math.max(0.35, line.end - line.start);
+    for (let i = 0; i < count; i++) {
+      const t = tokens[i];
+      const charEnd = i === count - 1 ? fullText.length : (t.index ?? 0) + t[0].length;
+      const start = line.start + (dur * i) / Math.max(1, count);
+      const end = line.start + (dur * (i + 1)) / Math.max(1, count);
+      spans.push({ charEnd, start, end });
+    }
+  }
+  lastWordLineRef = line;
+  lastWordText = fullText;
+  lastWordSpans = spans;
+  return spans;
+}
+
+function computeWordRevealState(
+  line: AdaptedSpecialLine,
+  fullText: string,
+  time: number
+): { charCount: number; doneAtSec: number } {
+  const spans = getCachedWordRevealMeta(line, fullText);
+  if (spans.length === 0) return { charCount: fullText.length, doneAtSec: 0 };
+
+  let charCount = 0;
+  let allRevealed = false;
+  for (let i = 0; i < spans.length; i++) {
+    if (time >= spans[i].start - 0.005) {
+      charCount = spans[i].charEnd;
+      if (i === spans.length - 1) allRevealed = true;
+    } else {
+      break;
+    }
+  }
+  const lastSpan = spans[spans.length - 1];
+  const doneAtSec = allRevealed ? Math.max(0, time - lastSpan.start) : -1;
+  return { charCount, doneAtSec };
+}
+
 function drawPill(
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
   text: string,
@@ -1385,7 +1560,7 @@ function drawOriginalSubline(
     alpha,
   } = options;
 
-  if (!cfg.showOriginalText || alpha <= 0.01 || !text) return;
+  if (!cfg.showOriginalText || alpha <= 0.01 || !text || visibleLen <= 0) return;
 
   const built = hooks.buildOriginalSegments
     ? hooks.buildOriginalSegments(text, visibleLen, sentenceCtx)
@@ -1555,6 +1730,52 @@ function drawOriginalSubline(
   ctx.restore();
 }
 
+// ── Manual Audio Censor Word-Block Sync Helper ───────────────────────────────
+
+function resolveManualCensorWordSpans(
+  lyrics: SpecialPresetRenderContext['lyrics'],
+  activeLine: AdaptedSpecialLine | null,
+  lineText: string,
+  renderConfig: SpecialPresetRenderContext['renderConfig']
+): { includeSpans: Array<{ start: number; end: number }>; excludeSpans: Array<{ start: number; end: number }> } {
+  const empty = { includeSpans: [], excludeSpans: [] };
+  if (!renderConfig.includeAudioCensorManualWords || !activeLine || !lineText) return empty;
+  const incIds = renderConfig.audioCensorManualIncludeIds;
+  const excIds = renderConfig.audioCensorManualExcludeIds;
+  if ((!incIds || incIds.length === 0) && (!excIds || excIds.length === 0)) return empty;
+
+  // Locate original index in rc.lyrics matching activeLine
+  const targetText = activeLine.text.trim();
+  let origIdx = -1;
+  for (let i = 0; i < lyrics.length; i++) {
+    const l = lyrics[i];
+    if (Math.abs((l.time || 0) - activeLine.start) < 0.08 && (l.text || '').trim() === targetText) {
+      origIdx = i;
+      break;
+    }
+  }
+  if (origIdx < 0) {
+    // Fallback: match by exact text if timestamps shifted slightly
+    origIdx = lyrics.findIndex(l => (l.text || '').trim() === targetText);
+  }
+  if (origIdx < 0) return empty;
+
+  const incSet = incIds && incIds.length > 0 ? new Set(incIds) : null;
+  const excSet = excIds && excIds.length > 0 ? new Set(excIds) : null;
+  const includeSpans: Array<{ start: number; end: number }> = [];
+  const excludeSpans: Array<{ start: number; end: number }> = [];
+
+  const tokens = Array.from(lineText.matchAll(/\S+/g));
+  for (let wi = 0; wi < tokens.length; wi++) {
+    const id = `${origIdx}:${wi}`;
+    const start = tokens[wi].index ?? 0;
+    const end = start + tokens[wi][0].length;
+    if (incSet?.has(id)) includeSpans.push({ start, end });
+    if (excSet?.has(id)) excludeSpans.push({ start, end });
+  }
+  return { includeSpans, excludeSpans };
+}
+
 // ── Shared Frame Renderer ────────────────────────────────────────────────────
 
 let lastAdaptedLyricsRef: unknown = null;
@@ -1716,24 +1937,19 @@ export function renderContextualFontFrame(
         ? adapted[lastLineIdx]
         : null;
 
-  const isIntroPreview = !activeLine && time < adapted[0].start;
   const resolvedLineIdx =
     activeIdx >= 0
       ? activeIdx
       : lastLineIdx >= 0 && activeLine
         ? lastLineIdx
-        : isIntroPreview
-          ? 0
-          : -1;
+        : -1;
   const sentenceCtx = buildAdjacentSentenceContext(adapted, resolvedLineIdx);
-  const fullText = (activeLine?.text || (isIntroPreview ? adapted[0].text : '')).trim();
+  const fullText = (activeLine?.text || '').trim();
   const prevLine = activeIdx > 0 ? adapted[activeIdx - 1] : null;
   const nextLine =
     activeIdx >= 0 && activeIdx + 1 < adapted.length
       ? adapted[activeIdx + 1]
-      : isIntroPreview && adapted.length > 1
-        ? adapted[1]
-        : null;
+      : null;
 
   const lineStart = activeIdx >= 0 ? (bounds?.start ?? activeLine?.start ?? 0) : (activeLine?.start ?? 0);
   const lineEnd =
@@ -1791,11 +2007,17 @@ export function renderContextualFontFrame(
       visibleText = fullText.slice(0, visibleCharCount);
       doneTypingAgo = tw.doneAtSec;
       showCursor = cfg.typewriterCursor && (doneTypingAgo < 0 || doneTypingAgo < 1.1);
+    } else if (cfg.animationMode === 'word') {
+      const wb = computeWordRevealState(activeLine, fullText, time);
+      visibleText = fullText.slice(0, wb.charCount).trimEnd();
+      visibleCharCount = visibleText.length;
+      doneTypingAgo = wb.doneAtSec;
+      showCursor = false;
     }
   }
 
   // Optional neighbor lines
-  if (cfg.showNeighborLines && (activeLine || isIntroPreview) && adapted.length > 1) {
+  if (cfg.showNeighborLines && activeLine && adapted.length > 1) {
     const neighborFs = Math.max(9, refSize * 0.026 * cfg.originalScale);
     ctx.save();
     ctx.font = `400 ${neighborFs}px ${PLAIN_CONTEXT_FONT_FAMILY}`;
@@ -1848,10 +2070,12 @@ export function renderContextualFontFrame(
     const markStyle: ContextSansMarkStyle = cfg.markStyle || 'underline';
     const markGradient = !cfg.useCustomUnderlineColor ? hooks.underlineGradient : undefined;
 
+    const isProgressiveReveal = cfg.animationMode === 'typewriter' || cfg.animationMode === 'word';
+
     const displayLines =
-      activeLine && cfg.animationMode === 'typewriter' && heroLayout.lines.length === 1
+      activeLine && isProgressiveReveal && heroLayout.lines.length === 1
         ? [visibleText || ' ']
-        : activeLine && cfg.animationMode === 'typewriter'
+        : activeLine && isProgressiveReveal
           ? (() => {
               const out: string[] = [];
               let rem = visibleCharCount;
@@ -1868,7 +2092,7 @@ export function renderContextualFontFrame(
     let squiggleAlpha = 1;
     let squiggleWipe = 1;
     if (activeLine && cfg.underlineEffect === 'draw') {
-      squiggleWipe = cfg.animationMode === 'typewriter' ? 1 : easeOutCubic(clamp((elapsed - 0.12) / 0.55, 0, 1));
+      squiggleWipe = isProgressiveReveal ? 1 : easeOutCubic(clamp((elapsed - 0.12) / 0.55, 0, 1));
     } else if (cfg.underlineEffect === 'pulse') {
       squiggleAlpha = 0.72 + 0.28 * Math.sin(time * 3.8);
     }
@@ -1899,7 +2123,7 @@ export function renderContextualFontFrame(
     if (useResolvedRewrite && hooks.resolveDisplayLine) {
       // Exact full-line JS rewrite (e.g. Sopan Sans soften.js / Kasar Sans kasar.js / Custom Sans):
       // preserves 100% of multi-word & cross-<p> sentence context across Chromium Canvas 2D & wrapped lines.
-      const sourceText = activeLine && cfg.animationMode === 'typewriter' ? visibleText : fullText;
+      const sourceText = activeLine && isProgressiveReveal ? visibleText : fullText;
       const activeSentenceCtx: ContextSentenceSlice = {
         prefix: sentenceCtx.prefix,
         suffix: sourceText.length >= fullText.length ? sentenceCtx.suffix : '',
@@ -1907,6 +2131,19 @@ export function renderContextualFontFrame(
       const resolved = hooks.resolveDisplayLine(sourceText, activeSentenceCtx);
       const drawText = resolved.displayText;
       caretFontFamily = displayFont;
+
+      // Merge manual Audio Censor word-block selections/exclusions when enabled
+      const manualSpans = resolveManualCensorWordSpans(lyrics, activeLine, drawText, renderConfig);
+      const effectiveSpans: Array<{ start: number; end: number }> = [];
+      for (const sp of resolved.spans) {
+        const excluded = manualSpans.excludeSpans.some(ex => sp.start < ex.end && sp.end > ex.start);
+        if (!excluded) effectiveSpans.push(sp);
+      }
+      for (const inc of manualSpans.includeSpans) {
+        const alreadyCovered = effectiveSpans.some(sp => inc.start >= sp.start && inc.end <= sp.end);
+        if (!alreadyCovered) effectiveSpans.push(inc);
+      }
+      effectiveSpans.sort((a, b) => a.start - b.start);
 
       // Measure layout using FULL rewritten sentence so font size stays stable while typing
       const fullResolved = hooks.resolveDisplayLine(fullText, sentenceCtx);
@@ -1949,8 +2186,8 @@ export function renderContextualFontFrame(
         const rowX = W / 2 - rowW / 2;
 
         const rowMarkSpans: Array<{ x0: number; x1: number; relStart: number; relEnd: number; idx: number }> = [];
-        if (resolved.spans.length > 0 && row.text.trim().length > 0) {
-          for (const sp of resolved.spans) {
+        if (effectiveSpans.length > 0 && row.text.trim().length > 0) {
+          for (const sp of effectiveSpans) {
             const ovStart = Math.max(sp.start, row.start);
             const ovEnd = Math.min(sp.end, row.end);
             if (ovEnd <= ovStart) continue;
@@ -2030,7 +2267,7 @@ export function renderContextualFontFrame(
         ctx.fillRect(caretX, caretY, Math.max(2, stableLayout.fontSize * 0.042), caretH);
       }
     } else if (useLayerExtraction) {
-      const sourceText = activeLine && cfg.animationMode === 'typewriter' ? visibleText : fullText;
+      const sourceText = activeLine && isProgressiveReveal ? visibleText : fullText;
       const alignedFs = Math.max(12, Math.round(heroLayout.fontSize));
       const alignedLh = Math.round(heroLayout.lineHeight);
       const canSliceSingleLine = !isRtlText(sourceText) && sourceText.trim().length > 0;
@@ -2270,6 +2507,43 @@ export function renderContextualFontFrame(
               drawRowText();
               drawRowSquiggle();
             }
+
+            // Draw any manual Audio Censor word-block marks on COLR presets (Slop Sans / Sawit Sans)
+            const colrManual = resolveManualCensorWordSpans(lyrics, activeLine, sourceText, renderConfig);
+            if (colrManual.includeSpans.length > 0 && row.text.trim().length > 0) {
+              ctx.save();
+              ctx.font = `400 ${alignedFs}px ${hooks.usePlainTextWithColrSquiggle ? PLAIN_CONTEXT_FONT_FAMILY : activeHeroFamily}`;
+              const rowW = ctx.measureText(row.text).width;
+              const rowLeftX = W / 2 - rowW / 2;
+              ctx.globalAlpha = enterAlpha * squiggleAlpha;
+              let mIdx = 0;
+              for (const sp of colrManual.includeSpans) {
+                const ovStart = Math.max(sp.start, row.start);
+                const ovEnd = Math.min(sp.end, row.end);
+                if (ovEnd <= ovStart) continue;
+                heroHasSquiggle = true;
+                const relStart = ovStart - row.start;
+                const relEnd = ovEnd - row.start;
+                const mx0 = rowLeftX + ctx.measureText(row.text.slice(0, relStart)).width;
+                const mx1 = rowLeftX + ctx.measureText(row.text.slice(0, relEnd)).width;
+                drawSpanMark(
+                  ctx,
+                  markStyle,
+                  mx0,
+                  mx1,
+                  rowBaseline,
+                  alignedFs,
+                  underlineColor,
+                  palette.isLight,
+                  squiggleWipe,
+                  markGradient,
+                  cfg.markEmojis,
+                  cfg.markImage,
+                  100 + mIdx++
+                );
+              }
+              ctx.restore();
+            }
           }
         } else {
           // Centered fallback (RTL lines)
@@ -2410,7 +2684,7 @@ export function renderContextualFontFrame(
     if (cfg.showOriginalText) {
       drawOriginalSubline(ctx, {
         text: fullText,
-        visibleLen: activeLine && cfg.animationMode === 'typewriter' ? visibleCharCount : fullText.length,
+        visibleLen: activeLine && isProgressiveReveal ? visibleCharCount : fullText.length,
         centerX: W / 2,
         y: origLineY,
         maxWidth: contentW * 0.92,
@@ -2478,7 +2752,7 @@ export function sanitizeContextSansBaseConfig(
     'emoji',
     'image',
   ];
-  const validAnims: readonly ContextSansAnimation[] = ['none', 'fade', 'slide', 'typewriter'];
+  const validAnims: readonly ContextSansAnimation[] = ['none', 'fade', 'slide', 'typewriter', 'word'];
   const validEffects: readonly ContextSansUnderlineEffect[] = ['instant', 'draw', 'pulse'];
   const validLabels: readonly ContextSansOriginalLabel[] = ['typed', 'original', 'custom', 'none'];
   const twSpeed = Number(src.typewriterSpeed);
@@ -2836,20 +3110,22 @@ export const ContextSansCommonControls: React.FC<ContextSansCommonControlsProps>
         <span className="text-[10px] text-zinc-500 font-bold uppercase ml-1 flex items-center gap-1">
           <Sliders size={11} /> Animation / Transition
         </span>
-        <div className="grid grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-6 gap-1.5">
           {(
             [
-              { id: 'none', label: 'None' },
-              { id: 'fade', label: 'Fade' },
-              { id: 'slide', label: 'Slide' },
-              { id: 'typewriter', label: 'Typewriter' },
-            ] as ReadonlyArray<{ id: ContextSansAnimation; label: string }>
+              { id: 'none', label: 'None', title: 'No animation', span: 'col-span-2' },
+              { id: 'fade', label: 'Fade', title: 'Fade in/out', span: 'col-span-2' },
+              { id: 'slide', label: 'Slide', title: 'Slide in/out', span: 'col-span-2' },
+              { id: 'typewriter', label: 'Typewriter', title: 'Type character by character', span: 'col-span-3' },
+              { id: 'word', label: 'Word Sync', title: 'Reveal word-by-word synced to word timestamps', span: 'col-span-3' },
+            ] as ReadonlyArray<{ id: ContextSansAnimation; label: string; title: string; span: string }>
           ).map(a => (
             <button
               key={a.id}
               type="button"
+              title={a.title}
               onClick={() => update({ animationMode: a.id })}
-              className={`px-1.5 py-1.5 rounded-lg text-[10px] font-medium border transition-all ${
+              className={`${a.span} px-1.5 py-1.5 rounded-lg text-[10px] font-medium border transition-all ${
                 cfg.animationMode === a.id
                   ? 'bg-purple-600 border-purple-500 text-white'
                   : 'bg-zinc-800/40 border-white/10 text-zinc-300 hover:border-white/25'

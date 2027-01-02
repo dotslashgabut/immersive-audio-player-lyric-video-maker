@@ -62,6 +62,13 @@ import { PRESET_CYCLE_LIST, PRESET_DEFINITIONS, videoPresetGroups, getPresetLeav
 import { useUI } from './contexts/UIContext';
 import { renderWithFFmpeg, renderPlaylistWithFFmpeg, isFFmpegAvailable, getFFmpegCodecs } from './utils/ffmpegRenderer';
 import { renderWithWebCodecs, renderPlaylistWithWebCodecs, isWebCodecsSupported } from './utils/webCodecsRenderer';
+import {
+  loadAudioCensorConfig,
+  saveAudioCensorConfig,
+  renderCensoredAudioWav,
+  type AudioCensorConfig,
+  type CustomCensorSound,
+} from './utils/audioCensor';
 import { extractAudioMetadataAndCover, AUDIO_VIDEO_EXTENSIONS, AUDIO_VIDEO_ACCEPT } from './utils/embeddedCover';
 import { generateRandomRenderConfigWithAnalysis, hasAnyRandomizeToggleEnabled } from './utils/randomConfig';
 import {
@@ -684,7 +691,14 @@ function App() {
   const [showRenderSettings, setShowRenderSettings] = useState(false);
   const [showShortcutInfo, setShowShortcutInfo] = useState(false);
   const [showTranscribeSettings, setShowTranscribeSettings] = useState(false);
+  const [transcribeModalInitialTab, setTranscribeModalInitialTab] = useState<'transcribe' | 'audio-censor'>('transcribe');
+  const [audioCensorConfig, setAudioCensorConfig] = useState<AudioCensorConfig>(() => loadAudioCensorConfig());
+  const [customCensorSounds, setCustomCensorSounds] = useState<CustomCensorSound[]>([]);
   const [openBottomDropdown, setOpenBottomDropdown] = useState<'preset' | 'engine' | null>(null);
+
+  useEffect(() => {
+    saveAudioCensorConfig(audioCensorConfig);
+  }, [audioCensorConfig]);
   const [uiScale, setUiScale] = useState(1.0);
 
   // State: Drag and Drop
@@ -817,6 +831,27 @@ function App() {
     lyrics,
     metadata.title,
     metadata.artist,
+  ]);
+
+  useEffect(() => {
+    if (!renderConfig.includeAudioCensorManualWords) return;
+    setRenderConfig(prev => {
+      if (
+        prev.audioCensorManualIncludeIds === audioCensorConfig.manualIncludeIds &&
+        prev.audioCensorManualExcludeIds === audioCensorConfig.manualExcludeIds
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        audioCensorManualIncludeIds: audioCensorConfig.manualIncludeIds,
+        audioCensorManualExcludeIds: audioCensorConfig.manualExcludeIds,
+      };
+    });
+  }, [
+    renderConfig.includeAudioCensorManualWords,
+    audioCensorConfig.manualIncludeIds,
+    audioCensorConfig.manualExcludeIds,
   ]);
 
   const volumeBarRef = useRef<HTMLDivElement>(null);
@@ -2271,12 +2306,31 @@ function App() {
           trackLyrics = await resolveExportTrackLyrics(item.audioFile, trackLyrics, itemKey);
         }
 
+        // Apply custom censor audio if enabled in Render Settings
+        let trackAudioFile: File | Blob = item.audioFile;
+        if (renderConfig.useCustomCensorAudio && trackLyrics.length > 0) {
+          try {
+            const censored = await renderCensoredAudioWav(
+              item.audioFile,
+              trackLyrics,
+              audioCensorConfig,
+              customCensorSounds,
+              item.metadata.title || item.audioFile.name
+            );
+            if (censored.regionsCount > 0) {
+              trackAudioFile = censored.file;
+            }
+          } catch (e) {
+            console.error('Failed to apply custom censor audio for playlist item:', e);
+          }
+        }
+
         // Prepare Audio URL
-        const url = URL.createObjectURL(item.audioFile);
+        const url = URL.createObjectURL(trackAudioFile);
 
         queue.push({
           audioSrc: url,
-          audioFile: item.audioFile,
+          audioFile: trackAudioFile instanceof File ? trackAudioFile : item.audioFile,
           lyrics: trackLyrics,
           metadata: item.metadata,
           isFileSource: true // Mark to revoke later
@@ -2294,12 +2348,39 @@ function App() {
         renderConfig.lyricDisplayMode === 'word-only' && !isSpecialPreset(preset)
           ? expandLyricsToWordLines(singleShifted, duration)
           : singleShifted;
+
+      let singleAudioSrc = audioSrc;
+      let singleAudioFile = currentAudioFile;
+      let singleIsFileSource = false;
+      if (renderConfig.useCustomCensorAudio && singleShifted.length > 0) {
+        try {
+          const baseBlob: Blob | null = currentAudioFile || (await fetch(audioSrc).then(r => r.blob()));
+          if (baseBlob) {
+            const censored = await renderCensoredAudioWav(
+              baseBlob,
+              singleShifted,
+              audioCensorConfig,
+              customCensorSounds,
+              metadata.title || currentAudioFile?.name || 'audio'
+            );
+            if (censored.regionsCount > 0) {
+              singleAudioSrc = URL.createObjectURL(censored.blob);
+              singleAudioFile = censored.file;
+              singleIsFileSource = true;
+            }
+          }
+        } catch (e) {
+          console.error('Failed to apply custom censor audio:', e);
+          toast.error('Custom Censor Audio failed; falling back to original audio.');
+        }
+      }
+
       queue.push({
-        audioSrc: audioSrc,
-        audioFile: currentAudioFile,
+        audioSrc: singleAudioSrc,
+        audioFile: singleAudioFile,
         lyrics: isSpecialPreset(preset) && lyricOffset !== 0 ? singleShifted : singleLyrics,
         metadata: metadata,
-        isFileSource: false
+        isFileSource: singleIsFileSource
       });
     }
 
@@ -3146,8 +3227,22 @@ function App() {
             const itemKey = `${item.audioFile.name}:${item.audioFile.size}:${item.audioFile.lastModified}`;
             trackLyrics = await resolveExportTrackLyrics(item.audioFile, trackLyrics, itemKey);
           }
+          let trackAudioFile: File | Blob = item.audioFile;
+          if (renderConfig.useCustomCensorAudio && trackLyrics.length > 0) {
+            setFfmpegRenderStage(`Applying custom censor audio (${tIdx + 1}/${playlist.length})...`);
+            const censored = await renderCensoredAudioWav(
+              item.audioFile,
+              trackLyrics,
+              audioCensorConfig,
+              customCensorSounds,
+              item.metadata.title || item.audioFile.name
+            );
+            if (censored.regionsCount > 0) {
+              trackAudioFile = censored.file;
+            }
+          }
           tracks.push({
-            audioFile: item.audioFile,
+            audioFile: trackAudioFile,
             lyrics: trackLyrics,
             metadata: item.metadata
           });
@@ -3204,9 +3299,24 @@ function App() {
               ? expandLyricsToWordLines(resolvedShifted, duration)
               : resolvedShifted;
         }
+        let exportAudioFile: File | Blob = audioFile;
+        if (renderConfig.useCustomCensorAudio && lyricsToRender.length > 0) {
+          setFfmpegRenderStage('Applying custom censor audio...');
+          const censored = await renderCensoredAudioWav(
+            audioFile,
+            lyricsToRender,
+            audioCensorConfig,
+            customCensorSounds,
+            metadataToRender.title || 'audio',
+            msg => setFfmpegRenderStage(`Censor Audio: ${msg}`)
+          );
+          if (censored.regionsCount > 0) {
+            exportAudioFile = censored.file;
+          }
+        }
         const result = await renderWithFFmpeg({
           canvas,
-          audioFile,
+          audioFile: exportAudioFile,
           lyrics: lyricsToRender,
           metadata: metadataToRender,
           visualSlides,
@@ -3432,8 +3542,22 @@ function App() {
             const itemKey = `${item.audioFile.name}:${item.audioFile.size}:${item.audioFile.lastModified}`;
             trackLyrics = await resolveExportTrackLyrics(item.audioFile, trackLyrics, itemKey);
           }
+          let trackAudioFile: File | Blob = item.audioFile;
+          if (renderConfig.useCustomCensorAudio && trackLyrics.length > 0) {
+            setFfmpegRenderStage(`Applying custom censor audio (${tIdx + 1}/${playlist.length})...`);
+            const censored = await renderCensoredAudioWav(
+              item.audioFile,
+              trackLyrics,
+              audioCensorConfig,
+              customCensorSounds,
+              item.metadata.title || item.audioFile.name
+            );
+            if (censored.regionsCount > 0) {
+              trackAudioFile = censored.file;
+            }
+          }
           tracks.push({
-            audioFile: item.audioFile,
+            audioFile: trackAudioFile,
             lyrics: trackLyrics,
             metadata: item.metadata
           });
@@ -3484,9 +3608,24 @@ function App() {
               ? expandLyricsToWordLines(resolvedShifted, duration)
               : resolvedShifted;
         }
+        let exportAudioFile: File | Blob = audioFile;
+        if (renderConfig.useCustomCensorAudio && lyricsToRender.length > 0) {
+          setFfmpegRenderStage('Applying custom censor audio...');
+          const censored = await renderCensoredAudioWav(
+            audioFile,
+            lyricsToRender,
+            audioCensorConfig,
+            customCensorSounds,
+            metadataToRender.title || 'audio',
+            msg => setFfmpegRenderStage(`Censor Audio: ${msg}`)
+          );
+          if (censored.regionsCount > 0) {
+            exportAudioFile = censored.file;
+          }
+        }
         const result = await renderWithWebCodecs({
           canvas,
-          audioFile,
+          audioFile: exportAudioFile,
           lyrics: lyricsToRender,
           metadata: metadataToRender,
           visualSlides,
@@ -4029,7 +4168,7 @@ function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Check if the key shoud trigger UI wake-up
       const key = e.key.toLowerCase();
-      const ignoredKeysForIdle = [' ', 'a', 's', 'v', 'n', 'b', 't', 'p', 'l', ',', '.', 'r', 'f', 'h', 'g', 'm', 'j', 'd', 'e', 'c', 'x', 'z', 'q', 'escape', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'meta', 'control', 'shift', 'alt', 'printscreen', 'fn', '+', '-', '=', '4', '5', '6', '7', '8', '9', '0'];
+      const ignoredKeysForIdle = [' ', 'a', 's', 'v', 'n', 'b', 't', 'p', 'l', ',', '.', 'r', 'f', 'h', 'g', 'm', 'j', 'd', 'e', 'c', 'x', 'z', 'q', 'u', 'escape', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'meta', 'control', 'shift', 'alt', 'printscreen', 'fn', '+', '-', '=', '4', '5', '6', '7', '8', '9', '0'];
 
       if (!ignoredKeysForIdle.includes(key)) {
         resetIdleTimer();
@@ -4043,8 +4182,19 @@ function App() {
         (e.target instanceof HTMLElement && e.target.isContentEditable)
       ) return;
 
-      // Ignore global shortcuts while Transcription Settings modal is open
-      if (showTranscribeSettings) return;
+      // Allow U / Shift+U to toggle or switch tab while Transcription Settings modal is open
+      if (showTranscribeSettings) {
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && key === 'u') {
+          e.preventDefault();
+          if (e.shiftKey && transcribeModalInitialTab !== 'audio-censor') {
+            setTranscribeModalInitialTab('audio-censor');
+          } else {
+            setShowTranscribeSettings(false);
+            setTranscribeModalInitialTab('transcribe');
+          }
+        }
+        return;
+      }
 
       // If a modifier key is pressed (Ctrl/Meta/Alt), ignore all simple shortcuts.
       // Allowed modifier shortcuts:
@@ -4241,6 +4391,11 @@ function App() {
         case 'd': // Toggle Render Settings
           e.preventDefault();
           setShowRenderSettings(prev => !prev);
+          break;
+        case 'u': // Open Config & Transcription (Shift+U: Audio Censor tab)
+          e.preventDefault();
+          setTranscribeModalInitialTab(e.shiftKey ? 'audio-censor' : 'transcribe');
+          setShowTranscribeSettings(true);
           break;
         case 't': // Toggle Timeline (Editor)
           if (isPlaylistMode) {
@@ -4542,7 +4697,7 @@ function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isPlaying, repeatMode, duration, abPointA, abPointB, handleSetAbPoint, handleClearAbPoints, jumpToRelativeLyricLine, activeTab, isRendering, resetIdleTimer, handleAbortRender, isPlaylistMode, playNextSong, playPreviousSong, toast, isMinimalMode, preset, bypassAutoHide, isMuted, showRenderSettings, showShortcutInfo, showTranscribeSettings, openBottomDropdown]);
+  }, [isPlaying, repeatMode, duration, abPointA, abPointB, handleSetAbPoint, handleClearAbPoints, jumpToRelativeLyricLine, activeTab, isRendering, resetIdleTimer, handleAbortRender, isPlaylistMode, playNextSong, playPreviousSong, toast, isMinimalMode, preset, bypassAutoHide, isMuted, showRenderSettings, showShortcutInfo, showTranscribeSettings, transcribeModalInitialTab, openBottomDropdown]);
 
   // Smooth Playback Animation Loop (Throttled to ~30fps)
   useEffect(() => {
@@ -5474,7 +5629,7 @@ function App() {
                   setShowTranscribeSettings(!showTranscribeSettings);
                 }}
                 className={`p-2 rounded-full transition-colors ${showTranscribeSettings ? 'bg-orange-600 text-white' : 'bg-black/30 text-zinc-300 hover:bg-white/10'}`}
-                title="Config & Transcription Settings (Gemini / Cohere 2 / WhisperX / speech.cpp / audio.cpp)"
+                title="Config & Transcription (U) · Audio Censor (Shift+U)"
                 aria-label="Config and Transcription Settings"
               >
                 <Mic size={20} />
@@ -6593,7 +6748,7 @@ function App() {
                   <p>Drag & drop files or load audio & lyrics to start</p>
                   <p className="text-xs opacity-50">Shortcuts: 1 (Load Audio/Video), 2 (Load Lyrics), 3 (Load Font), Space (Play), V (Stop), A / S (Set A-B)</p>
                   <p className="text-xs opacity-50">D (Render Settings), O (Minimal Mode), P (Playlist), K (Keyboard Shortcuts)</p>
-                  <p className="text-xs opacity-50">v2.4.6</p>
+                  <p className="text-xs opacity-50">v2.4.7</p>
                 </div>
               )}
             </div>
@@ -7235,18 +7390,51 @@ function App() {
             onRerunTimestampPrediction={() => setPredictionRunNonce(n => n + 1)}
             onOpenTranscribeModal={() => {
               setShowRenderSettings(false);
+              setTranscribeModalInitialTab('transcribe');
               setShowTranscribeSettings(true);
             }}
+            onOpenAudioCensorModal={() => {
+              setShowRenderSettings(false);
+              setTranscribeModalInitialTab('audio-censor');
+              setShowTranscribeSettings(true);
+            }}
+            audioCensorConfig={audioCensorConfig}
+            setAudioCensorConfig={setAudioCensorConfig}
+            customCensorSounds={customCensorSounds}
           />
         )
       }
 
       <TranscriptionSettingsModal
         isOpen={showTranscribeSettings}
-        onClose={() => setShowTranscribeSettings(false)}
+        onClose={() => {
+          setShowTranscribeSettings(false);
+          setTranscribeModalInitialTab('transcribe');
+        }}
+        initialTab={transcribeModalInitialTab}
         currentAudioFile={currentAudioFile}
         currentLyrics={lyrics}
         currentTrackTitle={metadata.title !== 'No Audio Loaded' ? metadata.title : undefined}
+        audioCensorConfig={audioCensorConfig}
+        setAudioCensorConfig={setAudioCensorConfig}
+        customCensorSounds={customCensorSounds}
+        setCustomCensorSounds={setCustomCensorSounds}
+        renderCustomContextConfig={renderConfig.specialPresets?.customContext}
+        onSyncToRenderCustomContext={(rules) => {
+          setRenderConfig(prev => {
+            const sp = prev.specialPresets || createDefaultSpecialPresetsConfig();
+            return {
+              ...prev,
+              specialPresets: {
+                ...sp,
+                customContext: {
+                  ...sp.customContext,
+                  ...rules,
+                },
+              },
+            };
+          });
+        }}
         onApplyLyrics={(newLyrics, label, newDuration) => {
           setLyrics(newLyrics);
           if (newLyrics.some(l => l.words && l.words.length > 0)) {
@@ -7350,6 +7538,7 @@ function App() {
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Toggle Timeline</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">T</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Toggle Playlist</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">P</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Render Settings</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">D</span></div>
+                    <div className="flex justify-between text-sm"><span className="text-zinc-300">Config &amp; Transcription / Audio Censor</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">U / Shift+U</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Random Settings</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">L</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Random Preset Seed</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">,</span></div>
                     <div className="flex justify-between text-sm"><span className="text-zinc-300">Export Video</span> <span className="font-mono text-purple-400 bg-white/5 px-2 py-0.5 rounded">Ctrl+Shift+E</span></div>

@@ -1,5 +1,7 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react';
-import { X, Video, Settings, ImageIcon, Type, Layout, Palette, Music, FileText, Check, ListMusic, Bold, Italic, Underline, Strikethrough, AlignVerticalJustifyCenter, AlignVerticalJustifyStart, AlignVerticalJustifyEnd, Upload, Trash2, ChevronDown, Maximize, RotateCcw, Download, Sparkles, Activity, Shuffle, Sliders, Scissors, CheckCircle2, AlertTriangle, Info, Cpu, Loader2, RefreshCw, Mic } from './Icons';
+import { X, Video, Settings, ImageIcon, Type, Layout, Palette, Music, FileText, Check, ListMusic, Bold, Italic, Underline, Strikethrough, AlignVerticalJustifyCenter, AlignVerticalJustifyStart, AlignVerticalJustifyEnd, Upload, Trash2, ChevronDown, Maximize, RotateCcw, Download, Sparkles, Activity, Shuffle, Sliders, Scissors, CheckCircle2, AlertTriangle, Info, Cpu, Loader2, RefreshCw, Mic, VolumeX } from './Icons';
+import type { AudioCensorConfig, CustomCensorSound } from '../utils/audioCensor';
+import { getAudioCensorPresetLabel, getAudioCensorSoundLabel, resolveEffectiveSoundPool } from '../utils/audioCensor';
 import { RenderConfig, VideoPreset, RenderEngine, FFmpegCodec } from '../types';
 import type { TimestampPredictionMeta } from '../utils/lyricTimestampPredictor';
 import { analyzeAestheticScore, AestheticGrade } from '../utils/aestheticScore';
@@ -235,6 +237,8 @@ const DEFAULT_CONFIG: RenderConfig = {
     timestampPredictSensitivity: 0.5,
     timestampPredictLeadOffset: -0.05,
     timestampPredictRespectStructure: true,
+    useCustomCensorAudio: false,
+    includeAudioCensorManualWords: false,
     specialPresets: createDefaultSpecialPresetsConfig(),
 };
 
@@ -621,6 +625,10 @@ interface RenderSettingsProps {
     onExportPredictedLrc?: () => void;
     onRerunTimestampPrediction?: () => void;
     onOpenTranscribeModal?: () => void;
+    onOpenAudioCensorModal?: () => void;
+    audioCensorConfig?: AudioCensorConfig;
+    setAudioCensorConfig?: React.Dispatch<React.SetStateAction<AudioCensorConfig>>;
+    customCensorSounds?: CustomCensorSound[];
 }
 
 const RenderSettings: React.FC<RenderSettingsProps> = ({
@@ -670,6 +678,10 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
     onExportPredictedLrc,
     onRerunTimestampPrediction,
     onOpenTranscribeModal,
+    onOpenAudioCensorModal,
+    audioCensorConfig,
+    setAudioCensorConfig,
+    customCensorSounds = [],
 }) => {
     const { toast, confirm } = useUI();
     const activeSpecialPreset = getSpecialPreset(preset);
@@ -1356,7 +1368,7 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
             // ── Meta block ────────────────────────────────────────────────────
             _meta: {
                 exportedAt: now.toISOString(),
-                appVersion: '2.4.6',
+                appVersion: '2.4.7',
                 schema: 'render-settings-v1',
                 // _fontNotes documents every non-built-in font in this config.
                 // It tells you the real font name and what to do after importing.
@@ -2310,6 +2322,53 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                             onFontUpload={onFontUpload}
                             onClearCustomFont={onClearCustomFont}
                             hasVideoTrack={hasVideoTrack}
+                            onSyncFromAudioCensor={
+                                audioCensorConfig
+                                    ? () => {
+                                        const sp = config.specialPresets || createDefaultSpecialPresetsConfig();
+                                        setConfig({
+                                            ...config,
+                                            specialPresets: {
+                                                ...sp,
+                                                customContext: {
+                                                    ...(sp.customContext || createDefaultSpecialPresetsConfig().customContext),
+                                                    matchMode: audioCensorConfig.matchMode,
+                                                    wordlist: audioCensorConfig.wordlist,
+                                                    wordPairs: audioCensorConfig.wordPairs,
+                                                    charList: audioCensorConfig.charList,
+                                                    charPairs: audioCensorConfig.charPairs,
+                                                    whitelist: audioCensorConfig.whitelist,
+                                                    contextTriggers: audioCensorConfig.contextTriggers,
+                                                    caseSensitive: audioCensorConfig.caseSensitive,
+                                                    wholeWordOnly: audioCensorConfig.wholeWordOnly,
+                                                },
+                                            },
+                                        });
+                                        toast.success('Synced Custom Context rules from Audio Censor.');
+                                    }
+                                    : undefined
+                            }
+                            onSyncToAudioCensor={
+                                setAudioCensorConfig
+                                    ? () => {
+                                        const cc = config.specialPresets?.customContext || createDefaultSpecialPresetsConfig().customContext;
+                                        setAudioCensorConfig(prev => ({
+                                            ...prev,
+                                            presetSource: 'custom_context',
+                                            matchMode: cc.matchMode,
+                                            wordlist: cc.wordlist,
+                                            wordPairs: cc.wordPairs,
+                                            charList: cc.charList,
+                                            charPairs: cc.charPairs,
+                                            whitelist: cc.whitelist,
+                                            contextTriggers: cc.contextTriggers,
+                                            caseSensitive: cc.caseSensitive,
+                                            wholeWordOnly: cc.wholeWordOnly,
+                                        }));
+                                        toast.success('Synced Custom Context rules to Audio Censor.');
+                                    }
+                                    : undefined
+                            }
                         />
                     </section>
                 )}
@@ -5158,6 +5217,98 @@ const RenderSettings: React.FC<RenderSettingsProps> = ({
                                     </div>
                                 </div>
                             </div>
+                        )}
+                    </div>
+                </section>
+
+                {/* Custom Censor Audio (Video Export Audio Override) */}
+                <section className="space-y-2.5 pt-2 border-t border-white/5">
+                    <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-bold text-zinc-500 uppercase tracking-wider flex items-center gap-2">
+                            <VolumeX size={14} className="text-rose-400" /> Custom Audio (Censor)
+                        </h3>
+                        <label className="relative inline-flex items-center cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={Boolean(config.useCustomCensorAudio)}
+                                onChange={(e) => handleChange('useCustomCensorAudio', e.target.checked)}
+                                className="sr-only peer"
+                            />
+                            <div className="w-9 h-5 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-rose-600" />
+                        </label>
+                    </div>
+
+                    <div className="bg-zinc-800/35 border border-white/5 rounded-lg p-2.5 space-y-2">
+                        <p className="text-[10px] text-zinc-400 leading-relaxed">
+                            Replace the exported video&apos;s audio with your censored / custom-SFX audio configured in the <b className="text-zinc-300">Audio Censor</b> tab (mute, beep, noise, siren, or custom multi-sound).
+                        </p>
+
+                        {audioCensorConfig && (
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                <span className="px-2 py-0.5 rounded bg-zinc-900 border border-white/10 text-zinc-300 font-medium">
+                                    Preset: {getAudioCensorPresetLabel(audioCensorConfig.presetSource)}
+                                </span>
+                                <span className="px-2 py-0.5 rounded bg-zinc-900 border border-white/10 text-orange-300 font-medium">
+                                    {audioCensorConfig.soundMode === 'multi'
+                                        ? `Multi-Sound (${resolveEffectiveSoundPool(audioCensorConfig, customCensorSounds).length} random)`
+                                        : getAudioCensorSoundLabel(audioCensorConfig.singleSound, customCensorSounds)}
+                                </span>
+                                {audioCensorConfig.manualIncludeIds.length > 0 && (
+                                    <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 font-medium">
+                                        +{audioCensorConfig.manualIncludeIds.length} manual
+                                    </span>
+                                )}
+                                {config.useCustomCensorAudio && (
+                                    <span className="px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-200 font-semibold">
+                                        Active on Export
+                                    </span>
+                                )}
+                            </div>
+                        )}
+
+                        {/* Include Manual Word Blocks from Audio Censor in Visual Contextual Presets */}
+                        <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-zinc-900/60 border border-white/5">
+                            <label
+                                htmlFor="include-audio-censor-manual-words"
+                                className="flex flex-col min-w-0 cursor-pointer"
+                            >
+                                <span className="text-[10.5px] text-zinc-200 font-medium">
+                                    Include Manual Word Blocks (Visual)
+                                </span>
+                                <span className="text-[9px] text-zinc-500 leading-tight">
+                                    Mark manually clicked Audio Censor words in Slop / Sopan / Sawit / Kasar / Custom Context presets
+                                </span>
+                            </label>
+                            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                                <input
+                                    id="include-audio-censor-manual-words"
+                                    type="checkbox"
+                                    checked={Boolean(config.includeAudioCensorManualWords)}
+                                    onChange={(e) => {
+                                        const checked = e.target.checked;
+                                        setConfig({
+                                            ...config,
+                                            includeAudioCensorManualWords: checked,
+                                            audioCensorManualIncludeIds: checked ? (audioCensorConfig?.manualIncludeIds || []) : [],
+                                            audioCensorManualExcludeIds: checked ? (audioCensorConfig?.manualExcludeIds || []) : [],
+                                        });
+                                    }}
+                                    className="sr-only peer"
+                                />
+                                <div className="w-8 h-4 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-purple-600" />
+                            </label>
+                        </div>
+
+                        {onOpenAudioCensorModal && (
+                            <button
+                                type="button"
+                                onClick={onOpenAudioCensorModal}
+                                className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-zinc-900/90 hover:bg-zinc-800 border border-rose-500/30 hover:border-rose-500/60 text-[11px] font-medium text-rose-200 hover:text-white transition-colors"
+                                title="Open Audio Censor tab in Transcription & Audio Settings modal"
+                            >
+                                <VolumeX size={12} className="text-rose-400 shrink-0" />
+                                <span>Configure Audio Censor &amp; Word Blocks...</span>
+                            </button>
                         )}
                     </div>
                 </section>

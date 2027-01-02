@@ -1,5 +1,41 @@
 # Release Notes
 
+# 2.4.7
+
+## What's New
+- **Audio Censor & Custom SFX Export (`utils/audioCensor.ts`, `components/AudioCensorTab.tsx`)** *(New Feature)*:
+  - Added a dedicated **`Audio Censor`** tab inside **Config & Transcription** (`components/TranscriptionSettingsModal.tsx`) to mute, censor, or replace specific spoken/sung word blocks in audio and export the result as 16-bit PCM `.wav` — 100% locally via Web Audio API:
+    - **Contextual Preset Matching (`contextSansCore.tsx` Parity)**: Supports **Custom Context** (full Word/Phrase & Characters rules, Context Triggers, Wordlist, Pairing Words, Whitelist/Exceptions, `.txt` loaders, Whole Word Only, Case Sensitive), **Sopan Sans**, **Kasar Sans** (with Balanced / Stealth / Chaos / Puns / Flame modes), **Slop Sans**, **Sawit Sans**, and **Manual Selection Only**.
+    - **8 Built-in Censor SFX + Custom Sound(s) + Multi-Sound (Random)**: Includes **Blank / Mute**, **Censor Beep (1kHz, adjustable frequency)**, **Static Noise**, **Siren Alarm**, **Radio Squelch**, **Vinyl Scratch**, **Low Tone Bleep**, and **Muffle / Duck**, plus multi-file custom audio uploads (`.mp3`, `.wav`, `.ogg`, etc. with `Trim` / `Loop` / `Play Full` fit modes) and **Multi-Sound (Random)** pooling with deterministic seed & **Reshuffle** controls.
+    - **Fine-Tuning & Interactive Word-Block Preview**: Adjustable `SFX Volume`, `Original Bleed`, `Word Padding`, and `Crossfade`; clickable word chips to manually censor or exclude individual words, line-level `All`/`Clear` toggles, live **Original vs Censored** audio preview player, **Export Audio (.wav)**, and **Load Audio + Lyrics** directly into the player (carrying active player, imported, or transcribed lyrics).
+  - **Bidirectional Custom Context Sync & Manual Word-Block Visual Sync**: Added **`From Render` / `To Render`** buttons (with **`+Manual`** checkbox to merge manually clicked words into `Custom Wordlist`) in **Audio Censor → Custom Context Rules** and **`From Audio Censor` / `To Audio Censor`** buttons in **Render Settings → Custom Context** (`specialPresets/customContextPreset.tsx`), plus an **`Include Manual Word Blocks (Visual)`** toggle in **Render Settings** (`specialPresets/contextSansCore.tsx`) so manually clicked or excluded Audio Censor word blocks are reflected at exact line/word positions across all 5 contextual visual presets (`Slop Sans`, `Sopan Sans`, `Sawit Sans`, `Kasar Sans`, `Custom Context`).
+
+- **Custom Censor Audio Override for Video Export (`components/RenderSettings.tsx`, `App.tsx`)** *(New Feature)*:
+  - Added a **`Custom Audio (Censor)`** toggle (default **OFF**) in **Render Settings** with a live summary of the active preset/sound mode and a **`Configure Audio Censor & Word Blocks...`** shortcut that opens directly to the `Audio Censor` tab.
+  - When enabled, video exports across **WebCodecs**, **FFmpeg WASM**, and **Realtime MediaRecorder** (single track and playlist) automatically replace the exported video's audio track with the processed censored audio.
+
+- **Universal Lyrics / Subtitle Import & One-Click Hot Fix in Config & Transcription (`utils/lyricHotfix.ts`, `components/TranscriptionSettingsModal.tsx`)** *(New Feature)*:
+  - Upgraded the modal's **Import** dialog (`Import Sub / JSON`) to accept `.lrc`, `.elrc`, `.srt`, `.vtt`, `.ass`, `.ssa`, `.ttml`, `.xml`, `.sub`, `.txt`, and app/Apple JSON via `parseLyricFileContent`, alongside Raw ASR JSON (Cohere, WhisperX, speech.cpp, audio.cpp). Imported lyrics are immediately available in both transcription preview and **Audio Censor** (with `Player` / `Imported` / `Transcript` source switching).
+  - Added **`Hot Fix`** and **`Orig TS`** quick buttons in the preview toolbar of both transcription tabs and the **Audio Censor** tab, as well as per-track **`Hot Fix` (`Zap`)** and **`Restore Original TS`** buttons right next to **AI Sync Transcribe** in `components/PlaylistEditor.tsx`: **Hot Fix** compacts whitespace, merges/removes empty word blocks, trims overlapping lines, and fills inter-word timestamp gaps monotonically (skipping background vocal lines), while **Orig TS** restores the exact original pre-Hot Fix timestamps.
+  - Added **`Auto-scroll`**, **`Line ts`**, and **`Word ts`** preview controls to the **Audio Censor** tab for full parity with transcription tabs.
+
+- **Per-Track Audio Export (`WAV`) in Playlist Editor (`components/PlaylistEditor.tsx`)** *(New Feature)*:
+  - Added a **`WAV`** export button immediately to the right of the **`JSON`** button on every playlist track row (available both with and without loaded lyrics).
+  - Downloads `.wav` tracks directly without re-encoding and automatically decodes & encodes other audio/video formats (MP3, FLAC, M4A, OGG, MP4, WebM, etc.) into 16-bit PCM `.wav` via Web Audio API + `audioBufferToWav`, with an inline loading spinner during conversion.
+
+- **Word-by-Word Timestamp Animation (`Word Sync`) for All 5 Contextual Presets (`specialPresets/contextSansCore.tsx`, `specialPresets/types.ts`)** *(New Feature)*:
+  - Added **`Word Sync`** (`animationMode: 'word'`) to **Animation / Transition** across **Slop Sans**, **Sopan Sans**, **Sawit Sans**, **Kasar Sans**, and **Custom Context**.
+  - Reveals words progressively one-by-one right on each word's `start` timestamp (with automatic even-distribution fallback for line-only lyrics), keeps font sizing stable while revealing, preserves full OpenType `calt`/`COLR` and JS-rewrite phrase context, and synchronizes the **Original Text** sub-line underneath (persisted in JSON Import/Export).
+
+- **New Keyboard Shortcuts (`U` / `Shift+U`)** *(Enhancement)*:
+  - Added **`U`** to toggle the **Config & Transcription** popup and **`Shift+U`** to jump directly to the **Audio Censor** tab (documented in the in-app **Keyboard Shortcuts (`K`)** overlay and header button tooltip).
+
+## Bug Fixes & UI Improvements
+- **Stable Modal Layout, Single-Row Preview Toolbar & Filter Clear (`components/TranscriptionSettingsModal.tsx`, `components/AudioCensorTab.tsx`)**: Fixed vertical/horizontal layout jumps when switching to/from the **Audio Censor** tab by unifying modal height (`h-[88vh]`), column grid (`390px`), header live status pill (`X censored`), consistent footer bar, and width-invariant word chips; widened the modal to `max-w-[1360px]` so preview controls remain cleanly on one row on desktop screens; and added a quick clear (**`×`**) button inside the preview area's filter search input.
+- **`Slop Sans` & `Sawit Sans` Audio Censor Accuracy (`specialPresets/contextSansCore.tsx`, `utils/audioCensor.ts`)**: Guarded `detectColrSquiggleCharRanges` with `isContextFontReady()` so fallback `Inter` never poisons `lineLayerCache` before `SlopSans.woff2`/`SawitSans.woff2` finishes loading, aligned `buildLineSentenceContext` with `contextSansCore`'s `isLikelyContinuation` rules, and added the monotonicity guard so cross-line bridging never cancels valid single-line matches (e.g., `"let that sink in"` followed by `"let that sink into the sand."`).
+- **Contextual Presets Pre-First-Line Fix (`specialPresets/contextSansCore.tsx`)**: Removed the `isIntroPreview` fallback that prematurely displayed the first lyric/subtitle line at `00:00` (before `adapted[0].start`) in both live web preview and video exports across all 5 contextual presets (`Slop Sans`, `Sopan Sans`, `Sawit Sans`, `Kasar Sans`, `Custom Context`).
+- **Version Sync**: Updated app version strings to **`2.4.7`** across `package.json`, `App.tsx`, `components/RenderSettings.tsx`, `README.md`, and `RELEASENOTES.md`.
+
 # 2.4.6
 
 ## What's New

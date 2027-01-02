@@ -81,7 +81,8 @@ import {
   Globe,
   FileCode,
   Cpu,
-  Terminal
+  Terminal,
+  Zap
 } from 'lucide-react';
 
 export {
@@ -168,5 +169,6 @@ export {
   Globe,
   FileCode,
   Cpu,
-  Terminal
+  Terminal,
+  Zap
 };

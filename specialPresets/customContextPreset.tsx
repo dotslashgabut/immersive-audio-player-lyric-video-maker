@@ -23,7 +23,7 @@ import {
   type SpecialPresetSettingsProps,
 } from './types';
 
-interface CustomHit {
+export interface CustomHit {
   start: number;
   end: number;
   typed: string;
@@ -167,7 +167,7 @@ function getCompiledRules(cfg: CustomContextSpecialConfig): CompiledCustomRules 
   return compiled;
 }
 
-function findCustomHitsInSlice(
+export function findCustomHitsInSlice(
   text: string,
   cfg: CustomContextSpecialConfig,
   sentenceCtx?: ContextSentenceSlice
@@ -493,6 +493,37 @@ const CustomContextSettingsPanel: React.FC<SpecialPresetSettingsProps> = props =
       sharedProps={props}
       extraHeader={
         <div className="space-y-3 bg-zinc-800/30 border border-white/5 rounded-lg p-2.5">
+          {/* Bidirectional Sync with Audio Censor tab */}
+          {(props.onSyncFromAudioCensor || props.onSyncToAudioCensor) && (
+            <div className="flex items-center justify-between gap-1.5 pb-2 border-b border-white/5">
+              <span className="text-[10px] text-zinc-400 font-bold uppercase tracking-wide">
+                Audio Censor Sync
+              </span>
+              <div className="flex items-center gap-1">
+                {props.onSyncFromAudioCensor && (
+                  <button
+                    type="button"
+                    onClick={props.onSyncFromAudioCensor}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/30 text-[10px] text-purple-200 transition-colors"
+                    title="Pull wordlist, pairs, context triggers, and whitelist from Audio Censor tab"
+                  >
+                    <RefreshCw size={10} /> From Audio Censor
+                  </button>
+                )}
+                {props.onSyncToAudioCensor && (
+                  <button
+                    type="button"
+                    onClick={props.onSyncToAudioCensor}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/30 text-[10px] text-rose-200 transition-colors"
+                    title="Push these Custom Context rules to Audio Censor tab"
+                  >
+                    <RefreshCw size={10} /> To Audio Censor
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Header Title */}
           <div className="space-y-1">
             <span className="text-[10px] text-zinc-500 font-bold uppercase ml-0.5">Header Title</span>

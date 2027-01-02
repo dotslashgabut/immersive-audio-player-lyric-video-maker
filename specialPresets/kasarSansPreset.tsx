@@ -53,7 +53,7 @@ function getKasarApi(): KasarApi | null {
   return null;
 }
 
-function ensureKasarScript(): Promise<void> {
+export function ensureKasarScript(): Promise<void> {
   if (getKasarApi()) return Promise.resolve();
   if (typeof document === 'undefined') return Promise.resolve();
   if (kasarLoadPromise) return kasarLoadPromise;
@@ -92,7 +92,7 @@ function ensureKasarScript(): Promise<void> {
   return kasarLoadPromise;
 }
 
-function findKasarHitsInSlice(
+export function findKasarHitsInSlice(
   text: string,
   mode: KasarSansMode,
   sentenceCtx?: ContextSentenceSlice

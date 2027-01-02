@@ -50,7 +50,7 @@ function getSopanApi(): SopanApi | null {
   return null;
 }
 
-function ensureSopanSoftenScript(): Promise<void> {
+export function ensureSopanSoftenScript(): Promise<void> {
   if (getSopanApi()) return Promise.resolve();
   if (typeof document === 'undefined') return Promise.resolve();
   if (softenLoadPromise) return softenLoadPromise;
@@ -89,7 +89,7 @@ function ensureSopanSoftenScript(): Promise<void> {
   return softenLoadPromise;
 }
 
-function findSopanHitsInSlice(text: string, sentenceCtx?: ContextSentenceSlice): SopanHit[] {
+export function findSopanHitsInSlice(text: string, sentenceCtx?: ContextSentenceSlice): SopanHit[] {
   const api = getSopanApi();
   if (!api || !text) return [];
   const prefix = sentenceCtx?.prefix || '';
